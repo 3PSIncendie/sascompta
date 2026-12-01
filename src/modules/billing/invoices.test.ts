@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildInvoiceCreateInput,
+  canUnvalidateInvoice,
   defaultAccountForKind,
   defaultInvoiceDueDate,
   emptyDraftLine,
@@ -16,6 +17,22 @@ describe("billing invoices helpers", () => {
     expect(kindLabel("deposit")).toBe("Acompte");
     expect(kindLabel("credit_note")).toBe("Avoir");
     expect(statusLabel("issued")).toBe("Émise");
+  });
+
+  it("canUnvalidateInvoice — émise/envoyée sans paiement", () => {
+    expect(
+      canUnvalidateInvoice({ status: "issued", paidCents: 0 }),
+    ).toBe(true);
+    expect(canUnvalidateInvoice({ status: "sent", paidCents: 0 })).toBe(true);
+    expect(
+      canUnvalidateInvoice({ status: "issued", paidCents: 100 }),
+    ).toBe(false);
+    expect(
+      canUnvalidateInvoice({ status: "paid", paidCents: 0 }),
+    ).toBe(false);
+    expect(
+      canUnvalidateInvoice({ status: "draft", paidCents: 0 }),
+    ).toBe(false);
   });
 
   it("repère les factures importées", () => {

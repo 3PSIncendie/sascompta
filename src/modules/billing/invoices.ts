@@ -37,6 +37,15 @@ export function statusLabel(status: string): string {
   return INVOICE_STATUS_LABELS[status as InvoiceStatus] ?? status;
 }
 
+/** Facture émise/envoyée sans paiement : éligible à la dévalidation. */
+export function canUnvalidateInvoice(
+  inv: Pick<Invoice, "status" | "paidCents">,
+): boolean {
+  return (
+    (inv.status === "issued" || inv.status === "sent") && inv.paidCents === 0
+  );
+}
+
 /** Libellé léger pour les factures issues d’un import PDF client. */
 export function invoiceSourceHint(source?: string | null): string | null {
   return source === "import" ? "Import" : null;

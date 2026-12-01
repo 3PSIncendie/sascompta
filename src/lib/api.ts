@@ -242,6 +242,8 @@ export const api = {
     invoke<Invoice>("update_invoice", { id, input }),
   deleteInvoice: (id: number) => invoke<void>("delete_invoice", { id }),
   issueInvoice: (id: number) => invoke<Invoice>("issue_invoice", { id }),
+  unvalidateInvoice: (id: number) =>
+    invoke<Invoice>("unvalidate_invoice", { id }),
   createCreditNote: (invoiceId: number) =>
     invoke<Invoice>("create_credit_note", { invoiceId }),
   createDepositInvoice: (
