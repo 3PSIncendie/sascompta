@@ -2337,6 +2337,7 @@ pub fn export_customer_order_pdf(
         notes: order.notes.as_deref(),
         legal_mentions: order.legal_mentions.as_deref(),
         footer_left,
+        payment: None,
     };
     render_commercial_pdf("SasCompta Commande", &spec, path)
 }
@@ -2957,6 +2958,14 @@ struct PdfLineView<'a> {
     vat_rate_bp: i32,
 }
 
+/// Bloc « Détails du paiement » (facture) — calqué sur la référence 3PSI.
+struct PaymentDetailsPdf<'a> {
+    beneficiary: &'a str,
+    bic: &'a str,
+    iban: &'a str,
+    reference: &'a str,
+}
+
 struct CommercialPdf<'a> {
     title: &'a str,
     number: &'a str,
@@ -2972,6 +2981,8 @@ struct CommercialPdf<'a> {
     notes: Option<&'a str>,
     legal_mentions: Option<&'a str>,
     footer_left: String,
+    /// Présent sur les factures lorsque IBAN + BIC société sont renseignés.
+    payment: Option<PaymentDetailsPdf<'a>>,
 }
 
 /// Layout calqué sur le modèle devis/facture 3PSI (A4 exact, métriques référence).
@@ -2998,8 +3009,14 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     let mid_x = 108.74_f32;
     let totals_label_x = 123.3_f32;
     let line_leading = 4.76_f32;
-    // Pied identité seul — pas de bandeau « Détails du paiement ».
-    let footer_band_h = 23.28_f32;
+    // Pied identité seul (devis) vs bandeau paiement + identité (facture).
+    let identity_band_h = 23.28_f32;
+    let payment_band_h = 54.77_f32;
+    let footer_band_h = if spec.payment.is_some() {
+        payment_band_h
+    } else {
+        identity_band_h
+    };
 
     let mut layer = doc.get_page(page1).get_layer(layer1);
     let mut page_idx = 1usize;
@@ -3059,6 +3076,41 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
 
     let draw_footer = |layer: &PdfLayerReference, page_idx: usize, total_pages: &str| {
         fill_rect(layer, 0.0, 0.0, page_w, footer_band_h, header_fill());
+        if let Some(pay) = &spec.payment {
+            // Bloc « Détails du paiement » dans le bandeau (réf. facture 3PSI).
+            let pay_top = footer_band_h - 6.5;
+            layer.set_fill_color(band_text_color());
+            layer.use_text(
+                "Détails du paiement",
+                9.0,
+                Mm(margin_l),
+                Mm(pay_top),
+                &font_bold,
+            );
+            let pay_meta_x = 60.4_f32;
+            let mut py = pay_top - 6.5;
+            let rows = [
+                ("Nom du bénéficiaire", pay.beneficiary),
+                ("BIC", pay.bic),
+                ("IBAN", pay.iban),
+                ("Référence", pay.reference),
+            ];
+            for (label, value) in rows {
+                layer.set_fill_color(band_text_color());
+                layer.use_text(ascii_safe(label), 7.5, Mm(margin_l), Mm(py), &font);
+                layer.use_text(ascii_safe(value), 7.5, Mm(pay_meta_x), Mm(py), &font);
+                py -= 4.76;
+            }
+            // Règle claire au-dessus de la ligne d'identité
+            fill_rect(
+                layer,
+                margin_l,
+                18.9,
+                content_r,
+                18.9 + 0.26,
+                rule_color(),
+            );
+        }
         layer.set_fill_color(band_text_color());
         // Identité plus haute que le folio (réf. devis/facture).
         layer.use_text(
@@ -3445,7 +3497,7 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     }
 
     let _ = y;
-    // Pied de page identité uniquement (pas de bandeau paiement / RIB).
+    // Pied de page : identité (+ bandeau « Détails du paiement » si facture + RIB).
     draw_footer(
         &layer,
         page_idx,
@@ -3537,6 +3589,7 @@ pub fn export_quote_pdf(
         notes: quote.notes.as_deref(),
         legal_mentions: quote.legal_mentions.as_deref(),
         footer_left,
+        payment: None,
     };
     render_commercial_pdf("SasCompta Devis", &spec, path)
 }
@@ -3599,6 +3652,17 @@ pub fn export_invoice_pdf(
 
     let footer_left = commercial_footer_left(&org);
     let org_email = org.email.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let iban = org.iban.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let bic = org.bic.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let payment = match (iban, bic) {
+        (Some(iban), Some(bic)) => Some(PaymentDetailsPdf {
+            beneficiary: org.name.as_str(),
+            bic,
+            iban,
+            reference: number.as_str(),
+        }),
+        _ => None,
+    };
 
     let spec = CommercialPdf {
         title,
@@ -3614,6 +3678,7 @@ pub fn export_invoice_pdf(
         notes: inv.notes.as_deref(),
         legal_mentions: inv.legal_mentions.as_deref(),
         footer_left,
+        payment,
     };
     render_commercial_pdf("SasCompta Facture", &spec, path)?;
     conn.execute(
@@ -4609,6 +4674,81 @@ mod tests {
         assert!(
             !text.contains(collapsed),
             "notes must keep line breaks (found collapsed run) in {text}"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
+    }
+
+    #[test]
+    fn invoice_pdf_includes_payment_details_and_conditions() {
+        // SC-139 : bandeau IBAN/BIC + cadre conditions (aperçu live = PDF).
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("payment-details.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let notes = "Paiement a 45 jours fin de mois.\nModalites : virement.";
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-05".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: Some(notes.into()),
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines: vec![InvoiceLineInput {
+                    label: "Intervention".into(),
+                    description: Some("Controle detecteurs".into()),
+                    quantity_milli: 1000,
+                    unit: "u".into(),
+                    unit_price_cents: 25_000,
+                    ht_cents: 25_000,
+                    vat_rate_bp: 2000,
+                    vat_code: Some("T20C".into()),
+                    account_number: "706".into(),
+                    analytic_code: None,
+                }],
+            },
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let pdf = dir.path().join("facture-payment.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Details du paiement") || text.contains("Détails du paiement"),
+            "missing payment banner title in {text}"
+        );
+        assert!(
+            text.contains("FR7616958000014398156414622"),
+            "missing IBAN in {text}"
+        );
+        assert!(
+            text.contains("QNTOFRP1XXX"),
+            "missing BIC in {text}"
+        );
+        assert!(
+            text.contains("Conditions de facturation"),
+            "missing conditions title in {text}"
+        );
+        assert!(
+            text.contains("Paiement a 45 jours fin de mois."),
+            "missing conditions body in {text}"
+        );
+        assert!(
+            text.contains("Controle detecteurs"),
+            "missing line detail in {text}"
         );
         assert_commercial_pdf_adobe_safe(&pdf);
     }

@@ -819,7 +819,7 @@ export function MaSasScreen({
                   />
                 </label>
                 <label>
-                  BIC
+                  BIC (détails paiement facture)
                   <input
                     value={bic}
                     onChange={(e) => setBic(e.target.value)}
@@ -828,7 +828,7 @@ export function MaSasScreen({
                   />
                 </label>
                 <label style={{ gridColumn: "1 / -1" }}>
-                  IBAN
+                  IBAN (détails paiement facture)
                   <input
                     value={iban}
                     onChange={(e) => setIban(e.target.value)}

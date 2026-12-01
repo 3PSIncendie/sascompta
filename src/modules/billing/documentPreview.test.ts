@@ -106,9 +106,10 @@ describe("documentPreview helpers", () => {
     expect(model.notes).toBe("Atelier");
     expect(model.footerLeft).toContain("Demo SAS");
     expect(model.org.email).toBe("contact@demo-sas.fr");
+    expect(model.payment).toBeNull();
   });
 
-  it("injecte les mentions légales BTP (sans bandeau paiement)", () => {
+  it("injecte les mentions légales BTP + bandeau paiement facture", () => {
     const line = emptyDraftLine(2000, "T20R");
     line.label = "Travaux";
     line.unitPriceEuros = "100";
@@ -122,12 +123,39 @@ describe("documentPreview helpers", () => {
       org,
       client: null,
       vatMode: "autoliquidation_chantier",
-      notes: "Paiement à 30 jours",
+      notes: "Paiement à 45 jours fin de mois",
       lines: [line],
     });
     expect(model.client.name).toMatch(/choisir/);
     expect(model.legalMentions).toMatch(/283/);
     expect(model.vatLabel).toMatch(/0,00/);
-    expect(model.notes).toBe("Paiement à 30 jours");
+    expect(model.notes).toBe("Paiement à 45 jours fin de mois");
+    expect(model.payment).toEqual({
+      beneficiary: "Demo SAS",
+      bic: "QNTOFRP1XXX",
+      iban: "FR7616958000014398156414622",
+      reference: "BROUILLON-FACT-2026-04",
+    });
+  });
+
+  it("masque le bandeau paiement si IBAN ou BIC manquant", () => {
+    const line = emptyDraftLine(2000, "T20C");
+    line.label = "Prestation";
+    line.unitPriceEuros = "100";
+    const noBic = buildBillingDocumentPreview({
+      docKind: "invoice",
+      title: "Facture",
+      number: "F2026-1234",
+      issueDate: "2026-04-01",
+      secondaryDate: "2026-06-15",
+      secondaryDateLabel: "Date d'échéance",
+      org: { ...org, bic: null },
+      client,
+      vatMode: "normale",
+      notes: "Paiement à 45 jours fin de mois",
+      lines: [line],
+    });
+    expect(noBic.payment).toBeNull();
+    expect(noBic.notes).toBe("Paiement à 45 jours fin de mois");
   });
 });
