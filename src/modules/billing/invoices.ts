@@ -50,6 +50,23 @@ export function defaultAccountForKind(kind: InvoiceKind | string): string {
   return kind === "deposit" ? "4191" : "706";
 }
 
+/**
+ * Échéance par défaut « 45 j fin de mois » :
+ * fin du mois de la date de facture, puis + 45 jours.
+ * Ex. 15/03 → 31/03 + 45 j → 15/05.
+ */
+export function defaultInvoiceDueDate(issueDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(issueDate.trim());
+  if (!m) return "";
+  const year = Number(m[1]);
+  const month = Number(m[2]); // 1–12
+  if (!year || month < 1 || month > 12) return "";
+  // Date.UTC(y, month, 0) avec month 1–12 = dernier jour du mois civil.
+  const due = new Date(Date.UTC(year, month, 0));
+  due.setUTCDate(due.getUTCDate() + 45);
+  return due.toISOString().slice(0, 10);
+}
+
 export function invoiceToDraftLines(inv: Invoice): DraftLine[] {
   return inv.lines.map((l) => ({
     key: `i-${l.id}`,
@@ -125,7 +142,7 @@ export function previewInvoices(): Invoice[] {
       parentInvoiceId: null,
       status: "draft",
       issueDate: "2026-04-01",
-      dueDate: "2026-04-30",
+      dueDate: "2026-06-14",
       serviceDate: "2026-03-28",
       htCents: 120_000,
       vatCents: 24_000,

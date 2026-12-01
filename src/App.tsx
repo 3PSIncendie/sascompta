@@ -68,7 +68,7 @@ function previewWorkspace(): WorkspaceInfo | null {
       iban: "FR7616958000014398156414622",
       bic: "QNTOFRP1XXX",
       invoiceBillingNotes:
-        "Paiement à 30 jours nets. Pénalités de retard : taux BCE + 10 points.",
+        "Paiement à 45 jours fin de mois. Pénalités de retard : taux BCE + 10 points.",
     },
     fiscalYear: {
       id: 1,

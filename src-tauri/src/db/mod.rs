@@ -818,12 +818,12 @@ assert_eq!(
 
         let with_notes = set_invoice_billing_notes(
             &conn,
-            Some("  Paiement à 30 jours.  ".into()),
+            Some("  Paiement à 45 jours fin de mois.  ".into()),
         )
         .unwrap();
         assert_eq!(
             with_notes.invoice_billing_notes.as_deref(),
-            Some("Paiement à 30 jours.")
+            Some("Paiement à 45 jours fin de mois.")
         );
         let cleared = set_invoice_billing_notes(&conn, Some("   ".into())).unwrap();
         assert!(cleared.invoice_billing_notes.is_none());
