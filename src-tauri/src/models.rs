@@ -1250,3 +1250,62 @@ pub struct ProposalInbox {
     pub auto_applied_count: i32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainMessage {
+    pub id: i64,
+    pub role: String,
+    pub content: String,
+    /// `text` | `voice`
+    pub mode: String,
+    pub meta: serde_json::Value,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainSettings {
+    pub api_base: String,
+    pub api_model: String,
+    /// La clé n’est jamais renvoyée — seulement un booléen.
+    pub has_api_key: bool,
+    pub tts_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainSettingsInput {
+    #[serde(default)]
+    pub api_base: Option<String>,
+    #[serde(default)]
+    pub api_model: Option<String>,
+    /// `Some("")` efface la clé ; `None` ne change pas.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub tts_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainWorkspaceContext {
+    pub organization_name: String,
+    pub siren: String,
+    pub fiscal_year_label: String,
+    pub autonomy_level: String,
+    pub open_proposal_count: i32,
+    pub summary: String,
+    pub health: LedgerHealth,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainChatResult {
+    pub user_message: BrainMessage,
+    pub assistant_message: BrainMessage,
+    pub degraded: bool,
+    pub context: BrainWorkspaceContext,
+    pub created_proposals: Vec<Proposal>,
+    pub settings: BrainSettings,
+}
+

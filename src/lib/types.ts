@@ -814,6 +814,7 @@ export interface ClosingEventInfo {
 export type NavId =
   | "accueil"
   | "guide"
+  | "cerveau"
   | "ma-sas"
   | "plan"
   | "journaux"

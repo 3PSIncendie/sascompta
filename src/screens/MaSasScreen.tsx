@@ -9,6 +9,10 @@ import {
   isAutonomyLevel,
   type AutonomyLevel,
 } from "../lib/proposals";
+import {
+  DEFAULT_BRAIN_SETTINGS,
+  type BrainSettings,
+} from "../lib/brain";
 import { api } from "../lib/api";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
@@ -192,6 +196,18 @@ export function MaSasScreen({
   const [autonomyStatus, setAutonomyStatus] = useState<string | null>(null);
   const [autonomyError, setAutonomyError] = useState<string | null>(null);
   const [autonomyBusy, setAutonomyBusy] = useState(false);
+  const [brainSettings, setBrainSettings] = useState<BrainSettings>(
+    DEFAULT_BRAIN_SETTINGS,
+  );
+  const [brainApiBase, setBrainApiBase] = useState(DEFAULT_BRAIN_SETTINGS.apiBase);
+  const [brainApiModel, setBrainApiModel] = useState(
+    DEFAULT_BRAIN_SETTINGS.apiModel,
+  );
+  const [brainApiKey, setBrainApiKey] = useState("");
+  const [brainTts, setBrainTts] = useState(false);
+  const [brainStatus, setBrainStatus] = useState<string | null>(null);
+  const [brainError, setBrainError] = useState<string | null>(null);
+  const [brainBusy, setBrainBusy] = useState(false);
 
   useEffect(() => {
     if (editing) return;
@@ -225,6 +241,11 @@ export function MaSasScreen({
     void (async () => {
       if (isPreview || !isTauriRuntime()) {
         setAutonomy("L1");
+        setBrainSettings(DEFAULT_BRAIN_SETTINGS);
+        setBrainApiBase(DEFAULT_BRAIN_SETTINGS.apiBase);
+        setBrainApiModel(DEFAULT_BRAIN_SETTINGS.apiModel);
+        setBrainTts(false);
+        setBrainApiKey("");
         return;
       }
       try {
@@ -233,8 +254,71 @@ export function MaSasScreen({
       } catch {
         /* défaut L1 */
       }
+      try {
+        const s = await api.getBrainSettings();
+        setBrainSettings(s);
+        setBrainApiBase(s.apiBase);
+        setBrainApiModel(s.apiModel);
+        setBrainTts(s.ttsEnabled);
+        setBrainApiKey("");
+      } catch {
+        /* défaut */
+      }
     })();
   }, [workspace.path, isPreview]);
+
+  async function saveBrainSettings(opts?: { clearKey?: boolean }) {
+    setBrainBusy(true);
+    setBrainError(null);
+    setBrainStatus(null);
+    try {
+      const input = {
+        apiBase: brainApiBase.trim() || DEFAULT_BRAIN_SETTINGS.apiBase,
+        apiModel: brainApiModel.trim() || DEFAULT_BRAIN_SETTINGS.apiModel,
+        ttsEnabled: brainTts,
+        apiKey: opts?.clearKey
+          ? ""
+          : brainApiKey.trim()
+            ? brainApiKey.trim()
+            : undefined,
+      };
+      if (isPreview || !isTauriRuntime()) {
+        const next = {
+          apiBase: input.apiBase,
+          apiModel: input.apiModel,
+          hasApiKey: opts?.clearKey
+            ? false
+            : Boolean(brainApiKey.trim()) || brainSettings.hasApiKey,
+          ttsEnabled: brainTts,
+        };
+        setBrainSettings(next);
+        setBrainApiKey("");
+        setBrainStatus(
+          opts?.clearKey
+            ? "Aperçu : clé API effacée (non persistée)."
+            : "Aperçu : réglages cerveau enregistrés (non persistés).",
+        );
+        return;
+      }
+      const saved = await api.setBrainSettings(input);
+      setBrainSettings(saved);
+      setBrainApiBase(saved.apiBase);
+      setBrainApiModel(saved.apiModel);
+      setBrainTts(saved.ttsEnabled);
+      setBrainApiKey("");
+      setBrainStatus(
+        opts?.clearKey
+          ? "Clé API effacée. Mode local actif."
+          : saved.hasApiKey
+            ? "Cerveau enregistré — clé chiffrée dans le workspace (jamais renvoyée à l’UI)."
+            : "Cerveau enregistré — pas de clé : mode orientation locale.",
+      );
+    } catch (e) {
+      setBrainError(String(e));
+    } finally {
+      setBrainBusy(false);
+    }
+  }
 
   async function saveAutonomy(level: AutonomyLevel) {
     setAutonomyBusy(true);
@@ -1168,6 +1252,89 @@ export function MaSasScreen({
             </label>
           ))}
         </fieldset>
+      </div>
+
+      <div className="panel" aria-label="Cerveau comptable — LLM">
+        <header className="page-head">
+          <div>
+            <h2>Cerveau (chat + vocal)</h2>
+            <p className="muted">
+              Fournisseur OpenAI-compatible (base URL + modèle + clé). La clé
+              est chiffrée dans le workspace (dérivée du mot de passe local) et
+              n’est jamais réaffichée. Sans clé : mode local qui oriente vers
+              l’inbox — jamais d’écriture / paiement / envoi auto.
+            </p>
+          </div>
+        </header>
+        {brainStatus && <div className="ok-banner">{brainStatus}</div>}
+        {brainError && <div className="error">{brainError}</div>}
+        <div className="form-grid">
+          <label>
+            Base URL API
+            <input
+              value={brainApiBase}
+              onChange={(e) => setBrainApiBase(e.target.value)}
+              placeholder="https://api.openai.com/v1"
+              disabled={brainBusy}
+            />
+          </label>
+          <label>
+            Modèle
+            <input
+              value={brainApiModel}
+              onChange={(e) => setBrainApiModel(e.target.value)}
+              placeholder="gpt-4o-mini"
+              disabled={brainBusy}
+            />
+          </label>
+          <label>
+            Clé API{" "}
+            {brainSettings.hasApiKey ? (
+              <span className="muted">(déjà enregistrée — laisser vide pour conserver)</span>
+            ) : (
+              <span className="muted">(optionnelle)</span>
+            )}
+            <input
+              type="password"
+              autoComplete="off"
+              value={brainApiKey}
+              onChange={(e) => setBrainApiKey(e.target.value)}
+              placeholder={
+                brainSettings.hasApiKey ? "•••••••• (inchangée)" : "sk-…"
+              }
+              disabled={brainBusy}
+            />
+          </label>
+          <label className="brain-tts-toggle">
+            <input
+              type="checkbox"
+              checked={brainTts}
+              disabled={brainBusy}
+              onChange={(e) => setBrainTts(e.target.checked)}
+            />
+            Lecture vocale des réponses (TTS) par défaut dans Cerveau
+          </label>
+        </div>
+        <div className="btn-row" style={{ marginTop: "0.75rem" }}>
+          <button
+            type="button"
+            className="primary"
+            disabled={brainBusy}
+            onClick={() => void saveBrainSettings()}
+          >
+            Enregistrer cerveau
+          </button>
+          {brainSettings.hasApiKey && (
+            <button
+              type="button"
+              className="ghost"
+              disabled={brainBusy}
+              onClick={() => void saveBrainSettings({ clearKey: true })}
+            >
+              Effacer la clé
+            </button>
+          )}
+        </div>
       </div>
 
       <DeadlineReminders workspace={workspace} />

@@ -179,6 +179,12 @@ pub fn run() {
             commands::accept_proposal,
             commands::snooze_proposal,
             commands::dismiss_proposal,
+            commands::get_brain_settings,
+            commands::set_brain_settings,
+            commands::get_brain_context,
+            commands::list_brain_messages,
+            commands::clear_brain_messages,
+            commands::send_brain_message,
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de SasCompta");

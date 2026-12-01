@@ -210,6 +210,13 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
             </div>
           </div>
           <div className="home-hero-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => onNavigate("cerveau")}
+            >
+              Cerveau
+            </button>
             <button type="button" onClick={() => onNavigate("ma-sas")}>
               Ma SAS
             </button>
