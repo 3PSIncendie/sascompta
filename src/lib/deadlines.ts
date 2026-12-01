@@ -1,6 +1,12 @@
 /** Calendrier local des échéances déclaratives (indicatives, SAS FR). */
 
-export type DeadlineKind = "tva" | "cloture" | "depot" | "ag" | "einvoice";
+export type DeadlineKind =
+  | "tva"
+  | "dsn"
+  | "cloture"
+  | "depot"
+  | "ag"
+  | "einvoice";
 
 export type DeadlineItem = {
   id: string;
@@ -10,6 +16,13 @@ export type DeadlineItem = {
   detail: string;
   severity: "info" | "soon" | "overdue";
 };
+
+/** Écran métier pour préparer le dossier brouillon (Phase B — deep-link). */
+export type DeadlinePrepareNav =
+  | "tva"
+  | "paie"
+  | "cloture"
+  | "einvoice";
 
 export type DeadlineInput = {
   today: string; // YYYY-MM-DD
@@ -70,6 +83,50 @@ export function nextQuarterlyVatDue(today: string): string {
 }
 
 /**
+ * DSN mensuelle indicative : ~5 du mois (dépôt net-entreprises hors scope).
+ * Si on a déjà dépassé le 5, prochaine = 5 du mois suivant.
+ */
+export function nextMonthlyDsnDue(today: string): string {
+  const t = parseYmd(today);
+  const candidate = new Date(t.getFullYear(), t.getMonth(), 5);
+  if (t.getDate() <= 5) return formatYmd(candidate);
+  return formatYmd(new Date(t.getFullYear(), t.getMonth() + 1, 5));
+}
+
+/** Nav cible pour le CTA « Préparer » (écrans déjà livrés). */
+export function deadlinePrepareNav(kind: DeadlineKind): DeadlinePrepareNav {
+  switch (kind) {
+    case "tva":
+      return "tva";
+    case "dsn":
+      return "paie";
+    case "einvoice":
+      return "einvoice";
+    case "cloture":
+    case "ag":
+    case "depot":
+      return "cloture";
+  }
+}
+
+/** Libellé court du CTA selon le type d’échéance. */
+export function deadlinePrepareLabel(kind: DeadlineKind): string {
+  switch (kind) {
+    case "tva":
+      return "Préparer CA3";
+    case "dsn":
+      return "Préparer DSN";
+    case "einvoice":
+      return "Ouvrir e-facture";
+    case "cloture":
+      return "Checklist clôture";
+    case "ag":
+    case "depot":
+      return "Ouvrir clôture";
+  }
+}
+
+/**
  * Construit la liste d’échéances à afficher.
  * Les dates sont indicatives (pas de calendrier fiscal officiel ni jours fériés).
  */
@@ -112,6 +169,17 @@ export function buildDeadlines(input: DeadlineInput): DeadlineItem[] {
       severity: severityFor(today, due),
     });
   }
+
+  const dsnDue = nextMonthlyDsnDue(today);
+  items.push({
+    id: `dsn-m-${dsnDue}`,
+    kind: "dsn",
+    title: "DSN mensuelle (export assisté)",
+    dueDate: dsnDue,
+    detail:
+      "Préparez l’export DSN-oriented depuis Paie (bulletins validés). Dépôt net-entreprises = hors app.",
+    severity: severityFor(today, dsnDue),
+  });
 
   const fyEnd = parseYmd(fiscalYearEnd);
   const agDue = formatYmd(addMonths(fyEnd, 6)); // AG dans les 6 mois

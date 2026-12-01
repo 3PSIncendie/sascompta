@@ -1147,6 +1147,44 @@ button.linkish {
   margin-bottom: 0.25rem;
 }
 
+.guide-beginner {
+  margin-top: 0.25rem;
+  padding: 1rem 1.15rem;
+}
+
+.guide-beginner-summary {
+  cursor: pointer;
+  list-style: none;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.guide-beginner-summary::-webkit-details-marker {
+  display: none;
+}
+
+.guide-beginner[open] .guide-beginner-summary {
+  margin-bottom: 0.85rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.guide-progress-bar--inline {
+  max-width: 14rem;
+  height: 0.35rem;
+}
+
+.guide-beginner .guide-steps {
+  margin-bottom: 0.75rem;
+}
+
+.guide-beginner .guide-body {
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
+}
+
 .sidebar-footer {
   margin-top: auto;
   flex: 0 0 auto;
@@ -1529,6 +1567,14 @@ label {
   font-size: 0.9rem;
 }
 
+.deadline-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  justify-content: flex-end;
+}
+
 .deadline-panel {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1588,10 +1634,16 @@ label {
   display: grid;
   justify-items: end;
   align-content: start;
-  gap: 0.25rem;
-  min-width: 7rem;
+  gap: 0.35rem;
+  min-width: 8.5rem;
   font-size: 0.85rem;
   color: var(--ink-muted);
+}
+
+.deadline-meta .secondary,
+.deadline-meta .ghost {
+  font-size: 0.78rem;
+  padding: 0.28rem 0.55rem;
 }
 
 .deadline-meta time {
