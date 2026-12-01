@@ -7,6 +7,7 @@ import {
   emptyDraftLine,
   emptyDraftLineForVatMode,
   isImportedQuote,
+  isQuoteEditable,
   legalMentionsFor,
   lineHtCents,
   quoteLineVatCents,
@@ -127,6 +128,15 @@ describe("billing quotes helpers", () => {
     expect(quoteSourceHint("native")).toBeNull();
     expect(isImportedQuote({ source: "import" })).toBe(true);
     expect(isImportedQuote({ source: "native" })).toBe(false);
+  });
+
+  it("reste éditable tant que le statut est un devis actif", () => {
+    expect(isQuoteEditable("draft")).toBe(true);
+    expect(isQuoteEditable("sent")).toBe(true);
+    expect(isQuoteEditable("accepted")).toBe(true);
+    expect(isQuoteEditable("refused")).toBe(false);
+    expect(isQuoteEditable("expired")).toBe(false);
+    expect(isQuoteEditable("invoiced")).toBe(false);
   });
 
   it("filtre les codes selon le régime document", () => {
