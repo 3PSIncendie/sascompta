@@ -10,6 +10,18 @@ import {
   type HomePeriod,
 } from "../lib/homeKpis";
 import { formatEuros } from "../lib/money";
+import {
+  addDaysYmd,
+  autonomyLabel,
+  confidenceLabelFr,
+  domainLabelFr,
+  prioritizeProposals,
+  previewProposalInbox,
+  todayYmd,
+  type AutonomyLevel,
+  type Proposal,
+  type ProposalInbox,
+} from "../lib/proposals";
 import { isTauriRuntime } from "../lib/updater";
 import type { NavId, WorkspaceInfo } from "../lib/types";
 
@@ -27,8 +39,24 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
     () => homeKpiFilters(workspace.fiscalYear).period,
   );
   const [kpis, setKpis] = useState<HomeKpis | null>(null);
+  const [inbox, setInbox] = useState<ProposalInbox | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [dismissId, setDismissId] = useState<number | null>(null);
+  const [dismissReason, setDismissReason] = useState("");
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  async function refreshInbox() {
+    if (PREVIEW || !isTauriRuntime()) {
+      setInbox(previewProposalInbox());
+      return;
+    }
+    const next = await api.syncProposals();
+    setInbox(next);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -45,22 +73,25 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
       if (PREVIEW || !isTauriRuntime()) {
         if (!cancelled) {
           setKpis(previewHomeKpis());
+          setInbox(previewProposalInbox());
           setLoading(false);
         }
         return;
       }
       try {
-        // Both packs are scoped to the current exercice id — prior years stay out.
-        const [monthPack, fyPack] = await Promise.all([
+        const [monthPack, fyPack, nextInbox] = await Promise.all([
           api.annualStatements(month),
           api.annualStatements(fyToDate),
+          api.syncProposals(),
         ]);
         if (!cancelled) {
           setKpis(mergeHomeKpis(monthPack, fyPack));
+          setInbox(nextInbox);
         }
       } catch (e) {
         if (!cancelled) {
           setKpis(null);
+          setInbox(null);
           setError(String(e));
         }
       } finally {
@@ -75,6 +106,81 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
   }, [workspace.fiscalYear, workspace.path]);
 
   const org = workspace.organization;
+  const autonomy = (inbox?.autonomyLevel ?? "L1") as AutonomyLevel | string;
+  const priority = prioritizeProposals(inbox?.proposals ?? [], 7);
+  const canAccept = autonomy !== "L0";
+
+  async function onAccept(p: Proposal) {
+    setActionError(null);
+    setStatus(null);
+    setBusyId(p.id);
+    try {
+      if (PREVIEW || !isTauriRuntime()) {
+        setStatus(`Aperçu : « ${p.title} » serait acceptée.`);
+        return;
+      }
+      await api.acceptProposal(p.id);
+      setStatus(`Accepté : ${p.title}`);
+      await refreshInbox();
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function onSnooze(p: Proposal, days: number) {
+    setActionError(null);
+    setStatus(null);
+    setBusyId(p.id);
+    try {
+      const until = addDaysYmd(todayYmd(), days);
+      if (PREVIEW || !isTauriRuntime()) {
+        setStatus(`Aperçu : reporté au ${until}.`);
+        return;
+      }
+      await api.snoozeProposal(p.id, until);
+      setStatus(`Reporté au ${until} : ${p.title}`);
+      await refreshInbox();
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function onDismiss(p: Proposal) {
+    const reason = dismissReason.trim();
+    if (!reason) {
+      setActionError("Indiquez un motif pour ignorer.");
+      return;
+    }
+    setActionError(null);
+    setStatus(null);
+    setBusyId(p.id);
+    try {
+      if (PREVIEW || !isTauriRuntime()) {
+        setStatus(`Aperçu : ignoré (${reason}).`);
+        setDismissId(null);
+        setDismissReason("");
+        return;
+      }
+      await api.dismissProposal(p.id, reason);
+      setStatus(`Ignoré : ${p.title}`);
+      setDismissId(null);
+      setDismissReason("");
+      await refreshInbox();
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function onModify(p: Proposal) {
+    const nav = p.navTarget as NavId | null;
+    if (nav) onNavigate(nav);
+  }
 
   return (
     <PageChrome
@@ -90,7 +196,7 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
               height={160}
             />
             <div className="home-hero-copy">
-              <p className="eyebrow">Accueil</p>
+              <p className="eyebrow">Accueil — comptable privé</p>
               <h1 className="home-hero-title">{org.name}</h1>
               <p className="home-hero-sub">
                 {org.legalForm}
@@ -98,6 +204,8 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
                 {" · "}
                 Exercice {period.fyLabel}
                 {workspace.fiscalYear.status === "open" ? " (ouvert)" : ""}
+                {" · "}
+                Autonomie {autonomyLabel(String(autonomy))}
               </p>
             </div>
           </div>
@@ -115,29 +223,260 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
             <button
               type="button"
               className="ghost"
-              onClick={() => onNavigate("etats")}
+              onClick={() => onNavigate("import-docs")}
             >
-              États annuels
+              Import docs
             </button>
           </div>
         </section>
       }
     >
+      {error && <p className="error-banner">{error}</p>}
+      {actionError && <p className="error-banner">{actionError}</p>}
+      {status && <p className="ok-banner">{status}</p>}
+      {inbox && inbox.autoAppliedCount > 0 && (
+        <p className="ok-banner">
+          L2 a appliqué automatiquement {inbox.autoAppliedCount} action(s) à
+          faible risque.
+        </p>
+      )}
+
+      <section className="panel home-inbox" aria-label="À traiter">
+        <header className="page-head">
+          <div>
+            <h2>À traiter</h2>
+            <p className="muted">
+              File unifiée : imports en revue, posts VTE, relances, échéances et
+              anomalies. Accepter · Modifier · Reporter · Ignorer (motivé).
+              {autonomy === "L0"
+                ? " Mode Observateur : consultation seule."
+                : ""}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="ghost"
+            disabled={loading || busyId !== null}
+            onClick={() => void refreshInbox().catch((e) => setError(String(e)))}
+          >
+            Rafraîchir
+          </button>
+        </header>
+
+        {loading && !inbox && (
+          <p className="muted">Chargement de l’inbox…</p>
+        )}
+
+        {inbox && priority.length === 0 && (
+          <p className="home-inbox-empty">
+            Rien d’urgent — vous pouvez passer la semaine sans ouvrir les
+            Journaux. Surveillez les prochaines échéances ci-dessous.
+          </p>
+        )}
+
+        {priority.length > 0 && (
+          <ul className="home-proposal-list">
+            {priority.map((p) => {
+              const openDetail = expandedId === p.id;
+              return (
+                <li
+                  key={p.id}
+                  className={`home-proposal home-proposal--${p.confidence}`}
+                >
+                  <div className="home-proposal-top">
+                    <div>
+                      <p className="home-proposal-meta">
+                        <span className="home-pill">{domainLabelFr(p.domain)}</span>
+                        <span
+                          className={`home-pill home-pill--conf-${p.confidence}`}
+                        >
+                          Confiance {confidenceLabelFr(String(p.confidence))}
+                        </span>
+                        <span className="muted">{p.provenance}</span>
+                      </p>
+                      <h3>{p.title}</h3>
+                      <p>{p.rationale}</p>
+                    </div>
+                  </div>
+
+                  {openDetail && (
+                    <div className="home-proposal-detail">
+                      {p.rationaleDetail && <p>{p.rationaleDetail}</p>}
+                      {p.riskIfIgnored && (
+                        <p className="home-proposal-risk">
+                          Si vous ignorez : {p.riskIfIgnored}
+                        </p>
+                      )}
+                      <pre className="home-proposal-impact">
+                        {JSON.stringify(p.impact, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+
+                  <div className="home-proposal-actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!canAccept || busyId === p.id}
+                      onClick={() => void onAccept(p)}
+                    >
+                      Accepter
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={!p.navTarget || busyId === p.id}
+                      onClick={() => onModify(p)}
+                    >
+                      Modifier
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busyId === p.id}
+                      onClick={() => void onSnooze(p, 7)}
+                    >
+                      Reporter 7 j
+                    </button>
+                    {p.domain === "deadline" ? null : (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={busyId === p.id}
+                        onClick={() => {
+                          setDismissId(p.id);
+                          setDismissReason("");
+                        }}
+                      >
+                        Ignorer…
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() =>
+                        setExpandedId(openDetail ? null : p.id)
+                      }
+                    >
+                      {openDetail ? "Masquer" : "Détail"}
+                    </button>
+                  </div>
+
+                  {dismissId === p.id && (
+                    <div className="home-dismiss-row">
+                      <input
+                        value={dismissReason}
+                        onChange={(e) => setDismissReason(e.target.value)}
+                        placeholder="Motif (obligatoire)"
+                        aria-label="Motif d’ignorance"
+                      />
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={busyId === p.id}
+                        onClick={() => void onDismiss(p)}
+                      >
+                        Confirmer l’ignorance
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => setDismissId(null)}
+                      >
+                        Annuler
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <div className="home-split">
+        <section className="panel" aria-label="Prochaines échéances">
+          <header className="page-head">
+            <div>
+              <h2>Prochaines échéances</h2>
+              <p className="muted">
+                Issues du calendrier local (TVA, AG, dépôt). Les plus proches
+                apparaissent aussi dans « À traiter ».
+              </p>
+            </div>
+          </header>
+          <DeadlineMini
+            proposals={inbox?.proposals ?? []}
+            onNavigate={onNavigate}
+          />
+        </section>
+
+        <section className="panel" aria-label="Santé du ledger">
+          <header className="page-head">
+            <div>
+              <h2>Santé du ledger</h2>
+              <p className="muted">
+                Partie double et drafts vs posts — tolérance zéro sur
+                l’intégrité.
+              </p>
+            </div>
+          </header>
+          {inbox?.health ? (
+            <ul className="home-health-list">
+              <li>
+                <span>Bilan (écart actif−passif)</span>
+                <strong
+                  className={
+                    inbox.health.bilanEcartCents === 0 ? "ok" : "danger"
+                  }
+                >
+                  {inbox.health.bilanEcartCents === 0
+                    ? "Équilibré"
+                    : formatEuros(inbox.health.bilanEcartCents)}
+                </strong>
+              </li>
+              <li>
+                <span>Écritures validées</span>
+                <strong>{inbox.health.postedCount}</strong>
+              </li>
+              <li>
+                <span>Brouillons</span>
+                <strong>{inbox.health.draftCount}</strong>
+              </li>
+              <li>
+                <span>Imports en revue</span>
+                <strong>{inbox.health.pendingImports}</strong>
+              </li>
+              <li>
+                <span>Autonomie</span>
+                <strong>
+                  <button
+                    type="button"
+                    className="linkish"
+                    onClick={() => onNavigate("ma-sas")}
+                  >
+                    {autonomyLabel(String(autonomy))}
+                  </button>
+                </strong>
+              </li>
+            </ul>
+          ) : (
+            <p className="muted">Santé indisponible.</p>
+          )}
+        </section>
+      </div>
+
       <section className="panel" aria-label="Chiffres clés du mois">
         <header className="page-head">
           <div>
             <h2>Chiffres clés du mois</h2>
             <p className="muted">
               Du {formatFrDate(period.monthFrom)} au{" "}
-              {formatFrDate(period.monthTo)} — mois en cours de l’exercice{" "}
-              {period.fyLabel}. CA / charges / résultat = compte de résultat
-              (écritures validées). Trésorerie = stock bilan (banque + caisse +
-              autres disponibilités) à la date du jour.
+              {formatFrDate(period.monthTo)} — écritures validées uniquement.
             </p>
           </div>
         </header>
 
-        {error && <p className="error-banner">{error}</p>}
         {loading && !kpis && (
           <p className="muted">Chargement des indicateurs…</p>
         )}
@@ -172,6 +511,53 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
         )}
       </section>
     </PageChrome>
+  );
+}
+
+function DeadlineMini({
+  proposals,
+  onNavigate,
+}: {
+  proposals: Proposal[];
+  onNavigate: (id: NavId) => void;
+}) {
+  const deadlines = proposals
+    .filter((p) => p.domain === "deadline")
+    .slice(0, 5);
+  if (deadlines.length === 0) {
+    return (
+      <p className="muted">
+        Aucune échéance proche — le calendrier se met à jour à chaque
+        rafraîchissement.
+      </p>
+    );
+  }
+  return (
+    <ul className="home-deadline-list">
+      {deadlines.map((p) => {
+        const due =
+          typeof p.impact.dueDate === "string" ? p.impact.dueDate : "—";
+        const sev =
+          typeof p.impact.severity === "string" ? p.impact.severity : "info";
+        return (
+          <li key={p.id} className={`home-deadline home-deadline--${sev}`}>
+            <div>
+              <strong>{p.title}</strong>
+              <p className="muted">Échéance {due}</p>
+            </div>
+            {p.navTarget && (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => onNavigate(p.navTarget as NavId)}
+              >
+                Ouvrir
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

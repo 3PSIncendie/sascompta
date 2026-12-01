@@ -5320,10 +5320,10 @@ mod tests {
         create_demo_workspace(&path).unwrap();
         let conn = open_connection(&path).unwrap();
 
-        super::closing::ensure_open_fiscal_years_for_import(&conn, "2024-06-15").unwrap();
-        let fy2026 = super::closing::current_fiscal_year(&conn).unwrap();
+        crate::db::closing::ensure_open_fiscal_years_for_import(&conn, "2024-06-15").unwrap();
+        let fy2026 = crate::db::closing::current_fiscal_year(&conn).unwrap();
         assert_eq!(fy2026.label, "2026");
-        let fy2024 = super::closing::open_fy_covering_date(&conn, "2024-06-15")
+        let fy2024 = crate::db::closing::open_fy_covering_date(&conn, "2024-06-15")
             .unwrap()
             .expect("exercice 2024");
 

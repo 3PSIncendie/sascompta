@@ -1200,3 +1200,53 @@ pub struct ConfirmDocumentImportInput {
     #[serde(default)]
     pub is_credit_note: bool,
 }
+
+// —— Phase A : propositions / autonomie ————————————————————————————————
+
+/// Proposition persistée (file « À traiter » Accueil + Parcours).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub proposal_type: String,
+    pub title: String,
+    pub rationale: String,
+    pub rationale_detail: Option<String>,
+    pub impact: serde_json::Value,
+    /// `high` | `medium` | `low` — OCR basse → jamais auto L2.
+    pub confidence: String,
+    /// `open` | `snoozed` | `accepted` | `dismissed` | `auto_applied`
+    pub status: String,
+    pub provenance: String,
+    pub provenance_key: String,
+    pub domain: String,
+    pub payload: serde_json::Value,
+    pub nav_target: Option<String>,
+    pub risk_if_ignored: Option<String>,
+    pub snooze_until: Option<String>,
+    pub dismiss_reason: Option<String>,
+    pub resolved_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerHealth {
+    pub draft_count: i64,
+    pub posted_count: i64,
+    pub pending_imports: i64,
+    pub bilan_ecart_cents: i64,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalInbox {
+    pub autonomy_level: String,
+    pub proposals: Vec<Proposal>,
+    pub health: LedgerHealth,
+    pub auto_applied_count: i32,
+}
+

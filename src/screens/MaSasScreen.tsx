@@ -4,6 +4,11 @@ import { FolderWatchPanel } from "../components/FolderWatchPanel";
 import { DeadlineReminders } from "../components/DeadlineReminders";
 import { FieldHelp, LabelWithHelp } from "../components/FieldHelp";
 import { PageChrome } from "../components/PageChrome";
+import {
+  AUTONOMY_OPTIONS,
+  isAutonomyLevel,
+  type AutonomyLevel,
+} from "../lib/proposals";
 import { api } from "../lib/api";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
@@ -183,6 +188,10 @@ export function MaSasScreen({
   const [billingNotesError, setBillingNotesError] = useState<string | null>(
     null,
   );
+  const [autonomy, setAutonomy] = useState<AutonomyLevel>("L1");
+  const [autonomyStatus, setAutonomyStatus] = useState<string | null>(null);
+  const [autonomyError, setAutonomyError] = useState<string | null>(null);
+  const [autonomyBusy, setAutonomyBusy] = useState(false);
 
   useEffect(() => {
     if (editing) return;
@@ -210,6 +219,45 @@ export function MaSasScreen({
       drafts[row.kind] = String(row.nextNum);
     }
     setSeqDrafts(drafts);
+  }
+
+  useEffect(() => {
+    void (async () => {
+      if (isPreview || !isTauriRuntime()) {
+        setAutonomy("L1");
+        return;
+      }
+      try {
+        const level = await api.getAutonomyLevel();
+        if (isAutonomyLevel(level)) setAutonomy(level);
+      } catch {
+        /* défaut L1 */
+      }
+    })();
+  }, [workspace.path, isPreview]);
+
+  async function saveAutonomy(level: AutonomyLevel) {
+    setAutonomyBusy(true);
+    setAutonomyError(null);
+    setAutonomyStatus(null);
+    try {
+      if (isPreview || !isTauriRuntime()) {
+        setAutonomy(level);
+        setAutonomyStatus(`Aperçu : autonomie ${level} (non persistée).`);
+        return;
+      }
+      const saved = await api.setAutonomyLevel(level);
+      if (isAutonomyLevel(saved)) setAutonomy(saved);
+      setAutonomyStatus(
+        level === "L2"
+          ? "L2 enregistré — seules les actions à faible risque et confiance haute s’appliquent seules."
+          : `Autonomie ${level} enregistrée dans le workspace.`,
+      );
+    } catch (e) {
+      setAutonomyError(String(e));
+    } finally {
+      setAutonomyBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -1085,6 +1133,41 @@ export function MaSasScreen({
             Enregistrer profil e-facture
           </button>
         </div>
+      </div>
+
+      <div className="panel" aria-label="Autonomie du comptable privé">
+        <header className="page-head">
+          <div>
+            <h2>Autonomie (comptable privé)</h2>
+            <p className="muted">
+              Phase A : L0–L2 uniquement. Défaut prudent = Conseiller (L1).
+              Aucun paiement automatique. Confiance OCR basse bloque toujours
+              l’auto L2.
+            </p>
+          </div>
+        </header>
+        {autonomyStatus && <div className="ok-banner">{autonomyStatus}</div>}
+        {autonomyError && <div className="error">{autonomyError}</div>}
+        <fieldset className="autonomy-fieldset" disabled={autonomyBusy}>
+          <legend className="sr-only">Niveau d’autonomie</legend>
+          {AUTONOMY_OPTIONS.map((opt) => (
+            <label key={opt.level} className="autonomy-option">
+              <input
+                type="radio"
+                name="autonomy"
+                value={opt.level}
+                checked={autonomy === opt.level}
+                onChange={() => void saveAutonomy(opt.level)}
+              />
+              <span>
+                <strong>
+                  {opt.level} — {opt.label}
+                </strong>
+                <small>{opt.blurb}</small>
+              </span>
+            </label>
+          ))}
+        </fieldset>
       </div>
 
       <DeadlineReminders workspace={workspace} />

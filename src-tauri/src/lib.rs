@@ -172,6 +172,13 @@ pub fn run() {
             commands::delete_payslip,
             commands::build_payslip_entry_draft,
             commands::export_dsn_oriented,
+            commands::get_autonomy_level,
+            commands::set_autonomy_level,
+            commands::sync_proposals,
+            commands::list_proposals,
+            commands::accept_proposal,
+            commands::snooze_proposal,
+            commands::dismiss_proposal,
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de SasCompta");

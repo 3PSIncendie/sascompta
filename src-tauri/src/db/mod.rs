@@ -7,6 +7,7 @@ pub mod einvoice;
 pub mod hr;
 pub mod ledger;
 pub mod pcg;
+pub mod proposals;
 pub mod reporting;
 pub mod statements;
 pub mod tax;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 22;
+pub const SCHEMA_VERSION: i32 = 23;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -192,6 +193,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     hr::migrate_hr(conn)?;
     einvoice::migrate_einvoice(conn)?;
     documents::migrate_documents(conn)?;
+    proposals::migrate_proposals(conn)?;
 
     let version: i32 = conn
         .query_row(
@@ -221,6 +223,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
     // v21 = réouverture de tous les exercices (import 2026 / stance « tous ouverts »)
     // v22 = affacturage factures (payment.fee_cents / fee_account / cession_entry_id)
+    // v23 = propositions inbox + autonomie L0–L2 (Phase A comptable privé)
 
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
     documents::backfill_imported_customer_invoices(conn)?;

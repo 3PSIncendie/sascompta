@@ -1225,3 +1225,55 @@ pub fn confirm_document_import(
 pub fn discard_document_import(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     db::with_conn(&state, |c| db::documents::discard_document_import(c, id)).map_err(map_err)
 }
+
+// —— Phase A : propositions / autonomie ————————————————————————————————
+
+#[tauri::command]
+pub fn get_autonomy_level(state: State<'_, AppState>) -> Result<String, String> {
+    db::with_conn(&state, db::proposals::get_autonomy_level).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_autonomy_level(state: State<'_, AppState>, level: String) -> Result<String, String> {
+    db::with_conn(&state, |c| db::proposals::set_autonomy_level(c, &level)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn sync_proposals(state: State<'_, AppState>) -> Result<ProposalInbox, String> {
+    db::with_conn(&state, db::proposals::sync_proposals).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_proposals(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<Vec<Proposal>, String> {
+    db::with_conn(&state, |c| {
+        db::proposals::list_proposals(c, status.as_deref())
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn accept_proposal(state: State<'_, AppState>, id: i64) -> Result<Proposal, String> {
+    db::with_conn(&state, |c| db::proposals::accept_proposal(c, id)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn snooze_proposal(
+    state: State<'_, AppState>,
+    id: i64,
+    until: String,
+) -> Result<Proposal, String> {
+    db::with_conn(&state, |c| db::proposals::snooze_proposal(c, id, &until)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn dismiss_proposal(
+    state: State<'_, AppState>,
+    id: i64,
+    reason: String,
+) -> Result<Proposal, String> {
+    db::with_conn(&state, |c| db::proposals::dismiss_proposal(c, id, &reason))
+        .map_err(map_err)
+}
