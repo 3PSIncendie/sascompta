@@ -313,13 +313,14 @@ pub fn build_workspace_context(conn: &Connection) -> DbResult<BrainWorkspaceCont
         })
         .collect();
 
+    // Factures clients (Commercial / VTE) — jamais les confondre avec les ACH importées.
     let invoices = billing::list_invoices(conn).unwrap_or_default();
     let invoice_summary: Vec<String> = invoices
         .into_iter()
         .take(5)
         .map(|inv| {
             format!(
-                "{} · {} · {} · {}",
+                "VTE client · {} · {} · {} · {}",
                 inv.number.as_deref().unwrap_or("(brouillon)"),
                 inv.status,
                 euros(inv.ttc_cents),
@@ -339,6 +340,24 @@ pub fn build_workspace_context(conn: &Connection) -> DbResult<BrainWorkspaceCont
                 q.status,
                 euros(q.ttc_cents),
                 q.issue_date
+            )
+        })
+        .collect();
+
+    // Imports en revue — étiquetés ACH / VTE / OD / BQ selon le type.
+    let pending_imports =
+        super::documents::list_document_imports(conn, Some("pending_review")).unwrap_or_default();
+    let import_summary: Vec<String> = pending_imports
+        .iter()
+        .take(6)
+        .map(|d| {
+            let label = super::documents::doc_type_fr_label(&d.doc_type);
+            let journal = super::documents::default_journal_for(&d.doc_type);
+            format!(
+                "#{id} · {label} · journal {journal} · conf {:.0}% · {file}",
+                d.confidence * 100.0,
+                id = d.id,
+                file = d.source_file_name
             )
         })
         .collect();
@@ -366,8 +385,9 @@ pub fn build_workspace_context(conn: &Connection) -> DbResult<BrainWorkspaceCont
          Autonomie : {autonomy}\n\
          Santé ledger : drafts={drafts}, postés={posted}, imports en revue={imports}, écart bilan={ecart} ({ok})\n\
          Propositions ouvertes ({n_open}) :\n{props}\n\
-         Factures récentes :\n{inv}\n\
-         Devis récents :\n{quotes}\n\
+         Factures clients (Commercial / journal VTE) — NE PAS confondre avec factures fournisseurs :\n{inv}\n\
+         Imports en revue (ACH = fournisseurs / VTE = clients importés / OD / BQ) :\n{imp}\n\
+         Devis clients (Commercial, pas d’écriture) :\n{quotes}\n\
          Échéances :\n{dead}",
         name = org.0,
         legal = org.2,
@@ -396,6 +416,15 @@ pub fn build_workspace_context(conn: &Connection) -> DbResult<BrainWorkspaceCont
             "  (aucune)".into()
         } else {
             invoice_summary
+                .iter()
+                .map(|s| format!("  - {s}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        },
+        imp = if import_summary.is_empty() {
+            "  (aucun)".into()
+        } else {
+            import_summary
                 .iter()
                 .map(|s| format!("  - {s}"))
                 .collect::<Vec<_>>()
@@ -484,14 +513,18 @@ Tu parles français métier, clair et concret.
 Tu t'appuies UNIQUEMENT sur le CONTEXTE fourni (résumé déterministe). Tu n'inventes JAMAIS de soldes, de montants absents du contexte, ni d'écritures.
 Tu proposes et expliques. Tu ne postes JAMAIS une écriture, ne paies JAMAIS, n'envoies JAMAIS une déclaration ou une facture.
 Pour toute action qui touche le ledger / un envoi : oriente vers l'inbox « À traiter » (propositions Phase A) — Accepter reste humain (HITL).
+RÈGLE DURCIE — factures :
+- Facture CLIENT = vente = journal VTE (écran Factures / Commercial, ou import typé customer_invoice).
+- Facture FOURNISSEUR = achat = journal ACH (Import docs, supplier_invoice).
+- Ne mélange JAMAIS les deux dans un conseil, une action ou un libellé. Si l'utilisateur dit « facture » sans préciser, demande client (VTE) ou fournisseur (ACH).
 Si le contexte est insuffisant, dis-le et indique l'écran (Accueil, Import docs, Factures, TVA, Ma SAS…).
 À la fin de ta réponse, si tu veux créer une proposition de conseil (sans mutation ledger), ajoute un bloc JSON unique :
 
 ```brain-actions
-{"createAdvice":[{"title":"…","rationale":"…","domain":"billing|deadline|integrity|import|hr|advice","navTarget":"accueil|factures|tva|…","confidence":"medium"}]}
+{"createAdvice":[{"title":"…","rationale":"…","domain":"billing|deadline|integrity|import|hr|advice","navTarget":"accueil|factures|import-docs|tva|…","confidence":"medium"}]}
 ```
 
-Sinon omets le bloc. Domaine advice = pure orientation."#;
+Sinon omets le bloc. Domaine advice = pure orientation. Pour un conseil import fournisseur, navTarget=import-docs ; pour une facture client VTE, navTarget=factures."#;
 
 fn degraded_reply(user: &str, ctx: &BrainWorkspaceContext) -> (String, Vec<Proposal>) {
     let q = user.to_lowercase();
@@ -518,13 +551,30 @@ fn degraded_reply(user: &str, ctx: &BrainWorkspaceContext) -> (String, Vec<Propo
         text.push_str(
             "Je ne déclare rien à votre place — validation des montants et envoi restent humains. ",
         );
+    } else if q.contains("fournisseur")
+        || q.contains("achat")
+        || q.contains("journal ach")
+        || (q.contains("facture") && q.contains("reçu"))
+    {
+        text.push_str(
+            "Facture fournisseur = journal ACH (achats). Passez par Import docs pour la pièce PDF, puis validez le brouillon ACH dans l’inbox — ce n’est pas une facture client VTE. ",
+        );
+    } else if q.contains("vente")
+        || q.contains("vte")
+        || q.contains("client")
+            && (q.contains("facture") || q.contains("encaiss") || q.contains("relance"))
+        || (q.contains("facture") && q.contains("client"))
+    {
+        text.push_str(
+            "Facture client = journal VTE (ventes). Écran Factures / Encaisser ; les posts VTE et relances passent par l’inbox Accueil (HITL). Ne pas traiter comme un achat ACH. ",
+        );
     } else if q.contains("facture") || q.contains("devis") || q.contains("relance") {
         text.push_str(
-            "Côté commercial : Factures / Devis / Relances. Les posts VTE et relances dues passent par l’inbox Accueil (Accepter = HITL). ",
+            "Précisez le sens : facture CLIENT (VTE, écran Factures) ou facture FOURNISSEUR (ACH, Import docs). Les deux ne se mélangent jamais. Devis / relances = côté commercial client. ",
         );
     } else if q.contains("import") || q.contains("pièce") || q.contains("ocr") {
         text.push_str(
-            "Les pièces importées en revue sont dans Import docs et dans l’inbox Accueil. Accepter crée un brouillon — jamais un post silencieux. ",
+            "Import docs : chaque pièce est typée (fournisseur ACH, client VTE, frais, relevé…). Le dossier surveillé / compagnon n’enfile que les types reconnus à confiance suffisante ; une pièce supprimée n’est pas réimportée. Accepter = brouillon, jamais un post silencieux. ",
         );
     } else if q.contains("paie") || q.contains("salaire") || q.contains("dsn") {
         text.push_str(
@@ -895,6 +945,26 @@ mod tests {
         let ctx = build_workspace_context(&conn).unwrap();
         assert!(ctx.summary.contains("Brain SAS"));
         assert!(ctx.summary.contains("123456782"));
+        assert!(ctx.summary.contains("Factures clients"));
+        assert!(ctx.summary.contains("VTE"));
+        assert!(ctx.summary.contains("ACH") || ctx.summary.contains("Imports en revue"));
+    }
+
+    #[test]
+    fn degraded_distinguishes_client_vs_supplier_invoice() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        let client = send_brain_message(&conn, "Que faire de ma facture client ?", "text").unwrap();
+        assert!(client.assistant_message.content.contains("VTE"));
+        assert!(!client.assistant_message.content.contains("ACH (achats)"));
+        let supplier =
+            send_brain_message(&conn, "J’ai une facture fournisseur à comptabiliser", "text")
+                .unwrap();
+        assert!(supplier.assistant_message.content.contains("ACH"));
+        assert!(
+            supplier.assistant_message.content.contains("fournisseur")
+                || supplier.assistant_message.content.contains("Import")
+        );
     }
 
     #[test]

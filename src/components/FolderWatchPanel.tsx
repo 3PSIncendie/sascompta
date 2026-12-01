@@ -178,7 +178,7 @@ export function FolderWatchPanel({
       const s = await api.folderWatchStart(list);
       applyStatus(s);
       setFlash(
-        `Surveillance active — ${s.paths.length} dossier${s.paths.length > 1 ? "s" : ""} (PDF / images → file Import).`,
+        `Surveillance active — ${s.paths.length} dossier${s.paths.length > 1 ? "s" : ""} (types reconnus → file Import).`,
       );
     } catch (e) {
       setError(String(e));
@@ -216,9 +216,10 @@ export function FolderWatchPanel({
           </h2>
           <p className="muted">
             Déposez des PDF ou photos dans un ou plusieurs dossiers de ce PC
-            (sous-dossiers inclus) — SasCompta les copie et les enfile ici pour{" "}
-            <strong>revue</strong> (mêmes classifieurs multi-types que l’import
-            manuel). Aucun cloud. La liste est mémorisée.
+            (sous-dossiers inclus) — SasCompta n’enfile que les{" "}
+            <strong>types reconnus</strong> à confiance suffisante (ACH / VTE /
+            frais / relevé…), pour revue humaine. Pièce déjà{" "}
+            <strong>supprimée</strong> en Import → pas de réimport. Aucun cloud.
           </p>
         </div>
       </header>
@@ -297,16 +298,14 @@ export function FolderWatchPanel({
               <strong>{status.receivedCount}</strong>
             </div>
             <div className="meta-item">
-              <span>Ignorés (déjà connus)</span>
+              <span>Ignorés (doublon / filtre / exclus)</span>
               <strong>{status.skippedCount}</strong>
             </div>
           </div>
           <p className="muted tiny">
-            La surveillance parcourt aussi les sous-dossiers. Un même fichier
-            (même contenu) n’est pas réimporté. Chaque nouveauté apparaît dans
-            la file « En revue » avant toute écriture. Ajouter ou retirer un
-            dossier met à jour la surveillance sans tout redémarrer
-            manuellement.
+            Sous-dossiers inclus. Filtre : type reconnu + confiance ≥ 45 %.
+            Doublon (même contenu) ou pièce déjà écartée → ignoré. Les
+            nouveautés retenues vont en « En revue » avant toute écriture.
           </p>
         </div>
       )}
