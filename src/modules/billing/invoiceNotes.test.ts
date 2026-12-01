@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   initialInvoiceNotesMode,
+  notesForInvoiceEditor,
   permanentInvoiceNotes,
   permanentNotesUpdate,
 } from "./invoiceNotes";
@@ -11,6 +12,15 @@ describe("invoiceNotes", () => {
     expect(
       permanentInvoiceNotes({ invoiceBillingNotes: "  Paiement 30 j.  " }),
     ).toBe("Paiement 30 j.");
+  });
+
+  it("préremplit l’éditeur avec la permanente si la facture n’a pas de snapshot", () => {
+    const bibby =
+      "En votre règlement à Bibby Factor.\nIBAN FR77…\nPénalités de retard.";
+    expect(notesForInvoiceEditor(null, bibby)).toBe(bibby);
+    expect(notesForInvoiceEditor("  ", bibby)).toBe(bibby);
+    expect(notesForInvoiceEditor("Note une fois", bibby)).toBe("Note une fois");
+    expect(notesForInvoiceEditor(null, null)).toBe("");
   });
 
   it("choisit le mode initial selon l’égalité avec le modèle", () => {
@@ -33,6 +43,9 @@ describe("invoiceNotes", () => {
     expect(
       permanentNotesUpdate("permanent", "  Nouveau modèle  ", "Ancien"),
     ).toBe("Nouveau modèle");
-    expect(permanentNotesUpdate("permanent", "   ", "Ancien")).toBeNull();
+    // Champ vide : ne pas effacer le modèle société (clear via Ma SAS).
+    expect(
+      permanentNotesUpdate("permanent", "   ", "Ancien"),
+    ).toBeUndefined();
   });
 });
