@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { CompanionBridgePanel } from "../components/CompanionBridgePanel";
 import { FolderWatchPanel } from "../components/FolderWatchPanel";
 import { LabelWithHelp } from "../components/FieldHelp";
+import { PageChrome } from "../components/PageChrome";
 import { ThirdPartySelect } from "../components/ThirdPartySelect";
 import { api } from "../lib/api";
 import {
@@ -81,12 +82,48 @@ export function DocumentImportScreen({ onNavigate }: Props) {
         },
       ]);
       setVatCodes([
-        { code: "T20D", label: "TVA 20% déductible", rateBp: 2000, direction: "deductible", active: true },
-        { code: "T10D", label: "TVA 10% déductible", rateBp: 1000, direction: "deductible", active: true },
-        { code: "T20C", label: "TVA 20% collectée", rateBp: 2000, direction: "collected", active: true },
-        { code: "T10C", label: "TVA 10% collectée", rateBp: 1000, direction: "collected", active: true },
-        { code: "T20R", label: "Autoliquidation 20%", rateBp: 2000, direction: "reverse", active: true },
-        { code: "TEX", label: "Exonéré", rateBp: 0, direction: "exempt", active: true },
+        {
+          code: "T20D",
+          label: "TVA 20% déductible",
+          rateBp: 2000,
+          direction: "deductible",
+          active: true,
+        },
+        {
+          code: "T10D",
+          label: "TVA 10% déductible",
+          rateBp: 1000,
+          direction: "deductible",
+          active: true,
+        },
+        {
+          code: "T20C",
+          label: "TVA 20% collectée",
+          rateBp: 2000,
+          direction: "collected",
+          active: true,
+        },
+        {
+          code: "T10C",
+          label: "TVA 10% collectée",
+          rateBp: 1000,
+          direction: "collected",
+          active: true,
+        },
+        {
+          code: "T20R",
+          label: "Autoliquidation 20%",
+          rateBp: 2000,
+          direction: "reverse",
+          active: true,
+        },
+        {
+          code: "TEX",
+          label: "Exonéré",
+          rateBp: 0,
+          direction: "exempt",
+          active: true,
+        },
       ]);
       if (list[0]) {
         setSelectedId(list[0].id);
@@ -121,7 +158,9 @@ export function DocumentImportScreen({ onNavigate }: Props) {
     setStatus(null);
     try {
       if (PREVIEW || !isTauriRuntime()) {
-        setStatus("Aperçu navigateur — ouvrez l’app desktop pour importer un vrai PDF.");
+        setStatus(
+          "Aperçu navigateur — ouvrez l’app desktop pour importer un vrai PDF.",
+        );
         return;
       }
       const doc = await api.analyzeDocumentImport(path);
@@ -139,7 +178,9 @@ export function DocumentImportScreen({ onNavigate }: Props) {
 
   async function onPickFile() {
     if (PREVIEW || !isTauriRuntime()) {
-      setStatus("Aperçu — utilisez le desktop Tauri pour choisir un PDF ou une image.");
+      setStatus(
+        "Aperçu — utilisez le desktop Tauri pour choisir un PDF ou une image.",
+      );
       return;
     }
     const path = await open({
@@ -191,8 +232,13 @@ export function DocumentImportScreen({ onNavigate }: Props) {
   }, [tiers, form, partyKind]);
 
   const vatModeOptions = useMemo(() => {
-    if (!form) return [] as { value: ReviewFormState["vatMode"]; label: string }[];
-    if (form.docType === "customer_invoice" || form.docType === "customer_quote" || form.docType === "customer_order") {
+    if (!form)
+      return [] as { value: ReviewFormState["vatMode"]; label: string }[];
+    if (
+      form.docType === "customer_invoice" ||
+      form.docType === "customer_quote" ||
+      form.docType === "customer_order"
+    ) {
       return [
         { value: "normale" as const, label: "TVA classique" },
         { value: "sans" as const, label: "Sans TVA" },
@@ -213,7 +259,9 @@ export function DocumentImportScreen({ onNavigate }: Props) {
       ];
     }
     if (form.docType === "bank_statement") {
-      return [{ value: "sans" as const, label: "Sans TVA (mouvement bancaire)" }];
+      return [
+        { value: "sans" as const, label: "Sans TVA (mouvement bancaire)" },
+      ];
     }
     return [
       { value: "normale" as const, label: "TVA classique" },
@@ -223,16 +271,24 @@ export function DocumentImportScreen({ onNavigate }: Props) {
 
   const filteredVatCodes = useMemo(() => {
     if (!form) return vatCodes;
-    if (form.docType === "customer_invoice" || form.docType === "customer_quote" || form.docType === "customer_order") {
-      if (form.vatMode === "sans") return vatCodes.filter((c) => c.direction === "exempt");
+    if (
+      form.docType === "customer_invoice" ||
+      form.docType === "customer_quote" ||
+      form.docType === "customer_order"
+    ) {
+      if (form.vatMode === "sans")
+        return vatCodes.filter((c) => c.direction === "exempt");
       if (form.vatMode === "autoliquidation_chantier")
-        return vatCodes.filter((c) => c.direction === "reverse" || c.direction === "exempt");
+        return vatCodes.filter(
+          (c) => c.direction === "reverse" || c.direction === "exempt",
+        );
       return vatCodes.filter((c) => c.direction === "collected");
     }
     if (form.docType === "bank_statement") {
       return vatCodes.filter((c) => c.direction === "exempt");
     }
-    if (form.vatMode === "sans") return vatCodes.filter((c) => c.direction === "exempt");
+    if (form.vatMode === "sans")
+      return vatCodes.filter((c) => c.direction === "exempt");
     if (form.vatMode === "autoliquidation_sous_traitance")
       return vatCodes.filter((c) => c.direction === "reverse");
     return vatCodes.filter((c) => c.direction === "deductible");
@@ -256,7 +312,11 @@ export function DocumentImportScreen({ onNavigate }: Props) {
       );
       return;
     }
-    if (partyNeeded && !form.thirdPartyId && form.createSupplierName.trim().length < 2) {
+    if (
+      partyNeeded &&
+      !form.thirdPartyId &&
+      form.createSupplierName.trim().length < 2
+    ) {
       setError(
         partyKind === "customer"
           ? "Choisissez un client existant ou saisissez un nom pour en créer un."
@@ -356,32 +416,33 @@ export function DocumentImportScreen({ onNavigate }: Props) {
   const isReviewing = Boolean(form && selected);
 
   return (
-    <div
+    <PageChrome
       className={`panel document-import-screen${isReviewing ? " is-reviewing" : ""}`}
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Import documents</h1>
+            <p>
+              Déposez une facture, un ticket, une note de frais ou un relevé
+              (PDF / image). SasCompta lit le texte en local et propose une
+              écriture (ACH, VTE, OD ou BQ) —{" "}
+              <strong>vous confirmez avant comptabilisation</strong>. À la
+              confirmation l’écriture est postée (Grand livre / TVA / FEC) ; la
+              pièce jointe reste liée.
+            </p>
+          </div>
+          {onNavigate && (
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => onNavigate("ecritures")}
+            >
+              Voir les écritures →
+            </button>
+          )}
+        </header>
+      }
     >
-      <header className="panel-head">
-        <div>
-          <h1>Import documents</h1>
-          <p>
-            Déposez une facture, un ticket, une note de frais ou un relevé (PDF /
-            image). SasCompta lit le texte en local et propose une écriture (ACH,
-            VTE, OD ou BQ) —{" "}
-            <strong>vous confirmez avant comptabilisation</strong>. À la
-            confirmation l’écriture est postée (Grand livre / TVA / FEC) ; la pièce
-            jointe reste liée.
-          </p>
-        </div>
-        {onNavigate && (
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => onNavigate("ecritures")}
-          >
-            Voir les écritures →
-          </button>
-        )}
-      </header>
-
       {error && <p className="error">{error}</p>}
       {status && <p className="ok">{status}</p>}
 
@@ -410,9 +471,9 @@ export function DocumentImportScreen({ onNavigate }: Props) {
             </button>
           </div>
           <p className="muted tiny">
-            Extraction locale (couche texte PDF). Pas d’API cloud payante. Image ou
-            PDF scanné : complètez les montants à la revue (OCR local optionnel plus
-            tard).
+            Extraction locale (couche texte PDF). Pas d’API cloud payante. Image
+            ou PDF scanné : complètez les montants à la revue (OCR local
+            optionnel plus tard).
           </p>
         </div>
 
@@ -460,8 +521,9 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                     <span className="doc-name">{d.sourceFileName}</span>
                     <span className="doc-meta">
                       {docTypeMeta(d.docType).label}
-                      {d.extraction.creditNoteHint ? " · indice avoir" : ""} ·{" "}
-                      {confidenceLabel(d.confidence)}
+                      {d.extraction.creditNoteHint
+                        ? " · indice avoir"
+                        : ""} · {confidenceLabel(d.confidence)}
                     </span>
                   </button>
                 </li>
@@ -481,9 +543,7 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                         <span className="doc-name">{d.sourceFileName}</span>
                         <span className="doc-meta">
                           {d.status}
-                          {d.extraction.confirmedIsCreditNote
-                            ? " · avoir"
-                            : ""}
+                          {d.extraction.confirmedIsCreditNote ? " · avoir" : ""}
                           {d.entryId ? ` · écriture #${d.entryId}` : ""}
                         </span>
                       </button>
@@ -496,594 +556,622 @@ export function DocumentImportScreen({ onNavigate }: Props) {
         </aside>
 
         <div className="document-import-review-col">
-        <section
-          className="document-import-review"
-          aria-label="Revue avant écriture"
-        >
-          {!form || !selected ? (
-            <p className="muted document-import-review-empty">
-              Importez un document pour ouvrir l’écran de revue guidée.
-            </p>
-          ) : (
-            <>
-              <header className="document-import-review-head">
-                <h2>
-                  {createsOrder
-                    ? "Revue avant commande"
-                    : createsQuote
-                      ? "Revue avant devis"
-                      : "Revue avant écriture"}
-                </h2>
-                <p className="muted">
-                  Méthode : <strong>{selected.extractionMethod}</strong> ·
-                  confiance{" "}
-                  <strong>{confidenceLabel(selected.confidence)}</strong> (
-                  {Math.round(selected.confidence * 100)} %) · statut{" "}
-                  <strong>{selected.status}</strong>
-                  {selected.status === "confirmed" && selected.quoteId
-                    ? " · déjà importé en devis"
-                    : ""}
-                </p>
-                {selected.extraction.notes && (
-                  <p className="hint-banner">{selected.extraction.notes}</p>
-                )}
-                {selected.status === "pending_review" &&
-                  selected.extraction.creditNoteHint &&
-                  creditNoteApplicable(form.docType) &&
-                  !form.isAvoir && (
-                    <p className="hint-banner warn">
-                      Indice PDF : ce document ressemble à un avoir (note de
-                      crédit). Cochez « Avoir » ci-dessous pour inverser
-                      l’écriture — la sélection manuelle est obligatoire.
-                    </p>
+          <section
+            className="document-import-review"
+            aria-label="Revue avant écriture"
+          >
+            {!form || !selected ? (
+              <p className="muted document-import-review-empty">
+                Importez un document pour ouvrir l’écran de revue guidée.
+              </p>
+            ) : (
+              <>
+                <header className="document-import-review-head">
+                  <h2>
+                    {createsOrder
+                      ? "Revue avant commande"
+                      : createsQuote
+                        ? "Revue avant devis"
+                        : "Revue avant écriture"}
+                  </h2>
+                  <p className="muted">
+                    Méthode : <strong>{selected.extractionMethod}</strong> ·
+                    confiance{" "}
+                    <strong>{confidenceLabel(selected.confidence)}</strong> (
+                    {Math.round(selected.confidence * 100)} %) · statut{" "}
+                    <strong>{selected.status}</strong>
+                    {selected.status === "confirmed" && selected.quoteId
+                      ? " · déjà importé en devis"
+                      : ""}
+                  </p>
+                  {selected.extraction.notes && (
+                    <p className="hint-banner">{selected.extraction.notes}</p>
                   )}
-              </header>
+                  {selected.status === "pending_review" &&
+                    selected.extraction.creditNoteHint &&
+                    creditNoteApplicable(form.docType) &&
+                    !form.isAvoir && (
+                      <p className="hint-banner warn">
+                        Indice PDF : ce document ressemble à un avoir (note de
+                        crédit). Cochez « Avoir » ci-dessous pour inverser
+                        l’écriture — la sélection manuelle est obligatoire.
+                      </p>
+                    )}
+                </header>
 
-              <div className="document-import-review-body">
-              <div className="form-grid">
-                <label>
-                  <LabelWithHelp topic="importDocType">Type détecté</LabelWithHelp>
-                  <select
-                    value={form.docType}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) =>
-                      setForm(applyDocTypeDefaults(form, e.target.value))
-                    }
-                  >
-                    {DOC_TYPE_REGISTRY.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                        {!confirmSupported(t) ? " — à préciser" : ""}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="field-hint">{meta?.shortHelp}</span>
-                  {!canConfirm && meta?.comingSoonHint && (
-                    <span className="field-hint warn">{meta.comingSoonHint}</span>
-                  )}
-                </label>
+                <div className="document-import-review-body">
+                  <div className="form-grid">
+                    <label>
+                      <LabelWithHelp topic="importDocType">
+                        Type détecté
+                      </LabelWithHelp>
+                      <select
+                        value={form.docType}
+                        disabled={selected.status !== "pending_review"}
+                        onChange={(e) =>
+                          setForm(applyDocTypeDefaults(form, e.target.value))
+                        }
+                      >
+                        {DOC_TYPE_REGISTRY.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                            {!confirmSupported(t) ? " — à préciser" : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="field-hint">{meta?.shortHelp}</span>
+                      {!canConfirm && meta?.comingSoonHint && (
+                        <span className="field-hint warn">
+                          {meta.comingSoonHint}
+                        </span>
+                      )}
+                    </label>
 
-                {creditNoteApplicable(form.docType) && (
-                  <div className="import-avoir-field">
-                    <label className="field checkbox">
+                    {creditNoteApplicable(form.docType) && (
+                      <div className="import-avoir-field">
+                        <label className="field checkbox">
+                          <input
+                            type="checkbox"
+                            checked={form.isAvoir}
+                            disabled={selected.status !== "pending_review"}
+                            onChange={(e) => {
+                              const isAvoir = e.target.checked;
+                              const party =
+                                form.createSupplierName ||
+                                tiers.find((t) => t.id === form.thirdPartyId)
+                                  ?.name ||
+                                "";
+                              const autoLabel =
+                                form.label.startsWith("Import ");
+                              setForm({
+                                ...form,
+                                isAvoir,
+                                label: autoLabel
+                                  ? isAvoir
+                                    ? form.docType === "customer_invoice"
+                                      ? `Import avoir client ${form.pieceRef || party}`.trim()
+                                      : `Import avoir fournisseur ${form.pieceRef || party}`.trim()
+                                    : form.docType === "customer_invoice"
+                                      ? `Import facture client ${form.pieceRef || party}`.trim()
+                                      : `Import facture fournisseur ${form.pieceRef || party}`.trim()
+                                  : form.label,
+                              });
+                            }}
+                          />
+                          <LabelWithHelp topic="importAvoir">
+                            Avoir (note de crédit)
+                          </LabelWithHelp>
+                        </label>
+                        <span className="field-hint">
+                          {form.isAvoir
+                            ? form.docType === "customer_invoice"
+                              ? "VTE inversée + fiche Factures en kind « credit_note »."
+                              : "ACH inversée (charge / TVA / 401 au sens avoir)."
+                            : "Non — facture normale. Cochez si c’est un avoir."}
+                        </span>
+                      </div>
+                    )}
+
+                    <label>
+                      <LabelWithHelp topic="piece">
+                        N° pièce <span className="muted">(optionnel)</span>
+                      </LabelWithHelp>
                       <input
-                        type="checkbox"
-                        checked={form.isAvoir}
+                        value={form.pieceRef}
+                        disabled={selected.status !== "pending_review"}
+                        onChange={(e) =>
+                          setForm({ ...form, pieceRef: e.target.value })
+                        }
+                        placeholder="ex. FA-2026-0042 — vide → IMP-…"
+                        aria-required="false"
+                      />
+                    </label>
+
+                    <label>
+                      Date facture / pièce
+                      <input
+                        type="date"
+                        value={form.entryDate}
+                        disabled={selected.status !== "pending_review"}
+                        onChange={(e) =>
+                          setForm({ ...form, entryDate: e.target.value })
+                        }
+                        required
+                      />
+                      <span className="field-hint">
+                        {selected.extraction?.issueDate
+                          ? "Date lue sur le document — classe l’import dans l’exercice concerné."
+                          : "Aucune date lue sur le PDF : saisissez la date figurant sur la pièce (pas la date d’import)."}
+                      </span>
+                    </label>
+
+                    <label>
+                      <LabelWithHelp topic="libelle">Libellé</LabelWithHelp>
+                      <input
+                        value={form.label}
+                        disabled={selected.status !== "pending_review"}
+                        onChange={(e) =>
+                          setForm({ ...form, label: e.target.value })
+                        }
+                      />
+                    </label>
+
+                    <label>
+                      <LabelWithHelp topic="montantHt">
+                        {form.docType === "bank_statement"
+                          ? "Montant mouvement (€)"
+                          : "Montant HT (€)"}
+                      </LabelWithHelp>
+                      <input
+                        value={form.htStr}
+                        disabled={selected.status !== "pending_review"}
+                        onChange={(e) =>
+                          setForm({ ...form, htStr: e.target.value })
+                        }
+                      />
+                    </label>
+
+                    {form.docType !== "bank_statement" && (
+                      <label>
+                        TVA (€)
+                        <input
+                          value={form.vatStr}
+                          disabled={
+                            selected.status !== "pending_review" ||
+                            form.vatMode !== "normale"
+                          }
+                          onChange={(e) =>
+                            setForm({ ...form, vatStr: e.target.value })
+                          }
+                        />
+                      </label>
+                    )}
+
+                    <label>
+                      <LabelWithHelp topic="regimeTvaSaisie">
+                        Régime TVA
+                      </LabelWithHelp>
+                      <select
+                        value={form.vatMode}
                         disabled={selected.status !== "pending_review"}
                         onChange={(e) => {
-                          const isAvoir = e.target.checked;
-                          const party =
-                            form.createSupplierName ||
-                            tiers.find((t) => t.id === form.thirdPartyId)
-                              ?.name ||
-                            "";
-                          const autoLabel = form.label.startsWith("Import ");
+                          const vatMode = e.target
+                            .value as ReviewFormState["vatMode"];
                           setForm({
                             ...form,
-                            isAvoir,
-                            label: autoLabel
-                              ? isAvoir
-                                ? form.docType === "customer_invoice"
-                                  ? `Import avoir client ${form.pieceRef || party}`.trim()
-                                  : `Import avoir fournisseur ${form.pieceRef || party}`.trim()
-                                : form.docType === "customer_invoice"
-                                  ? `Import facture client ${form.pieceRef || party}`.trim()
-                                  : `Import facture fournisseur ${form.pieceRef || party}`.trim()
-                              : form.label,
+                            vatMode,
+                            htAccount:
+                              vatMode === "autoliquidation_sous_traitance"
+                                ? "604"
+                                : form.docType === "customer_invoice" ||
+                                    form.docType === "customer_quote" ||
+                                    form.docType === "customer_order"
+                                  ? form.htAccount || "706"
+                                  : form.docType === "expense_receipt" ||
+                                      form.docType === "ticket"
+                                    ? form.htAccount || "625"
+                                    : form.htAccount || "606",
+                            vatCode:
+                              vatMode === "autoliquidation_sous_traitance"
+                                ? "T20R"
+                                : vatMode === "sans"
+                                  ? "TEX"
+                                  : form.docType === "customer_invoice" ||
+                                      form.docType === "customer_quote" ||
+                                      form.docType === "customer_order"
+                                    ? "T20C"
+                                    : "T20D",
                           });
                         }}
-                      />
-                      <LabelWithHelp topic="importAvoir">
-                        Avoir (note de crédit)
-                      </LabelWithHelp>
+                      >
+                        {vatModeOptions.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
                     </label>
-                    <span className="field-hint">
-                      {form.isAvoir
-                        ? form.docType === "customer_invoice"
-                          ? "VTE inversée + fiche Factures en kind « credit_note »."
-                          : "ACH inversée (charge / TVA / 401 au sens avoir)."
-                        : "Non — facture normale. Cochez si c’est un avoir."}
-                    </span>
+
+                    {form.docType !== "bank_statement" && (
+                      <label>
+                        <LabelWithHelp topic="codeTva">Code TVA</LabelWithHelp>
+                        <select
+                          value={form.vatCode}
+                          disabled={selected.status !== "pending_review"}
+                          onChange={(e) => {
+                            const code = e.target.value;
+                            const vc = vatCodes.find((c) => c.code === code);
+                            setForm({
+                              ...form,
+                              vatCode: code,
+                              rateBp: vc?.rateBp ?? form.rateBp,
+                            });
+                          }}
+                        >
+                          {filteredVatCodes.map((c) => (
+                            <option key={c.code} value={c.code}>
+                              {c.code} — {c.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    <label>
+                      {form.docType === "customer_invoice" ||
+                      form.docType === "customer_quote" ||
+                      form.docType === "customer_order"
+                        ? "Compte produit"
+                        : form.docType === "bank_statement"
+                          ? "Contrepartie (souvent 471)"
+                          : "Compte charge"}
+                      <input
+                        value={form.htAccount}
+                        disabled={selected.status !== "pending_review"}
+                        onChange={(e) =>
+                          setForm({ ...form, htAccount: e.target.value })
+                        }
+                      />
+                    </label>
+
+                    {(form.docType === "expense_receipt" ||
+                      form.docType === "ticket") && (
+                      <label>
+                        Règlement / contrepartie
+                        <select
+                          value={form.counterpartAccount}
+                          disabled={selected.status !== "pending_review"}
+                          onChange={(e) => {
+                            const counterpartAccount = e.target.value;
+                            const opt = FRAIS_SETTLEMENT_OPTIONS.find((o) =>
+                              counterpartAccount.startsWith(o.account),
+                            );
+                            setForm({
+                              ...form,
+                              counterpartAccount,
+                              journalCode: opt?.journal ?? form.journalCode,
+                            });
+                          }}
+                        >
+                          {FRAIS_SETTLEMENT_OPTIONS.map((o) => (
+                            <option key={o.account} value={o.account}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {form.docType === "bank_statement" && (
+                      <label>
+                        Sens du mouvement
+                        <select
+                          value={form.bankDirection}
+                          disabled={selected.status !== "pending_review"}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              bankDirection: e.target
+                                .value as ReviewFormState["bankDirection"],
+                            })
+                          }
+                        >
+                          <option value="debit">Sortie (crédit 512)</option>
+                          <option value="credit">Entrée (débit 512)</option>
+                        </select>
+                      </label>
+                    )}
+
+                    <label>
+                      Journal
+                      <input
+                        value={form.journalCode}
+                        disabled={selected.status !== "pending_review"}
+                        onChange={(e) =>
+                          setForm({ ...form, journalCode: e.target.value })
+                        }
+                      />
+                    </label>
                   </div>
-                )}
 
-                <label>
-                  <LabelWithHelp topic="piece">
-                    N° pièce{" "}
-                    <span className="muted">(optionnel)</span>
-                  </LabelWithHelp>
-                  <input
-                    value={form.pieceRef}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) =>
-                      setForm({ ...form, pieceRef: e.target.value })
-                    }
-                    placeholder="ex. FA-2026-0042 — vide → IMP-…"
-                    aria-required="false"
-                  />
-                </label>
-
-                <label>
-                  Date facture / pièce
-                  <input
-                    type="date"
-                    value={form.entryDate}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) =>
-                      setForm({ ...form, entryDate: e.target.value })
-                    }
-                    required
-                  />
-                  <span className="field-hint">
-                    {selected.extraction?.issueDate
-                      ? "Date lue sur le document — classe l’import dans l’exercice concerné."
-                      : "Aucune date lue sur le PDF : saisissez la date figurant sur la pièce (pas la date d’import)."}
-                  </span>
-                </label>
-
-                <label>
-                  <LabelWithHelp topic="libelle">Libellé</LabelWithHelp>
-                  <input
-                    value={form.label}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) =>
-                      setForm({ ...form, label: e.target.value })
-                    }
-                  />
-                </label>
-
-                <label>
-                  <LabelWithHelp topic="montantHt">
-                    {form.docType === "bank_statement"
-                      ? "Montant mouvement (€)"
-                      : "Montant HT (€)"}
-                  </LabelWithHelp>
-                  <input
-                    value={form.htStr}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) =>
-                      setForm({ ...form, htStr: e.target.value })
-                    }
-                  />
-                </label>
-
-                {form.docType !== "bank_statement" && (
-                  <label>
-                    TVA (€)
-                    <input
-                      value={form.vatStr}
-                      disabled={
-                        selected.status !== "pending_review" ||
-                        form.vatMode !== "normale"
-                      }
-                      onChange={(e) =>
-                        setForm({ ...form, vatStr: e.target.value })
-                      }
-                    />
-                  </label>
-                )}
-
-                <label>
-                  <LabelWithHelp topic="regimeTvaSaisie">Régime TVA</LabelWithHelp>
-                  <select
-                    value={form.vatMode}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) => {
-                      const vatMode = e.target.value as ReviewFormState["vatMode"];
-                      setForm({
-                        ...form,
-                        vatMode,
-                        htAccount:
-                          vatMode === "autoliquidation_sous_traitance"
-                            ? "604"
-                            : form.docType === "customer_invoice" ||
-                                form.docType === "customer_quote" ||
-                                form.docType === "customer_order"
-                              ? form.htAccount || "706"
-                              : form.docType === "expense_receipt" ||
-                                  form.docType === "ticket"
-                                ? form.htAccount || "625"
-                                : form.htAccount || "606",
-                        vatCode:
-                          vatMode === "autoliquidation_sous_traitance"
-                            ? "T20R"
-                            : vatMode === "sans"
-                              ? "TEX"
-                              : form.docType === "customer_invoice" ||
-                                  form.docType === "customer_quote" ||
-                                  form.docType === "customer_order"
-                                ? "T20C"
-                                : "T20D",
-                      });
-                    }}
-                  >
-                    {vatModeOptions.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                {form.docType !== "bank_statement" && (
-                  <label>
-                    <LabelWithHelp topic="codeTva">Code TVA</LabelWithHelp>
-                    <select
-                      value={form.vatCode}
-                      disabled={selected.status !== "pending_review"}
-                      onChange={(e) => {
-                        const code = e.target.value;
-                        const vc = vatCodes.find((c) => c.code === code);
-                        setForm({
-                          ...form,
-                          vatCode: code,
-                          rateBp: vc?.rateBp ?? form.rateBp,
-                        });
-                      }}
-                    >
-                      {filteredVatCodes.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code} — {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                <label>
-                  {form.docType === "customer_invoice" ||
-                  form.docType === "customer_quote" ||
-                  form.docType === "customer_order"
-                    ? "Compte produit"
-                    : form.docType === "bank_statement"
-                      ? "Contrepartie (souvent 471)"
-                      : "Compte charge"}
-                  <input
-                    value={form.htAccount}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) =>
-                      setForm({ ...form, htAccount: e.target.value })
-                    }
-                  />
-                </label>
-
-                {(form.docType === "expense_receipt" ||
-                  form.docType === "ticket") && (
-                  <label>
-                    Règlement / contrepartie
-                    <select
-                      value={form.counterpartAccount}
-                      disabled={selected.status !== "pending_review"}
-                      onChange={(e) => {
-                        const counterpartAccount = e.target.value;
-                        const opt = FRAIS_SETTLEMENT_OPTIONS.find((o) =>
-                          counterpartAccount.startsWith(o.account),
-                        );
-                        setForm({
-                          ...form,
-                          counterpartAccount,
-                          journalCode: opt?.journal ?? form.journalCode,
-                        });
-                      }}
-                    >
-                      {FRAIS_SETTLEMENT_OPTIONS.map((o) => (
-                        <option key={o.account} value={o.account}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                {form.docType === "bank_statement" && (
-                  <label>
-                    Sens du mouvement
-                    <select
-                      value={form.bankDirection}
-                      disabled={selected.status !== "pending_review"}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          bankDirection: e.target.value as ReviewFormState["bankDirection"],
-                        })
-                      }
-                    >
-                      <option value="debit">Sortie (crédit 512)</option>
-                      <option value="credit">Entrée (débit 512)</option>
-                    </select>
-                  </label>
-                )}
-
-                <label>
-                  Journal
-                  <input
-                    value={form.journalCode}
-                    disabled={selected.status !== "pending_review"}
-                    onChange={(e) =>
-                      setForm({ ...form, journalCode: e.target.value })
-                    }
-                  />
-                </label>
-              </div>
-
-              {showParty && (
-                <div className="form-grid">
-                  <div className="field span-2">
-                    <span className="field-caption">
-                      <LabelWithHelp topic="tiers">
-                        {partyKind === "customer" ? "Client" : "Fournisseur"}
-                        {!partyNeeded ? " (optionnel)" : ""}
-                      </LabelWithHelp>
-                    </span>
-                    <ThirdPartySelect
-                      tiers={filteredTiers}
-                      value={form.thirdPartyId}
-                      kind={partyKind === "customer" ? "customer" : "supplier"}
-                      disabled={selected.status !== "pending_review"}
-                      onChange={(id) =>
-                        setForm({
-                          ...form,
-                          thirdPartyId: id,
-                          createSupplierName: id ? "" : form.createSupplierName,
-                        })
-                      }
-                      onCreated={(tp) => {
-                        setTiers((prev) =>
-                          prev.some((t) => t.id === tp.id) ? prev : [...prev, tp],
-                        );
-                        setForm({
-                          ...form,
-                          thirdPartyId: tp.id,
-                          createSupplierName: "",
-                        });
-                      }}
-                    />
-                  </div>
-                  {!form.thirdPartyId && (
-                    <>
-                      <label>
-                        Nouveau {partyKind === "customer" ? "client" : "fournisseur"}{" "}
-                        — nom
-                        <input
-                          value={form.createSupplierName}
+                  {showParty && (
+                    <div className="form-grid">
+                      <div className="field span-2">
+                        <span className="field-caption">
+                          <LabelWithHelp topic="tiers">
+                            {partyKind === "customer"
+                              ? "Client"
+                              : "Fournisseur"}
+                            {!partyNeeded ? " (optionnel)" : ""}
+                          </LabelWithHelp>
+                        </span>
+                        <ThirdPartySelect
+                          tiers={filteredTiers}
+                          value={form.thirdPartyId}
+                          kind={
+                            partyKind === "customer" ? "customer" : "supplier"
+                          }
                           disabled={selected.status !== "pending_review"}
-                          placeholder="Raison sociale"
-                          onChange={(e) =>
+                          onChange={(id) =>
                             setForm({
                               ...form,
-                              createSupplierName: e.target.value,
+                              thirdPartyId: id,
+                              createSupplierName: id
+                                ? ""
+                                : form.createSupplierName,
                             })
                           }
-                        />
-                      </label>
-                      <label>
-                        Code (optionnel)
-                        <input
-                          value={form.createSupplierCode}
-                          disabled={selected.status !== "pending_review"}
-                          placeholder={partyKind === "customer" ? "C003" : "F003"}
-                          onChange={(e) =>
+                          onCreated={(tp) => {
+                            setTiers((prev) =>
+                              prev.some((t) => t.id === tp.id)
+                                ? prev
+                                : [...prev, tp],
+                            );
                             setForm({
                               ...form,
-                              createSupplierCode: e.target.value,
-                            })
-                          }
+                              thirdPartyId: tp.id,
+                              createSupplierName: "",
+                            });
+                          }}
                         />
-                      </label>
-                      <label>
-                        SIRET (optionnel)
-                        <input
-                          value={form.createSupplierSiret}
-                          disabled={selected.status !== "pending_review"}
-                          onChange={(e) =>
-                            setForm({
-                              ...form,
-                              createSupplierSiret: e.target.value,
-                            })
-                          }
-                        />
-                      </label>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {createsQuote && form && selected.status === "pending_review" && (
-                <details className="proposed-lines">
-                  <summary>Fiche devis proposée</summary>
-                  <p className="muted tiny">
-                    À la confirmation : devis « {form.pieceRef || "n° externe"} »{" "}
-                    dans Commercial → Devis (statut Envoyé). Pas d’écriture au
-                    Grand livre.
-                  </p>
-                </details>
-              )}
-
-              {createsOrder && form && selected.status === "pending_review" && (
-                <details className="proposed-lines">
-                  <summary>Fiche commande proposée</summary>
-                  <p className="muted tiny">
-                    À la confirmation : commande « {form.pieceRef || "n° externe"} »{" "}
-                    dans Commercial → Commandes (statut Confirmée). Pas
-                    d’écriture au Grand livre.
-                  </p>
-                </details>
-              )}
-
-              {canPost && proposed.length > 0 && (
-                <details className="proposed-lines">
-                  <summary>
-                    Lignes proposées ({journalLabel}
-                    {form.isAvoir ? " · avoir" : ""})
-                  </summary>
-                  <p className="muted tiny">
-                    {form.isAvoir
-                      ? "Aperçu avoir — sens débit/crédit inversé. Postée à la confirmation."
-                      : "Aperçu — postée à la confirmation (plus d’étape Valider)."}
-                  </p>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Compte</th>
-                        <th>Débit</th>
-                        <th>Crédit</th>
-                        <th>TVA</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {proposed.map((l, i) => (
-                        <tr key={i}>
-                          <td>{l.accountNumber}</td>
-                          <td>
-                            {l.debitCents ? formatEuros(l.debitCents) : ""}
-                          </td>
-                          <td>
-                            {l.creditCents ? formatEuros(l.creditCents) : ""}
-                          </td>
-                          <td>{l.vatCode ?? ""}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </details>
-              )}
-
-              {selected.extraction.rawTextPreview && (
-                <details className="raw-extract">
-                  <summary>Texte extrait (aperçu)</summary>
-                  <pre>{selected.extraction.rawTextPreview}</pre>
-                </details>
-              )}
-              </div>
-
-              {(selected.status === "pending_review" ||
-                (selected.status === "confirmed" &&
-                  (selected.quoteId ||
-                    selected.orderId ||
-                    selected.entryId))) && (
-                <footer className="document-import-review-actions">
-                  {selected.status === "pending_review" && (
-                    <div className="btn-row">
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={busy || !canConfirm}
-                        onClick={() => void onConfirm()}
-                      >
-                        {createsOrder
-                          ? "Confirmer → créer la commande"
-                          : createsQuote
-                            ? "Confirmer → créer le devis"
-                            : `Confirmer → poster ${journalLabel}`}
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost"
-                        disabled={busy}
-                        onClick={() => void onDiscard()}
-                      >
-                        Supprimer
-                      </button>
+                      </div>
+                      {!form.thirdPartyId && (
+                        <>
+                          <label>
+                            Nouveau{" "}
+                            {partyKind === "customer"
+                              ? "client"
+                              : "fournisseur"}{" "}
+                            — nom
+                            <input
+                              value={form.createSupplierName}
+                              disabled={selected.status !== "pending_review"}
+                              placeholder="Raison sociale"
+                              onChange={(e) =>
+                                setForm({
+                                  ...form,
+                                  createSupplierName: e.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            Code (optionnel)
+                            <input
+                              value={form.createSupplierCode}
+                              disabled={selected.status !== "pending_review"}
+                              placeholder={
+                                partyKind === "customer" ? "C003" : "F003"
+                              }
+                              onChange={(e) =>
+                                setForm({
+                                  ...form,
+                                  createSupplierCode: e.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            SIRET (optionnel)
+                            <input
+                              value={form.createSupplierSiret}
+                              disabled={selected.status !== "pending_review"}
+                              onChange={(e) =>
+                                setForm({
+                                  ...form,
+                                  createSupplierSiret: e.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                        </>
+                      )}
                     </div>
                   )}
 
-                  {selected.status === "confirmed" && selected.quoteId && (
-                    <p className="ok">
-                      Lié au devis #{selected.quoteId}
-                      {selected.extraction.confirmedQuoteNumber
-                        ? ` (${selected.extraction.confirmedQuoteNumber})`
-                        : ""}
-                      {onNavigate && (
-                        <>
-                          {" "}
-                          —{" "}
-                          <button
-                            type="button"
-                            className="linkish"
-                            onClick={() => onNavigate("devis")}
-                          >
-                            Ouvrir Devis
-                          </button>
-                        </>
-                      )}
-                    </p>
+                  {createsQuote &&
+                    form &&
+                    selected.status === "pending_review" && (
+                      <details className="proposed-lines">
+                        <summary>Fiche devis proposée</summary>
+                        <p className="muted tiny">
+                          À la confirmation : devis «{" "}
+                          {form.pieceRef || "n° externe"} » dans Commercial →
+                          Devis (statut Envoyé). Pas d’écriture au Grand livre.
+                        </p>
+                      </details>
+                    )}
+
+                  {createsOrder &&
+                    form &&
+                    selected.status === "pending_review" && (
+                      <details className="proposed-lines">
+                        <summary>Fiche commande proposée</summary>
+                        <p className="muted tiny">
+                          À la confirmation : commande «{" "}
+                          {form.pieceRef || "n° externe"} » dans Commercial →
+                          Commandes (statut Confirmée). Pas d’écriture au Grand
+                          livre.
+                        </p>
+                      </details>
+                    )}
+
+                  {canPost && proposed.length > 0 && (
+                    <details className="proposed-lines">
+                      <summary>
+                        Lignes proposées ({journalLabel}
+                        {form.isAvoir ? " · avoir" : ""})
+                      </summary>
+                      <p className="muted tiny">
+                        {form.isAvoir
+                          ? "Aperçu avoir — sens débit/crédit inversé. Postée à la confirmation."
+                          : "Aperçu — postée à la confirmation (plus d’étape Valider)."}
+                      </p>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Compte</th>
+                            <th>Débit</th>
+                            <th>Crédit</th>
+                            <th>TVA</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {proposed.map((l, i) => (
+                            <tr key={i}>
+                              <td>{l.accountNumber}</td>
+                              <td>
+                                {l.debitCents ? formatEuros(l.debitCents) : ""}
+                              </td>
+                              <td>
+                                {l.creditCents
+                                  ? formatEuros(l.creditCents)
+                                  : ""}
+                              </td>
+                              <td>{l.vatCode ?? ""}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </details>
                   )}
 
-                  {selected.status === "confirmed" && selected.orderId && (
-                    <p className="ok">
-                      Liée à la commande #{selected.orderId}
-                      {selected.extraction.confirmedOrderNumber
-                        ? ` (${selected.extraction.confirmedOrderNumber})`
-                        : ""}
-                      {onNavigate && (
-                        <>
-                          {" "}
-                          —{" "}
-                          <button
-                            type="button"
-                            className="linkish"
-                            onClick={() => onNavigate("commandes")}
-                          >
-                            Ouvrir Commandes
-                          </button>
-                        </>
-                      )}
-                    </p>
+                  {selected.extraction.rawTextPreview && (
+                    <details className="raw-extract">
+                      <summary>Texte extrait (aperçu)</summary>
+                      <pre>{selected.extraction.rawTextPreview}</pre>
+                    </details>
                   )}
+                </div>
 
-                  {selected.status === "confirmed" && selected.entryId && (
-                    <p className="ok">
-                      Lié à l’écriture postée #{selected.entryId}
-                      {onNavigate && (
-                        <>
-                          {" "}
-                          —{" "}
-                          <button
-                            type="button"
-                            className="linkish"
-                            onClick={() => onNavigate("ecritures")}
-                          >
-                            Ouvrir Écritures
-                          </button>
-                          {" · "}
-                          <button
-                            type="button"
-                            className="linkish"
-                            onClick={() => onNavigate("grand-livre")}
-                          >
-                            Grand livre
-                          </button>
-                        </>
-                      )}
-                    </p>
-                  )}
-                </footer>
-              )}
-            </>
-          )}
-        </section>
+                {(selected.status === "pending_review" ||
+                  (selected.status === "confirmed" &&
+                    (selected.quoteId ||
+                      selected.orderId ||
+                      selected.entryId))) && (
+                  <footer className="document-import-review-actions">
+                    {selected.status === "pending_review" && (
+                      <div className="btn-row">
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={busy || !canConfirm}
+                          onClick={() => void onConfirm()}
+                        >
+                          {createsOrder
+                            ? "Confirmer → créer la commande"
+                            : createsQuote
+                              ? "Confirmer → créer le devis"
+                              : `Confirmer → poster ${journalLabel}`}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={busy}
+                          onClick={() => void onDiscard()}
+                        >
+                          Supprimer
+                        </button>
+                      </div>
+                    )}
+
+                    {selected.status === "confirmed" && selected.quoteId && (
+                      <p className="ok">
+                        Lié au devis #{selected.quoteId}
+                        {selected.extraction.confirmedQuoteNumber
+                          ? ` (${selected.extraction.confirmedQuoteNumber})`
+                          : ""}
+                        {onNavigate && (
+                          <>
+                            {" "}
+                            —{" "}
+                            <button
+                              type="button"
+                              className="linkish"
+                              onClick={() => onNavigate("devis")}
+                            >
+                              Ouvrir Devis
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    )}
+
+                    {selected.status === "confirmed" && selected.orderId && (
+                      <p className="ok">
+                        Liée à la commande #{selected.orderId}
+                        {selected.extraction.confirmedOrderNumber
+                          ? ` (${selected.extraction.confirmedOrderNumber})`
+                          : ""}
+                        {onNavigate && (
+                          <>
+                            {" "}
+                            —{" "}
+                            <button
+                              type="button"
+                              className="linkish"
+                              onClick={() => onNavigate("commandes")}
+                            >
+                              Ouvrir Commandes
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    )}
+
+                    {selected.status === "confirmed" && selected.entryId && (
+                      <p className="ok">
+                        Lié à l’écriture postée #{selected.entryId}
+                        {onNavigate && (
+                          <>
+                            {" "}
+                            —{" "}
+                            <button
+                              type="button"
+                              className="linkish"
+                              onClick={() => onNavigate("ecritures")}
+                            >
+                              Ouvrir Écritures
+                            </button>
+                            {" · "}
+                            <button
+                              type="button"
+                              className="linkish"
+                              onClick={() => onNavigate("grand-livre")}
+                            >
+                              Grand livre
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </footer>
+                )}
+              </>
+            )}
+          </section>
         </div>
       </div>
-    </div>
+    </PageChrome>
   );
 }

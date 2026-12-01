@@ -3,6 +3,7 @@ import { CompanionBridgePanel } from "../components/CompanionBridgePanel";
 import { FolderWatchPanel } from "../components/FolderWatchPanel";
 import { DeadlineReminders } from "../components/DeadlineReminders";
 import { FieldHelp, LabelWithHelp } from "../components/FieldHelp";
+import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
@@ -27,7 +28,10 @@ import type {
 
 const VAT_OPTIONS = [
   { value: "reel_mensuel", label: "Réel mensuel (CA3 chaque mois)" },
-  { value: "reel_trimestriel", label: "Réel trimestriel (CA3 chaque trimestre)" },
+  {
+    value: "reel_trimestriel",
+    label: "Réel trimestriel (CA3 chaque trimestre)",
+  },
   { value: "franchise", label: "Franchise en base (pas de TVA facturée)" },
 ] as const;
 
@@ -65,7 +69,14 @@ function validateForm(input: {
   if (siret && !siret.startsWith(siren)) {
     return "Le SIRET doit commencer par le SIREN saisi.";
   }
-  if (input.capital.trim() && Number.isNaN(Number(input.capital.replace(/\s/g, "").replace(",", ".").replace("€", "")))) {
+  if (
+    input.capital.trim() &&
+    Number.isNaN(
+      Number(
+        input.capital.replace(/\s/g, "").replace(",", ".").replace("€", ""),
+      ),
+    )
+  ) {
     return "Capital : indiquez un montant en euros (ex. 1000 ou 1 000,00).";
   }
   if (input.displayName.trim().length < 2) {
@@ -74,7 +85,10 @@ function validateForm(input: {
   if (!input.label.trim()) {
     return "Indiquez le libellé d’exercice (ex. 2026).";
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(input.endDate)) {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(input.startDate) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(input.endDate)
+  ) {
     return "Les dates d’exercice doivent être au format AAAA-MM-JJ.";
   }
   if (input.startDate > input.endDate) {
@@ -450,9 +464,10 @@ export function MaSasScreen({
   }
 
   return (
-    <div className="stack">
-      <div className="panel">
-        <div className="page-head">
+    <PageChrome
+      className="stack"
+      header={
+        <header className="page-head">
           <div>
             <h1>Ma SAS</h1>
             <p>
@@ -465,8 +480,10 @@ export function MaSasScreen({
               Modifier les paramètres
             </button>
           )}
-        </div>
-
+        </header>
+      }
+    >
+      <div className="panel">
         <div className="help-callout">
           <strong>Pour débuter</strong>
           <p>
@@ -576,7 +593,9 @@ export function MaSasScreen({
               <h2>Société</h2>
               <div className="form-grid two">
                 <label>
-                  <LabelWithHelp topic="raisonSociale">Raison sociale</LabelWithHelp>
+                  <LabelWithHelp topic="raisonSociale">
+                    Raison sociale
+                  </LabelWithHelp>
                   <input
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -585,7 +604,9 @@ export function MaSasScreen({
                   />
                 </label>
                 <label>
-                  <LabelWithHelp topic="formeJuridique">Forme juridique</LabelWithHelp>
+                  <LabelWithHelp topic="formeJuridique">
+                    Forme juridique
+                  </LabelWithHelp>
                   <select
                     value={legalForm}
                     onChange={(e) => setLegalForm(e.target.value)}
@@ -598,7 +619,9 @@ export function MaSasScreen({
                   </select>
                 </label>
                 <label>
-                  <LabelWithHelp topic="siren">SIREN (9 chiffres)</LabelWithHelp>
+                  <LabelWithHelp topic="siren">
+                    SIREN (9 chiffres)
+                  </LabelWithHelp>
                   <input
                     value={siren}
                     onChange={(e) => setSiren(e.target.value)}
@@ -608,7 +631,9 @@ export function MaSasScreen({
                   />
                 </label>
                 <label>
-                  <LabelWithHelp topic="siret">SIRET (14 chiffres, optionnel)</LabelWithHelp>
+                  <LabelWithHelp topic="siret">
+                    SIRET (14 chiffres, optionnel)
+                  </LabelWithHelp>
                   <input
                     value={siret}
                     onChange={(e) => setSiret(e.target.value)}
@@ -617,7 +642,9 @@ export function MaSasScreen({
                   />
                 </label>
                 <label>
-                  <LabelWithHelp topic="capital">Capital social (€)</LabelWithHelp>
+                  <LabelWithHelp topic="capital">
+                    Capital social (€)
+                  </LabelWithHelp>
                   <input
                     value={capital}
                     onChange={(e) => setCapital(e.target.value)}
@@ -639,7 +666,9 @@ export function MaSasScreen({
                   </select>
                 </label>
                 <label style={{ gridColumn: "1 / -1" }}>
-                  <LabelWithHelp topic="adresse">Adresse du siège</LabelWithHelp>
+                  <LabelWithHelp topic="adresse">
+                    Adresse du siège
+                  </LabelWithHelp>
                   <textarea
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
@@ -751,7 +780,11 @@ export function MaSasScreen({
             {liveHint && <p className="welcome-live-hint hint">{liveHint}</p>}
 
             <div className="btn-row">
-              <button type="submit" className="primary" disabled={busy || !!liveHint}>
+              <button
+                type="submit"
+                className="primary"
+                disabled={busy || !!liveHint}
+              >
                 {busy ? "Enregistrement…" : "Enregistrer"}
               </button>
               <button
@@ -782,9 +815,7 @@ export function MaSasScreen({
         {billingNotesStatus && (
           <div className="ok-banner">{billingNotesStatus}</div>
         )}
-        {billingNotesError && (
-          <div className="error">{billingNotesError}</div>
-        )}
+        {billingNotesError && <div className="error">{billingNotesError}</div>}
         <label className="field">
           Note permanente
           <textarea
@@ -872,13 +903,13 @@ export function MaSasScreen({
           <strong>Comment faire ?</strong>
           <p>
             Regardez votre <em>dernière</em> facture de l’année. Si c’était{" "}
-            <code>F2026-1041</code>, saisissez <strong>42</strong> dans
-            « Factures ». En novembre, SasCompta attribuera{" "}
+            <code>F2026-1041</code>, saisissez <strong>42</strong> dans «
+            Factures ». En novembre, SasCompta attribuera{" "}
             <code>F2026-1142</code>, puis 43, 44… jusqu’au 31/12 ; le 1
-            <sup>er</sup> janvier suivant, le compteur repart à 01. Les
-            acomptes et avoirs partagent la série Factures (<code>F…</code>).
-            Les devis (<code>D…</code>) et commandes (<code>C…</code>) ont
-            chacun leur compteur annuel.
+            <sup>er</sup> janvier suivant, le compteur repart à 01. Les acomptes
+            et avoirs partagent la série Factures (<code>F…</code>). Les devis (
+            <code>D…</code>) et commandes (<code>C…</code>) ont chacun leur
+            compteur annuel.
           </p>
         </div>
 
@@ -903,7 +934,11 @@ export function MaSasScreen({
                   : "—";
               const tooLow = parsed != null && parsed < row.minNextNum;
               return (
-                <div key={row.kind} className="form-grid two" style={{ alignItems: "end" }}>
+                <div
+                  key={row.kind}
+                  className="form-grid two"
+                  style={{ alignItems: "end" }}
+                >
                   <label>
                     <LabelWithHelp topic="prochainNumero">
                       {row.label} — prochain numéro
@@ -964,7 +999,8 @@ export function MaSasScreen({
         {eiStatus ? <p className="hint">{eiStatus}</p> : null}
         {eiProfile ? (
           <p className="muted small">
-            Phase actuelle : <strong>{phaseLabel(eiProfile.obligationPhase)}</strong>
+            Phase actuelle :{" "}
+            <strong>{phaseLabel(eiProfile.obligationPhase)}</strong>
             {normalizeVat(org.vatRegime) === "franchise"
               ? " — franchise : privilégiez « franchise_receive »."
               : null}
@@ -973,7 +1009,10 @@ export function MaSasScreen({
         <div className="form-grid two">
           <label>
             Phase d’obligation
-            <select value={eiPhase} onChange={(e) => setEiPhase(e.target.value)}>
+            <select
+              value={eiPhase}
+              onChange={(e) => setEiPhase(e.target.value)}
+            >
               {OBLIGATION_PHASES.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.label}
@@ -1049,7 +1088,7 @@ export function MaSasScreen({
       </div>
 
       <DeadlineReminders workspace={workspace} />
-    </div>
+    </PageChrome>
   );
 }
 
@@ -1057,7 +1096,11 @@ function normalizeVat(raw: string): string {
   const r = raw.toLowerCase();
   if (r.includes("franchise")) return "franchise";
   if (r.includes("trimest")) return "reel_trimestriel";
-  if (r.includes("mensuel") || r.includes("reel_mensuel") || r.includes("réel")) {
+  if (
+    r.includes("mensuel") ||
+    r.includes("reel_mensuel") ||
+    r.includes("réel")
+  ) {
     return "reel_mensuel";
   }
   // legacy "réel normal" → mensuel

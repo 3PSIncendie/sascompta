@@ -11,6 +11,7 @@ import type {
   PublicationPackMeta,
   WorkspaceInfo,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 interface Props {
   workspace: WorkspaceInfo;
@@ -129,22 +130,29 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
   }
 
   return (
-    <div className="panel">
-      <header className="page-head">
-        <div>
-          <h1>Clôture &amp; publication</h1>
-          <p className="muted">
-            Checklist, à-nouveaux, verrouillage exercice, pack greffe (ZIP) et
-            FEC brouillon (non certifié DGFiP).
-          </p>
-        </div>
-        <div className="row-actions">
-          <button type="button" className="ghost" onClick={() => void refresh()}>
-            Actualiser
-          </button>
-        </div>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="page-head">
+          <div>
+            <h1>Clôture &amp; publication</h1>
+            <p className="muted">
+              Checklist, à-nouveaux, verrouillage exercice, pack greffe (ZIP) et
+              FEC brouillon (non certifié DGFiP).
+            </p>
+          </div>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void refresh()}
+            >
+              Actualiser
+            </button>
+          </div>
+        </header>
+      }
+    >
       {error && <p className="error">{error}</p>}
       {status && <p className="hint">{status}</p>}
 
@@ -156,10 +164,7 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
             {workspace.fiscalYear.startDate} → {workspace.fiscalYear.endDate}) —{" "}
             statut <strong>{workspace.fiscalYear.status}</strong>
             {checklist ? (
-              <>
-                {" "}
-                · résultat {formatEuros(checklist.resultatCents)}
-              </>
+              <> · résultat {formatEuros(checklist.resultatCents)}</>
             ) : null}
           </p>
         </div>
@@ -195,7 +200,11 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
             <button
               type="button"
               className="primary"
-              disabled={busy || !checklist?.allOk || workspace.fiscalYear.status === "closed"}
+              disabled={
+                busy ||
+                !checklist?.allOk ||
+                workspace.fiscalYear.status === "closed"
+              }
               onClick={() => void onCloseYear()}
             >
               Clôturer l&apos;exercice
@@ -276,6 +285,6 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
           </ol>
         </div>
       </section>
-    </div>
+    </PageChrome>
   );
 }

@@ -15,6 +15,7 @@ import type {
   Employee,
   EmploymentContract,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -166,11 +167,7 @@ export function EmployeesScreen() {
         ibanRef: emp.ibanRef,
         active: !emp.active,
       });
-      setStatus(
-        emp.active
-          ? `${emp.code} désactivé`
-          : `${emp.code} réactivé`,
-      );
+      setStatus(emp.active ? `${emp.code} désactivé` : `${emp.code} réactivé`);
       await refresh();
     } catch (err) {
       setError(String(err));
@@ -222,18 +219,21 @@ export function EmployeesScreen() {
   }
 
   return (
-    <div className="stack">
-      <header className="page-head">
-        <div>
-          <p className="eyebrow">RH</p>
-          <h1>Salariés</h1>
-          <p>
-            Dossiers salariés et contrats (CDI, CDD, apprentissage) — mono-SAS,
-            données locales.
-          </p>
-        </div>
-      </header>
-
+    <PageChrome
+      className="stack"
+      header={
+        <header className="page-head">
+          <div>
+            <p className="eyebrow">RH</p>
+            <h1>Salariés</h1>
+            <p>
+              Dossiers salariés et contrats (CDI, CDD, apprentissage) —
+              mono-SAS, données locales.
+            </p>
+          </div>
+        </header>
+      }
+    >
       {error && <p className="error">{error}</p>}
       {status && <p className="ok">{status}</p>}
 
@@ -302,9 +302,7 @@ export function EmployeesScreen() {
                   Code
                   <input
                     value={form.code}
-                    onChange={(e) =>
-                      setForm({ ...form, code: e.target.value })
-                    }
+                    onChange={(e) => setForm({ ...form, code: e.target.value })}
                     required
                   />
                 </label>
@@ -403,9 +401,7 @@ export function EmployeesScreen() {
           <section className="panel">
             <h2>
               Contrats
-              {selected
-                ? ` — ${selected.firstName} ${selected.lastName}`
-                : ""}
+              {selected ? ` — ${selected.firstName} ${selected.lastName}` : ""}
             </h2>
             <table>
               <thead>
@@ -587,6 +583,6 @@ export function EmployeesScreen() {
           </section>
         </div>
       )}
-    </div>
+    </PageChrome>
   );
 }

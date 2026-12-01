@@ -4,6 +4,7 @@ import { LabelWithHelp } from "../components/FieldHelp";
 import { api } from "../lib/api";
 import { formatEuros } from "../lib/money";
 import type { AnnualStatements, LedgerFilter } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 type Tab = "bilan" | "cr" | "annexe";
 
@@ -91,48 +92,65 @@ export function StatementsScreen() {
   }
 
   return (
-    <div className="panel">
-      <header className="page-head">
-        <div>
-          <h1>États annuels</h1>
-          <p className="muted">
-            <LabelWithHelp topic="bilan">Bilan</LabelWithHelp>,{" "}
-            <LabelWithHelp topic="compteResultat">compte de résultat</LabelWithHelp>{" "}
-            et annexe socle (immos, dettes) — mapping PCG → postes.
-          </p>
-        </div>
-        <div className="row-actions">
-          <label>
-            Du
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-            />
-          </label>
-          <label>
-            Au
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-            />
-          </label>
-          <button type="button" onClick={() => void refresh()}>
-            Actualiser
-          </button>
-          <button type="button" className="ghost" onClick={() => void exportCsv()}>
-            Export CSV
-          </button>
-          <button type="button" className="ghost" onClick={() => void exportPdf()}>
-            Export PDF
-          </button>
-          <button type="button" className="ghost" onClick={() => void exportPack()}>
-            Pack (dossier)
-          </button>
-        </div>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="page-head">
+          <div>
+            <h1>États annuels</h1>
+            <p className="muted">
+              <LabelWithHelp topic="bilan">Bilan</LabelWithHelp>,{" "}
+              <LabelWithHelp topic="compteResultat">
+                compte de résultat
+              </LabelWithHelp>{" "}
+              et annexe socle (immos, dettes) — mapping PCG → postes.
+            </p>
+          </div>
+          <div className="row-actions">
+            <label>
+              Du
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
+              />
+            </label>
+            <label>
+              Au
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void refresh()}>
+              Actualiser
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void exportCsv()}
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void exportPdf()}
+            >
+              Export PDF
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void exportPack()}
+            >
+              Pack (dossier)
+            </button>
+          </div>
+        </header>
+      }
+    >
       {error && <p className="error">{error}</p>}
       {status && <p className="muted">{status}</p>}
 
@@ -404,6 +422,6 @@ export function StatementsScreen() {
           </section>
         </div>
       )}
-    </div>
+    </PageChrome>
   );
 }

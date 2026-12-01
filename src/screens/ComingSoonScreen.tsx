@@ -1,3 +1,4 @@
+import { PageChrome } from "../components/PageChrome";
 interface Props {
   title: string;
   group: string;
@@ -7,14 +8,18 @@ interface Props {
 /** Stub léger M0/M1 — modules Commercial / RH / E-facture pas encore branchés. */
 export function ComingSoonScreen({ title, group, blurb }: Props) {
   return (
-    <div className="stack coming-soon">
-      <header className="page-head">
-        <div>
-          <p className="eyebrow">{group}</p>
-          <h1>{title}</h1>
-          <p>{blurb}</p>
-        </div>
-      </header>
+    <PageChrome
+      className="stack coming-soon"
+      header={
+        <header className="page-head">
+          <div>
+            <p className="eyebrow">{group}</p>
+            <h1>{title}</h1>
+            <p>{blurb}</p>
+          </div>
+        </header>
+      }
+    >
       <section className="panel coming-soon-panel">
         <p className="coming-soon-badge" role="status">
           Bientôt disponible
@@ -24,6 +29,6 @@ export function ComingSoonScreen({ title, group, blurb }: Props) {
           les jalons suivants — aucune donnée n’est encore stockée ici.
         </p>
       </section>
-    </div>
+    </PageChrome>
   );
 }

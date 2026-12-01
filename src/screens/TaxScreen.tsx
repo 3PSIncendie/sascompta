@@ -10,6 +10,7 @@ import type {
   VatCode,
   VatReport,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 type Tab = "ca3" | "aux" | "codes" | "tiers";
 
@@ -89,12 +90,20 @@ export function TaxScreen() {
   }
 
   return (
-    <div className="panel">
-      <h1>TVA &amp; tiers</h1>
-      <p>
-        Codes TVA, ventilation, balance auxiliaire et{" "}
-        <LabelWithHelp topic="ca3">brouillon CA3</LabelWithHelp>.
-      </p>
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>TVA &amp; tiers</h1>
+            <p>
+              Codes TVA, ventilation, balance auxiliaire et{" "}
+              <LabelWithHelp topic="ca3">brouillon CA3</LabelWithHelp>.
+            </p>
+          </div>
+        </header>
+      }
+    >
       <aside className="help-callout">
         <strong>Rappel</strong>
         <p>
@@ -144,7 +153,11 @@ export function TaxScreen() {
             onChange={(e) => setToDate(e.target.value)}
           />
         </label>
-        <button type="button" className="primary" onClick={() => void refresh()}>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => void refresh()}
+        >
           Actualiser
         </button>
       </div>
@@ -163,7 +176,11 @@ export function TaxScreen() {
             <span>
               Net à payer <strong>{formatEuros(vat.netCents)}</strong>
             </span>
-            <button type="button" className="ghost" onClick={() => void exportVat()}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void exportVat()}
+            >
               Export CSV
             </button>
           </div>
@@ -199,7 +216,11 @@ export function TaxScreen() {
       {tab === "aux" && aux && (
         <>
           <div className="btn-row" style={{ marginBottom: "0.75rem" }}>
-            <button type="button" className="ghost" onClick={() => void exportAux()}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void exportAux()}
+            >
               Export CSV
             </button>
           </div>
@@ -313,6 +334,6 @@ export function TaxScreen() {
           />
         </>
       )}
-    </div>
+    </PageChrome>
   );
 }

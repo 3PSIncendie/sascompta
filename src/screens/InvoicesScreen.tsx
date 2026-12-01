@@ -59,6 +59,7 @@ import type {
   ThirdParty,
   VatCode,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 type Mode = "list" | "edit";
 
@@ -111,8 +112,8 @@ export function InvoicesScreen({
   const [payInvoiceId, setPayInvoiceId] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState("virement");
-  const [payDate, setPayDate] = useState(
-    () => new Date().toISOString().slice(0, 10),
+  const [payDate, setPayDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
   );
   const [payRef, setPayRef] = useState("");
   const [factorInvoiceId, setFactorInvoiceId] = useState<number | null>(null);
@@ -121,8 +122,8 @@ export function InvoicesScreen({
   const [factorFeeAccount, setFactorFeeAccount] = useState(
     DEFAULT_FACTORING_FEE_ACCOUNT,
   );
-  const [factorDate, setFactorDate] = useState(
-    () => new Date().toISOString().slice(0, 10),
+  const [factorDate, setFactorDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
   );
   const [factorRef, setFactorRef] = useState("");
 
@@ -266,9 +267,7 @@ export function InvoicesScreen({
     setThirdPartyId(customers[0]!.id);
     setIssueDate("2026-04-01");
     setDueDate(defaultInvoiceDueDate("2026-04-01"));
-    setNotes(
-      permanentInvoiceNotes(organization) || "Prestation démonstration",
-    );
+    setNotes(permanentInvoiceNotes(organization) || "Prestation démonstration");
     setNotesMode("permanent");
     const line = emptyDraftLine(2000, "T20C");
     line.label = "Prestation";
@@ -452,9 +451,7 @@ export function InvoicesScreen({
       const saved = editingId
         ? await api.updateInvoice(editingId, input)
         : await api.createInvoice(input);
-      setStatus(
-        `${kindLabel(saved.kind)} brouillon #${saved.id} enregistrée.`,
-      );
+      setStatus(`${kindLabel(saved.kind)} brouillon #${saved.id} enregistrée.`);
       setMode("list");
       await refresh();
     } catch (err) {
@@ -469,12 +466,7 @@ export function InvoicesScreen({
       const issue = inv.issueDate || "2026-04-01";
       const num =
         inv.number ??
-        previewNumber(
-          "FACT",
-          issue.slice(0, 4),
-          issue.slice(5, 7),
-          inv.id,
-        );
+        previewNumber("FACT", issue.slice(0, 4), issue.slice(5, 7), inv.id);
       setInvoices((prev) =>
         prev.map((x) =>
           x.id === inv.id
@@ -513,9 +505,7 @@ export function InvoicesScreen({
     if (PREVIEW || !isTauriRuntime()) {
       setInvoices((prev) =>
         prev.map((x) =>
-          x.id === inv.id
-            ? { ...x, status: "draft", entryId: null }
-            : x,
+          x.id === inv.id ? { ...x, status: "draft", entryId: null } : x,
         ),
       );
       setStatus(`${label} dévalidée (aperçu) — numéro conservé.`);
@@ -610,7 +600,9 @@ export function InvoicesScreen({
       return;
     }
     if (fee >= amount) {
-      setError("La commission doit être strictement inférieure au montant cédé.");
+      setError(
+        "La commission doit être strictement inférieure au montant cédé.",
+      );
       return;
     }
     const feeAccount = factorFeeAccount.trim() || DEFAULT_FACTORING_FEE_ACCOUNT;
@@ -717,13 +709,10 @@ export function InvoicesScreen({
     setBusy(true);
     setError(null);
     try {
-      const dep = await api.createDepositInvoice(
-        inv.id,
-        ht,
-        2000,
-        "T20C",
+      const dep = await api.createDepositInvoice(inv.id, ht, 2000, "T20C");
+      setStatus(
+        `Acompte brouillon #${dep.id} (${formatEuros(dep.htCents)} HT).`,
       );
-      setStatus(`Acompte brouillon #${dep.id} (${formatEuros(dep.htCents)} HT).`);
       await refresh();
     } catch (err) {
       setError(String(err));
@@ -882,24 +871,31 @@ export function InvoicesScreen({
 
   if (mode === "edit") {
     return (
-      <div className="panel">
-        <header className="panel-head">
-          <div>
-            <h1>
-              {editingId
-                ? `Modifier — ${kindLabel(kind)}`
-                : `Nouveau — ${kindLabel(kind)}`}
-            </h1>
-            <p className="muted">
-              Saisie à gauche, aperçu PDF live à droite — le numéro définitif
-              est réservé à l’émission (brouillon VTE).
-            </p>
-          </div>
-          <button type="button" className="ghost" onClick={() => setMode("list")}>
-            Retour liste
-          </button>
-        </header>
-
+      <PageChrome
+        className="panel"
+        header={
+          <header className="panel-head">
+            <div>
+              <h1>
+                {editingId
+                  ? `Modifier — ${kindLabel(kind)}`
+                  : `Nouveau — ${kindLabel(kind)}`}
+              </h1>
+              <p className="muted">
+                Saisie à gauche, aperçu PDF live à droite — le numéro définitif
+                est réservé à l’émission (brouillon VTE).
+              </p>
+            </div>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setMode("list")}
+            >
+              Retour liste
+            </button>
+          </header>
+        }
+      >
         {error ? <p className="error">{error}</p> : null}
 
         <div className="billing-edit-split">
@@ -1099,38 +1095,41 @@ export function InvoicesScreen({
             label="Aperçu live de la facture"
           />
         </div>
-      </div>
+      </PageChrome>
     );
   }
 
   return (
-    <div className="panel">
-      <header className="panel-head">
-        <div>
-          <h1>Factures</h1>
-          <p className="muted">
-            Émettre → valider VTE → encaisser. Dévalider remet une facture
-            émise (sans paiement) en brouillon — numéro conservé.
-          </p>
-        </div>
-        <div className="btn-row" style={{ marginTop: 0 }}>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => startCreate("standard")}
-          >
-            Nouvelle facture
-          </button>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => startCreate("deposit")}
-          >
-            Acompte
-          </button>
-        </div>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Factures</h1>
+            <p className="muted">
+              Émettre → valider VTE → encaisser. Dévalider remet une facture
+              émise (sans paiement) en brouillon — numéro conservé.
+            </p>
+          </div>
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => startCreate("standard")}
+            >
+              Nouvelle facture
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => startCreate("deposit")}
+            >
+              Acompte
+            </button>
+          </div>
+        </header>
+      }
+    >
       <div className="toolbar" style={{ marginBottom: "0.75rem" }}>
         <label>
           Exercice
@@ -1172,8 +1171,8 @@ export function InvoicesScreen({
           <strong>Valider VTE</strong> — passage en compta ventes
         </li>
         <li>
-          <strong>Dévalider</strong> — brouillon éditable (numéro conservé ;
-          VTE draft supprimée / VTE postée contrepassée)
+          <strong>Dévalider</strong> — brouillon éditable (numéro conservé ; VTE
+          draft supprimée / VTE postée contrepassée)
         </li>
         <li>
           <strong>Encaisser</strong> — BQ postée (512/411) + lettrage soft
@@ -1247,7 +1246,10 @@ export function InvoicesScreen({
           </label>
           <label>
             Réf. banque{" "}
-            <span className="muted" title="Numéro de virement — pas obligatoire">
+            <span
+              className="muted"
+              title="Numéro de virement — pas obligatoire"
+            >
               (optionnel)
             </span>
             <input
@@ -1434,106 +1436,105 @@ export function InvoicesScreen({
                           ) : null}
                         </>
                       )}
-                      {inv.status !== "draft" &&
-                        inv.status !== "cancelled" && (
-                          <>
-                            {!isImportedInvoice(inv) ? (
-                              inv.entryId ? (
+                      {inv.status !== "draft" && inv.status !== "cancelled" && (
+                        <>
+                          {!isImportedInvoice(inv) ? (
+                            inv.entryId ? (
+                              <button
+                                type="button"
+                                className="secondary"
+                                disabled={busy}
+                                onClick={() =>
+                                  void onPostEntry(inv.entryId!, "VTE")
+                                }
+                                title="Valide le brouillon VTE en écriture postée"
+                              >
+                                Valider VTE
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ghost"
+                                disabled={busy}
+                                onClick={() => void onRebuildVte(inv)}
+                              >
+                                Créer VTE
+                              </button>
+                            )
+                          ) : inv.entryId ? (
+                            <span
+                              className="hint"
+                              title="VTE déjà postée à la confirmation Import"
+                            >
+                              VTE postée
+                            </span>
+                          ) : null}
+                          {canUnvalidateInvoice(inv) ? (
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={busy}
+                              onClick={() => void onUnvalidate(inv)}
+                              title="Remet en brouillon éditable (numéro conservé ; VTE draft supprimée ou VTE postée contrepassée)"
+                            >
+                              Dévalider
+                            </button>
+                          ) : null}
+                          {inv.kind !== "credit_note" &&
+                            inv.paidCents < inv.ttcCents && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="primary"
+                                  disabled={busy}
+                                  onClick={() => openPayment(inv)}
+                                >
+                                  Encaisser
+                                </button>
                                 <button
                                   type="button"
                                   className="secondary"
                                   disabled={busy}
-                                  onClick={() =>
-                                    void onPostEntry(inv.entryId!, "VTE")
-                                  }
-                                  title="Valide le brouillon VTE en écriture postée"
+                                  onClick={() => openFactoring(inv)}
+                                  title="Cession factor : OD 467/411 + BQ net et commission"
                                 >
-                                  Valider VTE
+                                  Affacturage
                                 </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="ghost"
-                                  disabled={busy}
-                                  onClick={() => void onRebuildVte(inv)}
-                                >
-                                  Créer VTE
-                                </button>
-                              )
-                            ) : inv.entryId ? (
-                              <span
-                                className="hint"
-                                title="VTE déjà postée à la confirmation Import"
-                              >
-                                VTE postée
-                              </span>
-                            ) : null}
-                            {canUnvalidateInvoice(inv) ? (
-                              <button
-                                type="button"
-                                className="ghost"
-                                disabled={busy}
-                                onClick={() => void onUnvalidate(inv)}
-                                title="Remet en brouillon éditable (numéro conservé ; VTE draft supprimée ou VTE postée contrepassée)"
-                              >
-                                Dévalider
-                              </button>
-                            ) : null}
-                            {inv.kind !== "credit_note" &&
-                              inv.paidCents < inv.ttcCents && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="primary"
-                                    disabled={busy}
-                                    onClick={() => openPayment(inv)}
-                                  >
-                                    Encaisser
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="secondary"
-                                    disabled={busy}
-                                    onClick={() => openFactoring(inv)}
-                                    title="Cession factor : OD 467/411 + BQ net et commission"
-                                  >
-                                    Affacturage
-                                  </button>
-                                </>
-                              )}
-                            {inv.status === "paid" ||
-                            inv.status === "partially_paid" ? (
-                              <button
-                                type="button"
-                                className="ghost"
-                                onClick={() => onNavigate?.("ecritures")}
-                                title="Ouvre Écritures pour consulter la BQ postée"
-                              >
-                                Voir BQ / compta
-                              </button>
-                            ) : null}
-                            {inv.kind !== "credit_note" && (
-                              <button
-                                type="button"
-                                className="ghost"
-                                disabled={busy}
-                                onClick={() => void onCreditNote(inv)}
-                              >
-                                Avoir
-                              </button>
+                              </>
                             )}
-                            {inv.kind !== "credit_note" && (
-                              <button
-                                type="button"
-                                className="ghost"
-                                disabled={busy}
-                                onClick={() => void onDeposit(inv)}
-                              >
-                                Acompte
-                              </button>
-                            )}
-                          </>
-                        )}
+                          {inv.status === "paid" ||
+                          inv.status === "partially_paid" ? (
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => onNavigate?.("ecritures")}
+                              title="Ouvre Écritures pour consulter la BQ postée"
+                            >
+                              Voir BQ / compta
+                            </button>
+                          ) : null}
+                          {inv.kind !== "credit_note" && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={busy}
+                              onClick={() => void onCreditNote(inv)}
+                            >
+                              Avoir
+                            </button>
+                          )}
+                          {inv.kind !== "credit_note" && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={busy}
+                              onClick={() => void onDeposit(inv)}
+                            >
+                              Acompte
+                            </button>
+                          )}
+                        </>
+                      )}
                       <button
                         type="button"
                         className="secondary"
@@ -1542,17 +1543,16 @@ export function InvoicesScreen({
                       >
                         Imprimer PDF
                       </button>
-                      {inv.status !== "draft" &&
-                        inv.status !== "cancelled" && (
-                          <button
-                            type="button"
-                            className="ghost"
-                            disabled={busy}
-                            onClick={() => void onFacturx(inv)}
-                          >
-                            Factur-X
-                          </button>
-                        )}
+                      {inv.status !== "draft" && inv.status !== "cancelled" && (
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={busy}
+                          onClick={() => void onFacturx(inv)}
+                        >
+                          Factur-X
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -1561,6 +1561,6 @@ export function InvoicesScreen({
           </tbody>
         </table>
       </div>
-    </div>
+    </PageChrome>
   );
 }

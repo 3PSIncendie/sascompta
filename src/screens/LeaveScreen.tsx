@@ -12,6 +12,7 @@ import {
   previewLeaveRequests,
 } from "../modules/hr/preview";
 import type { Employee, LeaveBalance, LeaveRequest } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -112,18 +113,21 @@ export function LeaveScreen() {
   }
 
   return (
-    <div className="stack">
-      <header className="page-head">
-        <div>
-          <p className="eyebrow">RH</p>
-          <h1>Congés</h1>
-          <p>
-            Soldes {year}, pose et validation simple. Acquisition forfaitaire
-            (25&nbsp;j) — règles complexes plus tard.
-          </p>
-        </div>
-      </header>
-
+    <PageChrome
+      className="stack"
+      header={
+        <header className="page-head">
+          <div>
+            <p className="eyebrow">RH</p>
+            <h1>Congés</h1>
+            <p>
+              Soldes {year}, pose et validation simple. Acquisition forfaitaire
+              (25&nbsp;j) — règles complexes plus tard.
+            </p>
+          </div>
+        </header>
+      }
+    >
       {error && <p className="error">{error}</p>}
       {status && <p className="ok">{status}</p>}
 
@@ -273,9 +277,7 @@ export function LeaveScreen() {
                 <input
                   type="date"
                   value={form.toDate}
-                  onChange={(e) =>
-                    setForm({ ...form, toDate: e.target.value })
-                  }
+                  onChange={(e) => setForm({ ...form, toDate: e.target.value })}
                   required
                 />
               </label>
@@ -302,6 +304,6 @@ export function LeaveScreen() {
           </form>
         </section>
       </div>
-    </div>
+    </PageChrome>
   );
 }

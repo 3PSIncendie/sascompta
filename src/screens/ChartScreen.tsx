@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { LabelWithHelp } from "../components/FieldHelp";
 import { api } from "../lib/api";
 import type { Account } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 export function ChartScreen() {
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -49,12 +50,20 @@ export function ChartScreen() {
   );
 
   return (
-    <div className="panel">
-      <h1>Plan comptable</h1>
-      <p>
-        PCG SAS classes 1–7 — comptes standards et personnalisés. Chaque numéro
-        est une « case » pour ranger une nature d’opération.
-      </p>
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Plan comptable</h1>
+            <p>
+              PCG SAS classes 1–7 — comptes standards et personnalisés. Chaque
+              numéro est une « case » pour ranger une nature d’opération.
+            </p>
+          </div>
+        </header>
+      }
+    >
       <aside className="help-callout">
         <strong>Pour débuter</strong>
         <p>
@@ -90,7 +99,11 @@ export function ChartScreen() {
             <option value="revenue">Produit</option>
           </select>
         </label>
-        <button type="button" className="primary" onClick={() => void addAccount()}>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => void addAccount()}
+        >
           Ajouter
         </button>
       </div>
@@ -133,6 +146,6 @@ export function ChartScreen() {
           </tbody>
         </table>
       </div>
-    </div>
+    </PageChrome>
   );
 }

@@ -8,11 +8,9 @@ import {
   PAYSLIP_STATUS_LABELS,
   parseRateToBp,
 } from "../modules/hr/format";
-import {
-  previewPayslips,
-  previewSocialRates,
-} from "../modules/hr/preview";
+import { previewPayslips, previewSocialRates } from "../modules/hr/preview";
 import type { DsnExportRun, Payslip, SocialRateTable } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -112,9 +110,7 @@ export function PayrollScreen() {
         return;
       }
       const entry = await api.buildPayslipEntryDraft(id);
-      setStatus(
-        `OD brouillon #${entry.id} générée — à valider dans Écritures`,
-      );
+      setStatus(`OD brouillon #${entry.id} générée — à valider dans Écritures`);
       await refresh();
     } catch (err) {
       setError(String(err));
@@ -183,19 +179,22 @@ export function PayrollScreen() {
   }
 
   return (
-    <div className="stack">
-      <header className="page-head">
-        <div>
-          <p className="eyebrow">RH</p>
-          <h1>Paie</h1>
-          <p>
-            Bulletins simplifiés (brut, cotisations agrégées, net), charges,
-            écritures OD en brouillon. Export DSN-oriented assisté — pas un
-            dépôt net-entreprises.
-          </p>
-        </div>
-      </header>
-
+    <PageChrome
+      className="stack"
+      header={
+        <header className="page-head">
+          <div>
+            <p className="eyebrow">RH</p>
+            <h1>Paie</h1>
+            <p>
+              Bulletins simplifiés (brut, cotisations agrégées, net), charges,
+              écritures OD en brouillon. Export DSN-oriented assisté — pas un
+              dépôt net-entreprises.
+            </p>
+          </div>
+        </header>
+      }
+    >
       {error && <p className="error">{error}</p>}
       {status && <p className="ok">{status}</p>}
 
@@ -209,7 +208,11 @@ export function PayrollScreen() {
               onChange={(e) => setPeriodYm(e.target.value)}
             />
           </label>
-          <button type="button" disabled={busy} onClick={() => void onGenerate()}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onGenerate()}
+          >
             Calculer la période
           </button>
           <button
@@ -299,9 +302,7 @@ export function PayrollScreen() {
                     <tr key={`${l.code}-${l.lineNo}`}>
                       <td>{l.label}</td>
                       <td>{formatEuros(l.baseCents)}</td>
-                      <td>
-                        {l.rateBp ? formatRateBp(l.rateBp) : "—"}
-                      </td>
+                      <td>{l.rateBp ? formatRateBp(l.rateBp) : "—"}</td>
                       <td>{formatEuros(l.employeeCents)}</td>
                       <td>{formatEuros(l.employerCents)}</td>
                     </tr>
@@ -427,6 +428,6 @@ export function PayrollScreen() {
           )}
         </section>
       </div>
-    </div>
+    </PageChrome>
   );
 }
