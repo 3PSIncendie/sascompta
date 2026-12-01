@@ -11,6 +11,7 @@ import {
   phaseLabel,
   previewEinvoiceProfile,
 } from "../modules/billing/einvoice";
+import { workspaceWithBillingNotes } from "../modules/billing/maSasBillingNotes";
 import {
   parseNextNumInput,
   currentPreviewMonth,
@@ -396,13 +397,17 @@ export function MaSasScreen({
       startDate,
       endDate,
     });
+    // Toujours persister la note permanente avec la fiche société :
+    // le panneau « conditions de facturation » est hors du formulaire
+    // d’édition, et un Enregistrer sans cet appel réinitialisait le textarea
+    // depuis org.invoiceBillingNotes (valeur DB inchangée).
+    const nextBillingNotes = billingNotes.trim() || null;
     setBusy(true);
     try {
-      if (isPreview) {
-        onWorkspaceChange({
-          ...workspace,
-          organization: {
-            ...org,
+      if (isPreview || !isTauriRuntime()) {
+        const patched = workspaceWithBillingNotes(
+          workspace,
+          {
             name: payload.name,
             siren: payload.siren,
             siret: payload.siret ?? null,
@@ -414,6 +419,10 @@ export function MaSasScreen({
             bic: payload.bic ?? null,
             capitalCents: payload.capitalCents,
           },
+          billingNotes,
+        );
+        onWorkspaceChange({
+          ...patched,
           fiscalYear: fyOpen
             ? {
                 ...fy,
@@ -426,8 +435,11 @@ export function MaSasScreen({
         });
       } else {
         const info = await api.updateOrganization(payload);
-        onWorkspaceChange(info);
+        const organization = await api.setInvoiceBillingNotes(nextBillingNotes);
+        onWorkspaceChange({ ...info, organization });
       }
+      setBillingNotesStatus(null);
+      setBillingNotesError(null);
       setEditing(false);
       setStatus("Paramètres enregistrés.");
     } catch (e) {
@@ -760,8 +772,10 @@ export function MaSasScreen({
           <div>
             <h2>Conditions de facturation (permanente)</h2>
             <p className="muted">
-              Texte réutilisé par défaut sur chaque nouvelle facture. Une note
-              « une seule fois » sur une facture ne modifie pas ce modèle.
+              Texte réutilisé par défaut sur chaque nouvelle facture. Enregistré
+              avec « Enregistrer » de la fiche société ci-dessus, ou via le
+              bouton dédié. Une note « une seule fois » sur une facture ne
+              modifie pas ce modèle.
             </p>
           </div>
         </header>

@@ -38,3 +38,20 @@ export function initialInvoiceNotesMode(
   if (!inv || inv === perm) return "permanent";
   return "once";
 }
+
+/**
+ * Valeur à écrire dans `organization.invoice_billing_notes` lors d’un
+ * enregistrement facture en mode « Permanente ».
+ * `undefined` = aucun appel API (mode une fois, ou déjà à jour).
+ */
+export function permanentNotesUpdate(
+  notesMode: InvoiceNotesMode,
+  notes: string,
+  currentPermanent: string | null | undefined,
+): string | null | undefined {
+  if (notesMode !== "permanent") return undefined;
+  const next = notes.trim() || null;
+  const current = (currentPermanent ?? "").trim() || null;
+  if (next === current) return undefined;
+  return next;
+}
