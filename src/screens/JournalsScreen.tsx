@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { sortLivreJournal } from "../lib/livreJournal";
 import { formatEuros } from "../lib/money";
 import type { Journal, LedgerFilter, LedgerMovement } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 export function JournalsScreen() {
   const [tab, setTab] = useState<"livre" | "codes">("livre");
@@ -76,15 +77,22 @@ export function JournalsScreen() {
   }
 
   return (
-    <div className="panel">
-      <h1>Livre journal</h1>
-      <p>
-        Mouvements des écritures <strong>validées</strong>, classés par journal
-        puis date. L’import confirmé et l’encaissement postent déjà ; restent
-        surtout en brouillon la VTE à l’émission de facture et la saisie manuelle
-        (à valider dans Écritures).
-      </p>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Livre journal</h1>
+            <p>
+              Mouvements des écritures <strong>validées</strong>, classés par
+              journal puis date. L’import confirmé et l’encaissement postent
+              déjà ; restent surtout en brouillon la VTE à l’émission de facture
+              et la saisie manuelle (à valider dans Écritures).
+            </p>
+          </div>
+        </header>
+      }
+    >
       <div className="tabs">
         <button
           type="button"
@@ -252,6 +260,6 @@ export function JournalsScreen() {
           </div>
         </>
       )}
-    </div>
+    </PageChrome>
   );
 }

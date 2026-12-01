@@ -28,6 +28,7 @@ import type {
   ThirdParty,
   VatCode,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 const emptyLine = (): EntryLineInput => ({
   accountNumber: "",
@@ -58,7 +59,10 @@ export function EntriesScreen({ onNavigate }: Props) {
   const [entryDate, setEntryDate] = useState("2026-05-01");
   const [pieceRef, setPieceRef] = useState("");
   const [label, setLabel] = useState("");
-  const [lines, setLines] = useState<EntryLineInput[]>([emptyLine(), emptyLine()]);
+  const [lines, setLines] = useState<EntryLineInput[]>([
+    emptyLine(),
+    emptyLine(),
+  ]);
   const [debitStr, setDebitStr] = useState<string[]>(["", ""]);
   const [creditStr, setCreditStr] = useState<string[]>(["", ""]);
 
@@ -222,7 +226,10 @@ export function EntriesScreen({ onNavigate }: Props) {
     setCreditStr(strs.creditStr);
     setMode("libre");
     let vatPart = " (sans TVA)";
-    if (result.vatMode === "autoliquidation_sous_traitance" && result.vatCents > 0) {
+    if (
+      result.vatMode === "autoliquidation_sous_traitance" &&
+      result.vatCents > 0
+    ) {
       vatPart = ` + autoliquidation ${formatEuros(result.vatCents)} (${result.vatAccount} / ${result.vatDueAccount})`;
     } else if (result.vatMode === "autoliquidation_chantier") {
       vatPart = " (autoliquidation chantier — HT facturé)";
@@ -269,7 +276,9 @@ export function EntriesScreen({ onNavigate }: Props) {
       compAuxNum: l.compAuxNum,
     }));
     setLines(ls.length ? ls : [emptyLine(), emptyLine()]);
-    setDebitStr(ls.map((l) => (l.debitCents ? (l.debitCents / 100).toFixed(2) : "")));
+    setDebitStr(
+      ls.map((l) => (l.debitCents ? (l.debitCents / 100).toFixed(2) : "")),
+    );
     setCreditStr(
       ls.map((l) => (l.creditCents ? (l.creditCents / 100).toFixed(2) : "")),
     );
@@ -278,7 +287,9 @@ export function EntriesScreen({ onNavigate }: Props) {
   }
 
   function updateLine(i: number, patch: Partial<EntryLineInput>) {
-    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+    setLines((prev) =>
+      prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)),
+    );
   }
 
   async function saveDraft() {
@@ -358,25 +369,37 @@ export function EntriesScreen({ onNavigate }: Props) {
   const postedCount = entries.filter((e) => e.status === "posted").length;
 
   return (
-    <div className="panel">
-      <h1>Écritures</h1>
-      <p>
-        Saisie en partie double — {postedCount} écriture(s) validée(s). Le total
-        débit doit égaler le total crédit avant validation.
-      </p>
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Écritures</h1>
+            <p>
+              Saisie en partie double — {postedCount} écriture(s) validée(s). Le
+              total débit doit égaler le total crédit avant validation.
+            </p>
+          </div>
+        </header>
+      }
+    >
       <aside className="help-callout">
         <strong>Pour débuter</strong>
         <p>
-          Préférez la <LabelWithHelp topic="saisieGuidee">saisie guidée</LabelWithHelp>{" "}
-          : une intention (montant{" "}
+          Préférez la{" "}
+          <LabelWithHelp topic="saisieGuidee">saisie guidée</LabelWithHelp> :
+          une intention (montant{" "}
           <LabelWithHelp topic="montantHt">HT</LabelWithHelp>, compte,{" "}
-          <LabelWithHelp topic="regimeTvaSaisie">régime TVA</LabelWithHelp>) génère
-          les lignes{" "}
-          <LabelWithHelp topic="compteTva">445…</LabelWithHelp> adaptées — y compris{" "}
-          <LabelWithHelp topic="autoliquidationBtp">autoliquidation BTP</LabelWithHelp>{" "}
+          <LabelWithHelp topic="regimeTvaSaisie">régime TVA</LabelWithHelp>)
+          génère les lignes{" "}
+          <LabelWithHelp topic="compteTva">445…</LabelWithHelp> adaptées — y
+          compris{" "}
+          <LabelWithHelp topic="autoliquidationBtp">
+            autoliquidation BTP
+          </LabelWithHelp>{" "}
           — et la{" "}
-          <LabelWithHelp topic="contrepartie">contrepartie</LabelWithHelp>. Tout reste
-          modifiable ensuite.
+          <LabelWithHelp topic="contrepartie">contrepartie</LabelWithHelp>. Tout
+          reste modifiable ensuite.
         </p>
         {onNavigate && (
           <p>
@@ -401,7 +424,10 @@ export function EntriesScreen({ onNavigate }: Props) {
 
       {error && <div className="error">{error}</div>}
 
-      <div className="table-wrap" style={{ maxHeight: 240, marginBottom: "1rem" }}>
+      <div
+        className="table-wrap"
+        style={{ maxHeight: 240, marginBottom: "1rem" }}
+      >
         <table>
           <thead>
             <tr>
@@ -482,7 +508,11 @@ export function EntriesScreen({ onNavigate }: Props) {
 
           {editing && (
             <div className="guided-panel">
-              <div className="mode-toggle" role="tablist" aria-label="Mode de saisie">
+              <div
+                className="mode-toggle"
+                role="tablist"
+                aria-label="Mode de saisie"
+              >
                 <button
                   type="button"
                   role="tab"
@@ -506,8 +536,8 @@ export function EntriesScreen({ onNavigate }: Props) {
               {mode === "guidee" && (
                 <>
                   <p className="hint">
-                    Remplissez une intention ; les lignes débit/crédit sont proposées
-                    automatiquement, puis éditables.
+                    Remplissez une intention ; les lignes débit/crédit sont
+                    proposées automatiquement, puis éditables.
                   </p>
                   <div className="form-grid two">
                     <label>
@@ -519,7 +549,9 @@ export function EntriesScreen({ onNavigate }: Props) {
                         }
                       >
                         <option value="vente">Vente (produit)</option>
-                        <option value="achat">Achat (marchandises / fournitures)</option>
+                        <option value="achat">
+                          Achat (marchandises / fournitures)
+                        </option>
                         <option value="frais">Frais (charge + TVA)</option>
                       </select>
                     </label>
@@ -540,7 +572,9 @@ export function EntriesScreen({ onNavigate }: Props) {
                       </select>
                     </label>
                     <label>
-                      <LabelWithHelp topic="montantHt">Montant HT</LabelWithHelp>
+                      <LabelWithHelp topic="montantHt">
+                        Montant HT
+                      </LabelWithHelp>
                       <input
                         value={guidedHtStr}
                         onChange={(e) => setGuidedHtStr(e.target.value)}
@@ -629,7 +663,9 @@ export function EntriesScreen({ onNavigate }: Props) {
                     </label>
                     {needsVatRate && (
                       <label>
-                        <LabelWithHelp topic="codeTva">Taux / code</LabelWithHelp>
+                        <LabelWithHelp topic="codeTva">
+                          Taux / code
+                        </LabelWithHelp>
                         <select
                           value={guidedVatCode}
                           onChange={(e) => setGuidedVatCode(e.target.value)}
@@ -657,7 +693,9 @@ export function EntriesScreen({ onNavigate }: Props) {
                     )}
                     <div className="field">
                       <span className="field-caption">
-                        <LabelWithHelp topic="tiers">Tiers (optionnel)</LabelWithHelp>
+                        <LabelWithHelp topic="tiers">
+                          Tiers (optionnel)
+                        </LabelWithHelp>
                       </span>
                       <ThirdPartySelect
                         value={guidedThirdPartyId}
@@ -730,7 +768,10 @@ export function EntriesScreen({ onNavigate }: Props) {
           )}
 
           <div className="line-editor">
-            <div className="line-row" style={{ fontSize: "0.8rem", color: "var(--ink-muted)" }}>
+            <div
+              className="line-row"
+              style={{ fontSize: "0.8rem", color: "var(--ink-muted)" }}
+            >
               <span>
                 <LabelWithHelp topic="numeroCompte">Compte</LabelWithHelp>
               </span>
@@ -804,7 +845,9 @@ export function EntriesScreen({ onNavigate }: Props) {
                       debitCents: parseEurosToCents(v),
                       creditCents: 0,
                     });
-                    setCreditStr((s) => s.map((x, idx) => (idx === i ? "" : x)));
+                    setCreditStr((s) =>
+                      s.map((x, idx) => (idx === i ? "" : x)),
+                    );
                   }}
                 />
                 <input
@@ -846,7 +889,9 @@ export function EntriesScreen({ onNavigate }: Props) {
             </span>
             <span>
               Écart{" "}
-              <strong style={{ color: totals.ok ? "var(--ok)" : "var(--danger)" }}>
+              <strong
+                style={{ color: totals.ok ? "var(--ok)" : "var(--danger)" }}
+              >
                 {formatEuros(totals.d - totals.c)}
               </strong>
             </span>
@@ -866,18 +911,34 @@ export function EntriesScreen({ onNavigate }: Props) {
                 >
                   + Ligne
                 </button>
-                <button type="button" className="primary" onClick={() => void saveDraft()}>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void saveDraft()}
+                >
                   Enregistrer brouillon
                 </button>
                 {selected?.status === "draft" && (
                   <>
-                    <button type="button" className="secondary" onClick={() => void post()}>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => void post()}
+                    >
                       Valider
                     </button>
-                    <button type="button" className="ghost" onClick={() => void attach()}>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => void attach()}
+                    >
                       Pièce jointe
                     </button>
-                    <button type="button" className="danger" onClick={() => void remove()}>
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={() => void remove()}
+                    >
                       Supprimer
                     </button>
                   </>
@@ -885,7 +946,11 @@ export function EntriesScreen({ onNavigate }: Props) {
               </>
             )}
             {selected?.status === "posted" && (
-              <button type="button" className="secondary" onClick={() => void reverse()}>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void reverse()}
+              >
                 Contrepasser
               </button>
             )}
@@ -898,6 +963,6 @@ export function EntriesScreen({ onNavigate }: Props) {
           )}
         </div>
       )}
-    </div>
+    </PageChrome>
   );
 }

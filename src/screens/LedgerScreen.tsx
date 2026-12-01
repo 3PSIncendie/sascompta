@@ -9,6 +9,7 @@ import type {
   LedgerFilter,
   LedgerMovement,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 export function LedgerScreen() {
   const [tab, setTab] = useState<"balance" | "ledger">("balance");
@@ -98,14 +99,22 @@ export function LedgerScreen() {
   }
 
   return (
-    <div className="panel">
-      <h1>Grand livre</h1>
-      <p>
-        Consultation des écritures <strong>validées</strong> (balance / mouvements)
-        et exports CSV / PDF. Les brouillons (import confirmé, facture émise, saisie)
-        n’apparaissent qu’après validation dans Écritures.
-      </p>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Grand livre</h1>
+            <p>
+              Consultation des écritures <strong>validées</strong> (balance /
+              mouvements) et exports CSV / PDF. Les brouillons (import confirmé,
+              facture émise, saisie) n’apparaissent qu’après validation dans
+              Écritures.
+            </p>
+          </div>
+        </header>
+      }
+    >
       {draftCount > 0 && (
         <aside className="help-callout" style={{ marginBottom: "1rem" }}>
           <strong>{draftCount} brouillon(s) en attente</strong>
@@ -178,13 +187,25 @@ export function LedgerScreen() {
             ))}
           </select>
         </label>
-        <button type="button" className="primary" onClick={() => void refresh()}>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => void refresh()}
+        >
           Actualiser
         </button>
-        <button type="button" className="ghost" onClick={() => void exportCsv()}>
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => void exportCsv()}
+        >
           Export CSV
         </button>
-        <button type="button" className="ghost" onClick={() => void exportPdf()}>
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => void exportPdf()}
+        >
           Export PDF
         </button>
       </div>
@@ -195,10 +216,12 @@ export function LedgerScreen() {
         <>
           <div className="summary-strip">
             <span>
-              Total débit <strong>{formatEuros(balance.totalDebitCents)}</strong>
+              Total débit{" "}
+              <strong>{formatEuros(balance.totalDebitCents)}</strong>
             </span>
             <span>
-              Total crédit <strong>{formatEuros(balance.totalCreditCents)}</strong>
+              Total crédit{" "}
+              <strong>{formatEuros(balance.totalCreditCents)}</strong>
             </span>
             <span>
               Écart{" "}
@@ -288,6 +311,6 @@ export function LedgerScreen() {
           </table>
         </div>
       )}
-    </div>
+    </PageChrome>
   );
 }

@@ -274,7 +274,58 @@ p {
   padding: 1.75rem 2rem 2.5rem;
   height: 100%;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  /* Page scroll lives in .page-chrome-body (header stays fixed). */
+  overflow: hidden;
+}
+
+.main > .update-banner,
+.main > .deadline-banner {
+  flex: 0 0 auto;
+}
+
+.main > .page-chrome {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Shared shell: sticky page header + scrolling content (app-wide). */
+.page-chrome {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+}
+
+.page-chrome-header {
+  flex: 0 0 auto;
+  z-index: 2;
+}
+
+.page-chrome-header > .panel-head,
+.page-chrome-header > .page-head {
+  margin-bottom: 0;
+}
+
+.page-chrome-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
+  padding-top: 0.75rem;
+}
+
+.page-chrome.stack {
+  gap: 0;
+}
+
+.page-chrome.stack > .page-chrome-body {
+  display: grid;
+  gap: 1.5rem;
+  padding-top: 1rem;
 }
 
 .panel {
@@ -1312,6 +1363,18 @@ label {
   gap: 1.25rem;
 }
 
+.guide-layout.page-chrome {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.guide-layout.page-chrome > .page-chrome-body {
+  display: grid;
+  gap: 1.25rem;
+  padding-top: 1rem;
+}
+
 .guide-hero-panel {
   display: grid;
   grid-template-columns: 1.1fr 0.9fr;
@@ -1573,6 +1636,17 @@ label {
     overflow: visible;
   }
 
+  .main > .page-chrome,
+  .page-chrome {
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .page-chrome-body {
+    overflow: visible;
+  }
+
   .welcome-viewport {
     padding: 1.25rem 1.25rem 1rem;
   }
@@ -1805,26 +1879,20 @@ label {
   max-width: 52rem;
 }
 
-/* Import docs : page scrollable ; dossiers / QR visibles ; revue sticky en revue */
-.main:has(.document-import-screen) {
-  overflow: auto;
+/* Import docs : en-tête page fixe ; corps scrollable ; revue sticky dans le corps */
+.panel.document-import-screen.page-chrome {
+  gap: 0;
 }
 
-.panel.document-import-screen {
+.document-import-screen > .page-chrome-body {
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
-  overflow: visible;
-  height: auto;
-  max-height: none;
+  padding-top: 0.75rem;
 }
 
-.document-import-screen > .panel-head {
-  flex: 0 0 auto;
-}
-
-.document-import-screen > .error,
-.document-import-screen > .ok {
+.document-import-screen .page-chrome-body > .error,
+.document-import-screen .page-chrome-body > .ok {
   flex: 0 0 auto;
   margin: 0;
 }
@@ -2085,8 +2153,8 @@ label {
 
 /* En revue : panneau collé pendant le scroll de la page (ingest / file) */
 .document-import-screen.is-reviewing .document-import-list {
-  /* Garantit une course sticky suffisante même si peu de docs */
-  min-height: calc(100vh - 1.5rem);
+  /* Course sticky dans .page-chrome-body (en-tête page déjà hors scroll) */
+  min-height: calc(100vh - 10rem);
   /* Marge basse : la revue reste collée pendant tout le parcours de la file */
   padding-bottom: 2.5rem;
 }
@@ -2097,8 +2165,8 @@ label {
 
 .document-import-screen.is-reviewing .document-import-review {
   position: sticky;
-  top: 0.65rem;
-  max-height: calc(100vh - 1.3rem);
+  top: 0;
+  max-height: calc(100vh - 9.5rem);
   overflow: hidden;
   z-index: 2;
 }
@@ -2322,14 +2390,6 @@ button.linkish {
 }
 
 @media (max-width: 860px) {
-  .main:has(.document-import-screen) {
-    overflow: auto;
-  }
-
-  .panel.document-import-screen {
-    overflow: visible;
-  }
-
   .document-import-ingest {
     grid-template-columns: 1fr;
   }
@@ -2537,12 +2597,12 @@ button.linkish {
 
 .billing-live-preview {
   position: sticky;
-  top: 0.5rem;
+  top: 0;
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
   min-width: 0;
-  max-height: calc(100vh - 7.5rem);
+  max-height: calc(100% - 0.25rem);
 }
 
 .billing-live-preview-chrome {
@@ -2953,6 +3013,16 @@ button.linkish {
 /* —— Accueil / présentation —— */
 .home-layout {
   gap: 1.25rem;
+}
+
+.home-layout.page-chrome {
+  gap: 0;
+}
+
+.home-layout.page-chrome > .page-chrome-body {
+  display: grid;
+  gap: 1.25rem;
+  padding-top: 1rem;
 }
 
 .home-hero {

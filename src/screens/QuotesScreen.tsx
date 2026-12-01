@@ -36,10 +36,12 @@ import type {
   ThirdParty,
   VatCode,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 type Mode = "list" | "edit";
 
-const PREVIEW = typeof window !== "undefined" &&
+const PREVIEW =
+  typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).has("preview");
 const PREVIEW_EDIT =
   PREVIEW &&
@@ -80,7 +82,9 @@ export function QuotesScreen({
           label: l.label,
           quantityMilli: Math.max(
             1,
-            Math.round((Number(String(l.quantity).replace(",", ".")) || 0) * 1000),
+            Math.round(
+              (Number(String(l.quantity).replace(",", ".")) || 0) * 1000,
+            ),
           ),
           unit: l.unit,
           unitPriceCents: parseEurosToCents(l.unitPriceEuros),
@@ -265,7 +269,8 @@ export function QuotesScreen({
       const fake: Quote = {
         id: editingId ?? Date.now(),
         number: editingId
-          ? quotes.find((q) => q.id === editingId)?.number ?? "2026-03-PREVIEW"
+          ? (quotes.find((q) => q.id === editingId)?.number ??
+            "2026-03-PREVIEW")
           : previewNumber(
               "DEV",
               (issueDate || "2026-03-01").slice(0, 4),
@@ -278,7 +283,7 @@ export function QuotesScreen({
         thirdPartyName:
           customers.find((c) => c.id === thirdPartyId)?.name ?? "Client",
         status: editingId
-          ? quotes.find((q) => q.id === editingId)?.status ?? "draft"
+          ? (quotes.find((q) => q.id === editingId)?.status ?? "draft")
           : "draft",
         issueDate,
         validUntil: validUntil || null,
@@ -464,20 +469,27 @@ export function QuotesScreen({
 
   if (mode === "edit") {
     return (
-      <div className="panel">
-        <header className="panel-head">
-          <div>
-            <h1>{editingId ? "Modifier le devis" : "Nouveau devis"}</h1>
-            <p className="muted">
-              Saisie à gauche, aperçu PDF live à droite — totaux et mentions
-              se mettent à jour au fil de la saisie.
-            </p>
-          </div>
-          <button type="button" className="ghost" onClick={() => setMode("list")}>
-            Retour liste
-          </button>
-        </header>
-
+      <PageChrome
+        className="panel"
+        header={
+          <header className="panel-head">
+            <div>
+              <h1>{editingId ? "Modifier le devis" : "Nouveau devis"}</h1>
+              <p className="muted">
+                Saisie à gauche, aperçu PDF live à droite — totaux et mentions
+                se mettent à jour au fil de la saisie.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setMode("list")}
+            >
+              Retour liste
+            </button>
+          </header>
+        }
+      >
         {error ? <p className="error">{error}</p> : null}
 
         <div className="billing-edit-split">
@@ -584,25 +596,28 @@ export function QuotesScreen({
             label="Aperçu live du devis"
           />
         </div>
-      </div>
+      </PageChrome>
     );
   }
 
   return (
-    <div className="panel">
-      <header className="panel-head">
-        <div>
-          <h1>Devis</h1>
-          <p className="muted">
-            Parcours : PDF → valider → transformer en facture → encaisser →
-            compta (VTE / BQ).
-          </p>
-        </div>
-        <button type="button" className="primary" onClick={startCreate}>
-          Nouveau devis
-        </button>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Devis</h1>
+            <p className="muted">
+              Parcours : PDF → valider → transformer en facture → encaisser →
+              compta (VTE / BQ).
+            </p>
+          </div>
+          <button type="button" className="primary" onClick={startCreate}>
+            Nouveau devis
+          </button>
+        </header>
+      }
+    >
       <ol className="flow-steps" aria-label="Parcours devis">
         <li>
           <strong>1. PDF</strong> — imprimer / archiver
@@ -653,7 +668,10 @@ export function QuotesScreen({
                       {q.number}
                     </button>
                     {quoteSourceHint(q.source) ? (
-                      <span className="muted" title="Devis importé depuis Import docs">
+                      <span
+                        className="muted"
+                        title="Devis importé depuis Import docs"
+                      >
                         {" "}
                         · {quoteSourceHint(q.source)}
                       </span>
@@ -749,6 +767,6 @@ export function QuotesScreen({
           </tbody>
         </table>
       </div>
-    </div>
+    </PageChrome>
   );
 }

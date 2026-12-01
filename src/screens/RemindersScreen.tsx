@@ -7,6 +7,7 @@ import {
   reminderLevelLabel,
 } from "../modules/billing/payments";
 import type { Reminder } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -85,25 +86,28 @@ export function RemindersScreen() {
   const sent = reminders.filter((r) => r.sentAt);
 
   return (
-    <div className="panel">
-      <header className="panel-head">
-        <div>
-          <h1>Relances</h1>
-          <p className="muted">
-            File J+7 / J+15 / J+30 sur factures échues non soldées — envoi
-            manuel / PDF (pas d’email automatique).
-          </p>
-        </div>
-        <button
-          type="button"
-          className="primary"
-          disabled={busy}
-          onClick={() => void onGenerate()}
-        >
-          Générer les relances dues
-        </button>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Relances</h1>
+            <p className="muted">
+              File J+7 / J+15 / J+30 sur factures échues non soldées — envoi
+              manuel / PDF (pas d’email automatique).
+            </p>
+          </div>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy}
+            onClick={() => void onGenerate()}
+          >
+            Générer les relances dues
+          </button>
+        </header>
+      }
+    >
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
 
@@ -226,6 +230,6 @@ export function RemindersScreen() {
           <pre className="reminder-body">{selected.bodySnapshot}</pre>
         </div>
       ) : null}
-    </div>
+    </PageChrome>
   );
 }

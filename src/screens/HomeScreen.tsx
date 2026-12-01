@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import logo3psi from "../assets/brand/3psi-logo.png";
+import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import {
   homeKpiFilters,
@@ -31,9 +32,11 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
 
   useEffect(() => {
     let cancelled = false;
-    const { period: nextPeriod, month, fyToDate } = homeKpiFilters(
-      workspace.fiscalYear,
-    );
+    const {
+      period: nextPeriod,
+      month,
+      fyToDate,
+    } = homeKpiFilters(workspace.fiscalYear);
     setPeriod(nextPeriod);
 
     async function load() {
@@ -74,49 +77,52 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
   const org = workspace.organization;
 
   return (
-    <div className="stack home-layout">
-      <section className="panel home-hero" aria-label="Présentation société">
-        <div className="home-hero-brand">
-          <img
-            className="home-hero-logo"
-            src={logo3psi}
-            alt={`Logo ${org.name}`}
-            width={160}
-            height={160}
-          />
-          <div className="home-hero-copy">
-            <p className="eyebrow">Accueil</p>
-            <h1 className="home-hero-title">{org.name}</h1>
-            <p className="home-hero-sub">
-              {org.legalForm}
-              {org.siren ? ` · SIREN ${org.siren}` : ""}
-              {" · "}
-              Exercice {period.fyLabel}
-              {workspace.fiscalYear.status === "open" ? " (ouvert)" : ""}
-            </p>
+    <PageChrome
+      className="stack home-layout"
+      header={
+        <section className="panel home-hero" aria-label="Présentation société">
+          <div className="home-hero-brand">
+            <img
+              className="home-hero-logo"
+              src={logo3psi}
+              alt={`Logo ${org.name}`}
+              width={160}
+              height={160}
+            />
+            <div className="home-hero-copy">
+              <p className="eyebrow">Accueil</p>
+              <h1 className="home-hero-title">{org.name}</h1>
+              <p className="home-hero-sub">
+                {org.legalForm}
+                {org.siren ? ` · SIREN ${org.siren}` : ""}
+                {" · "}
+                Exercice {period.fyLabel}
+                {workspace.fiscalYear.status === "open" ? " (ouvert)" : ""}
+              </p>
+            </div>
           </div>
-        </div>
-        <div className="home-hero-actions">
-          <button type="button" onClick={() => onNavigate("ma-sas")}>
-            Ma SAS
-          </button>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => onNavigate("guide")}
-          >
-            Parcours guidé
-          </button>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => onNavigate("etats")}
-          >
-            États annuels
-          </button>
-        </div>
-      </section>
-
+          <div className="home-hero-actions">
+            <button type="button" onClick={() => onNavigate("ma-sas")}>
+              Ma SAS
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => onNavigate("guide")}
+            >
+              Parcours guidé
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => onNavigate("etats")}
+            >
+              États annuels
+            </button>
+          </div>
+        </section>
+      }
+    >
       <section className="panel" aria-label="Chiffres clés du mois">
         <header className="page-head">
           <div>
@@ -132,7 +138,9 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
         </header>
 
         {error && <p className="error-banner">{error}</p>}
-        {loading && !kpis && <p className="muted">Chargement des indicateurs…</p>}
+        {loading && !kpis && (
+          <p className="muted">Chargement des indicateurs…</p>
+        )}
 
         {kpis && (
           <div className="home-kpi-grid" role="list">
@@ -163,7 +171,7 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
           </div>
         )}
       </section>
-    </div>
+    </PageChrome>
   );
 }
 

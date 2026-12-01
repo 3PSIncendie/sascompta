@@ -14,6 +14,7 @@ import type {
   EinvoiceQueueItem,
   EreportingBatch,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -58,7 +59,9 @@ export function EInvoiceScreen() {
 
   async function onImport() {
     if (PREVIEW || !isTauriRuntime()) {
-      setStatus("Import aperçu — utilisez le desktop Tauri pour un fichier réel.");
+      setStatus(
+        "Import aperçu — utilisez le desktop Tauri pour un fichier réel.",
+      );
       return;
     }
     const path = await open({
@@ -146,27 +149,30 @@ export function EInvoiceScreen() {
   const inbound = queue.filter((q) => q.direction === "inbound");
 
   return (
-    <div className="panel">
-      <header className="panel-head">
-        <div>
-          <h1>E-facture</h1>
-          <p className="muted">
-            Factur-X local (CII BASIC + PDF), file d’attente et stub PDP —
-            SasCompta n’est pas une PDP et n’envoie rien sur le réseau.
-          </p>
-        </div>
-        <div className="btn-row" style={{ marginTop: 0 }}>
-          <button
-            type="button"
-            className="primary"
-            disabled={busy}
-            onClick={() => void onImport()}
-          >
-            Importer XML
-          </button>
-        </div>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>E-facture</h1>
+            <p className="muted">
+              Factur-X local (CII BASIC + PDF), file d’attente et stub PDP —
+              SasCompta n’est pas une PDP et n’envoie rien sur le réseau.
+            </p>
+          </div>
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => void onImport()}
+            >
+              Importer XML
+            </button>
+          </div>
+        </header>
+      }
+    >
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
 
@@ -233,7 +239,9 @@ export function EInvoiceScreen() {
                   <td>{q.invoiceId ?? "—"}</td>
                   <td>{q.format}</td>
                   <td>
-                    <span className={`pill-status status-ei-${q.lifecycleStatus}`}>
+                    <span
+                      className={`pill-status status-ei-${q.lifecycleStatus}`}
+                    >
                       {queueStatusLabel(q.lifecycleStatus)}
                     </span>
                   </td>
@@ -371,6 +379,6 @@ export function EInvoiceScreen() {
           </tbody>
         </table>
       </div>
-    </div>
+    </PageChrome>
   );
 }

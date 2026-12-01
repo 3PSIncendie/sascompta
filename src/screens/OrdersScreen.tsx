@@ -35,6 +35,7 @@ import type {
   ThirdParty,
   VatCode,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 type Mode = "list" | "edit";
 
@@ -74,7 +75,9 @@ export function OrdersScreen({
           label: l.label,
           quantityMilli: Math.max(
             1,
-            Math.round((Number(String(l.quantity).replace(",", ".")) || 0) * 1000),
+            Math.round(
+              (Number(String(l.quantity).replace(",", ".")) || 0) * 1000,
+            ),
           ),
           unit: l.unit,
           unitPriceCents: parseEurosToCents(l.unitPriceEuros),
@@ -214,7 +217,8 @@ export function OrdersScreen({
       const fake: CustomerOrder = {
         id: editingId ?? Date.now(),
         number: editingId
-          ? (orders.find((o) => o.id === editingId)?.number ?? "C2026-03PREVIEW")
+          ? (orders.find((o) => o.id === editingId)?.number ??
+            "C2026-03PREVIEW")
           : previewNumber(
               "CMD",
               (issueDate || "2026-03-01").slice(0, 4),
@@ -384,26 +388,29 @@ export function OrdersScreen({
 
   if (mode === "edit") {
     return (
-      <div className="panel">
-        <header className="panel-head">
-          <div>
-            <h1>
-              {editingId ? "Modifier la commande" : "Nouvelle commande"}
-            </h1>
-            <p className="muted">
-              Saisie à gauche, aperçu PDF live à droite — aucune écriture
-              comptable tant qu’aucune facture n’est émise.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => setMode("list")}
-          >
-            Retour liste
-          </button>
-        </header>
-
+      <PageChrome
+        className="panel"
+        header={
+          <header className="panel-head">
+            <div>
+              <h1>
+                {editingId ? "Modifier la commande" : "Nouvelle commande"}
+              </h1>
+              <p className="muted">
+                Saisie à gauche, aperçu PDF live à droite — aucune écriture
+                comptable tant qu’aucune facture n’est émise.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setMode("list")}
+            >
+              Retour liste
+            </button>
+          </header>
+        }
+      >
         {error ? <p className="error">{error}</p> : null}
 
         <div className="billing-edit-split">
@@ -501,25 +508,28 @@ export function OrdersScreen({
             label="Aperçu live de la commande"
           />
         </div>
-      </div>
+      </PageChrome>
     );
   }
 
   return (
-    <div className="panel">
-      <header className="panel-head">
-        <div>
-          <h1>Commandes</h1>
-          <p className="muted">
-            Commandes clients : suivi commercial avant facture. Pas d’écriture
-            au Grand livre sur la commande seule.
-          </p>
-        </div>
-        <button type="button" className="primary" onClick={startCreate}>
-          Nouvelle commande
-        </button>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Commandes</h1>
+            <p className="muted">
+              Commandes clients : suivi commercial avant facture. Pas d’écriture
+              au Grand livre sur la commande seule.
+            </p>
+          </div>
+          <button type="button" className="primary" onClick={startCreate}>
+            Nouvelle commande
+          </button>
+        </header>
+      }
+    >
       <ol className="flow-steps" aria-label="Parcours commande">
         <li>
           <strong>1. Saisir / importer</strong> — PDF ou saisie
@@ -668,6 +678,6 @@ export function OrdersScreen({
           </tbody>
         </table>
       </div>
-    </div>
+    </PageChrome>
   );
 }

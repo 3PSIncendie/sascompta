@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { FieldHelp } from "../components/FieldHelp";
 import { DeadlineReminders } from "../components/DeadlineReminders";
+import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import {
   GUIDE_STEPS,
@@ -103,7 +104,9 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
         accountCount: accounts.length,
         postedEntries: entries.filter((e) => e.status === "posted").length,
         draftEntries: entries.filter((e) => e.status === "draft").length,
-        hasVatLines: vat.lines.some((l) => l.baseCents !== 0 || l.vatCents !== 0),
+        hasVatLines: vat.lines.some(
+          (l) => l.baseCents !== 0 || l.vatCents !== 0,
+        ),
         bilanEcart,
       });
     } catch (e) {
@@ -190,51 +193,55 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
   }
 
   return (
-    <div className="guide-layout">
-      <section className="panel guide-hero-panel">
-        <div className="guide-hero-copy">
-          <p className="eyebrow">Parcours débutant</p>
-          <h1>Comptabilité SAS, pas à pas</h1>
-          <p>
-            Cinq étapes pour démarrer sans jargon opaque : société, plan,
-            écritures, TVA, puis bilan. Chaque champ important a une aide « ? ».
-          </p>
-          <div className="guide-progress-bar" aria-hidden>
-            <div style={{ width: `${pct}%` }} />
+    <PageChrome
+      className="guide-layout"
+      header={
+        <section className="panel guide-hero-panel">
+          <div className="guide-hero-copy">
+            <p className="eyebrow">Parcours débutant</p>
+            <h1>Comptabilité SAS, pas à pas</h1>
+            <p>
+              Cinq étapes pour démarrer sans jargon opaque : société, plan,
+              écritures, TVA, puis bilan. Chaque champ important a une aide « ?
+              ».
+            </p>
+            <div className="guide-progress-bar" aria-hidden>
+              <div style={{ width: `${pct}%` }} />
+            </div>
+            <p className="hint">
+              {doneCount}/{GUIDE_STEPS.length} étapes cochées ({pct} %)
+            </p>
           </div>
-          <p className="hint">
-            {doneCount}/{GUIDE_STEPS.length} étapes cochées ({pct} %)
-          </p>
-        </div>
-        <ol className="guide-steps">
-          {GUIDE_STEPS.map((id, i) => {
-            const meta = STEP_META[id];
-            const done = progress.completed.includes(id);
-            return (
-              <li key={id}>
-                <button
-                  type="button"
-                  className={[
-                    "guide-step-btn",
-                    step === id ? "active" : "",
-                    done ? "done" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  onClick={() => setStep(id)}
-                >
-                  <span className="guide-step-num">{done ? "✓" : i + 1}</span>
-                  <span>
-                    <strong>{meta.title}</strong>
-                    <small>{meta.blurb}</small>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      </section>
-
+          <ol className="guide-steps">
+            {GUIDE_STEPS.map((id, i) => {
+              const meta = STEP_META[id];
+              const done = progress.completed.includes(id);
+              return (
+                <li key={id}>
+                  <button
+                    type="button"
+                    className={[
+                      "guide-step-btn",
+                      step === id ? "active" : "",
+                      done ? "done" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    onClick={() => setStep(id)}
+                  >
+                    <span className="guide-step-num">{done ? "✓" : i + 1}</span>
+                    <span>
+                      <strong>{meta.title}</strong>
+                      <small>{meta.blurb}</small>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      }
+    >
       <section className="panel guide-body">
         <header className="page-head">
           <div>
@@ -259,7 +266,9 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
         {step === "societe" && (
           <SocieteStep workspace={workspace} onNavigate={onNavigate} />
         )}
-        {step === "plan" && <PlanStep checks={checks} onNavigate={onNavigate} />}
+        {step === "plan" && (
+          <PlanStep checks={checks} onNavigate={onNavigate} />
+        )}
         {step === "ecritures" && (
           <EcrituresStep
             checks={checks}
@@ -269,7 +278,9 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
           />
         )}
         {step === "tva" && <TvaStep workspace={workspace} checks={checks} />}
-        {step === "bilan" && <BilanStep checks={checks} onNavigate={onNavigate} />}
+        {step === "bilan" && (
+          <BilanStep checks={checks} onNavigate={onNavigate} />
+        )}
 
         <div
           className={`guide-validation ${validation.ok ? "ok" : "wait"}`}
@@ -319,7 +330,9 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
         </p>
         <ul>
           <li>Devis → factures → écritures VTE brouillon (relances bientôt)</li>
-          <li>Factur-X local et file d’attente PDP (SasCompta n’est pas une PDP)</li>
+          <li>
+            Factur-X local et file d’attente PDP (SasCompta n’est pas une PDP)
+          </li>
           <li>
             Salariés / contrats / congés / bulletins + OD paie — export
             DSN-oriented assisté (dépôt = plus tard)
@@ -328,7 +341,7 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
       </section>
 
       <DeadlineReminders workspace={workspace} />
-    </div>
+    </PageChrome>
   );
 }
 
@@ -345,8 +358,8 @@ function SocieteStep({
     <div className="guide-card-block">
       <p>
         Votre fichier workspace contient déjà la fiche société. Relisez ces
-        informations : elles serviront aux exports et au dépôt des comptes.
-        Pour corriger un champ, ouvrez <strong>Ma SAS</strong> → « Modifier les
+        informations : elles serviront aux exports et au dépôt des comptes. Pour
+        corriger un champ, ouvrez <strong>Ma SAS</strong> → « Modifier les
         paramètres ».
       </p>
       <div className="meta-grid">
@@ -412,8 +425,7 @@ function PlanStep({
       </p>
       <div className="summary-strip">
         <span>
-          Comptes chargés{" "}
-          <strong>{checks?.accountCount ?? "…"}</strong>
+          Comptes chargés <strong>{checks?.accountCount ?? "…"}</strong>
         </span>
       </div>
       <ul className="guide-examples">
@@ -430,7 +442,11 @@ function PlanStep({
           <code>706</code> — Prestations de services (chiffre d’affaires)
         </li>
       </ul>
-      <button type="button" className="secondary" onClick={() => onNavigate("plan")}>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => onNavigate("plan")}
+      >
         Voir le plan comptable
       </button>
     </div>
@@ -457,7 +473,10 @@ function EcrituresStep({
         prestation 100 + TVA 20. Sur Écritures, la{" "}
         <LabelHelp topic="saisieGuidee" label="saisie guidée" /> propose aussi
         l’
-        <LabelHelp topic="autoliquidationBtp" label="autoliquidation BTP" />{" "}
+        <LabelHelp
+          topic="autoliquidationBtp"
+          label="autoliquidation BTP"
+        />{" "}
         (sous-traitance chantier ou travaux facturés HT).
       </p>
       <div className="summary-strip">
@@ -477,7 +496,11 @@ function EcrituresStep({
         >
           Créer l’exemple « vente 120 € »
         </button>
-        <button type="button" className="ghost" onClick={() => onNavigate("ecritures")}>
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => onNavigate("ecritures")}
+        >
           Saisir moi-même
         </button>
       </div>
@@ -536,13 +559,15 @@ function BilanStep({
         <span>
           Écart bilan{" "}
           <strong>
-            {checks?.bilanEcart == null
-              ? "…"
-              : formatEuros(checks.bilanEcart)}
+            {checks?.bilanEcart == null ? "…" : formatEuros(checks.bilanEcart)}
           </strong>
         </span>
       </div>
-      <button type="button" className="secondary" onClick={() => onNavigate("etats")}>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => onNavigate("etats")}
+      >
         Ouvrir les états annuels
       </button>
     </div>
@@ -570,7 +595,9 @@ function validateStep(
 ): { ok: boolean; message: string } {
   switch (step) {
     case "societe": {
-      const sirenOk = /^\d{9}$/.test(workspace.organization.siren.replace(/\s/g, ""));
+      const sirenOk = /^\d{9}$/.test(
+        workspace.organization.siren.replace(/\s/g, ""),
+      );
       const nameOk = workspace.organization.name.trim().length >= 2;
       if (!nameOk)
         return { ok: false, message: "La raison sociale semble incomplète." };

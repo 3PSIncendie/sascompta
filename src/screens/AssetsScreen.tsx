@@ -8,6 +8,7 @@ import type {
   FixedAsset,
   GenerateDepreciationResult,
 } from "../lib/types";
+import { PageChrome } from "../components/PageChrome";
 
 type Tab = "registre" | "plan" | "runs";
 
@@ -91,7 +92,9 @@ export function AssetsScreen() {
         notes: null,
       });
       setSelectedId(asset.id);
-      setStatus(`Bien ${asset.code} créé — dotation annuelle ${formatEuros(asset.annualDotationCents)}`);
+      setStatus(
+        `Bien ${asset.code} créé — dotation annuelle ${formatEuros(asset.annualDotationCents)}`,
+      );
       setForm({ ...form, code: "", label: "" });
       await refresh();
     } catch (err) {
@@ -158,26 +161,41 @@ export function AssetsScreen() {
   const selected = assets.find((a) => a.id === selectedId) ?? null;
 
   return (
-    <div className="panel">
-      <header className="panel-head">
-        <div>
-          <h1>Immobilisations</h1>
-          <p className="muted">
-            Registre, plan linéaire et génération d&apos;OD d&apos;amortissement.
-          </p>
-        </div>
-        <div className="row gap">
-          <button type="button" className="primary" disabled={busy} onClick={() => void onGenerate()}>
-            Générer OD 2026
-          </button>
-        </div>
-      </header>
-
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Immobilisations</h1>
+            <p className="muted">
+              Registre, plan linéaire et génération d&apos;OD
+              d&apos;amortissement.
+            </p>
+          </div>
+          <div className="row gap">
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => void onGenerate()}
+            >
+              Générer OD 2026
+            </button>
+          </div>
+        </header>
+      }
+    >
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
       {lastGen && lastGen.created.length > 0 ? (
         <p className="hint">
-          Dernière génération : {lastGen.created.map((r) => `${r.assetCode} ${formatEuros(r.amountCents)} (${r.ecritureNum ?? "OD"})`).join(" · ")}
+          Dernière génération :{" "}
+          {lastGen.created
+            .map(
+              (r) =>
+                `${r.assetCode} ${formatEuros(r.amountCents)} (${r.ecritureNum ?? "OD"})`,
+            )
+            .join(" · ")}
         </p>
       ) : null}
 
@@ -203,7 +221,11 @@ export function AssetsScreen() {
       {tab === "registre" ? (
         <>
           <div className="row gap" style={{ marginBottom: "0.75rem" }}>
-            <button type="button" className="ghost" onClick={() => void exportRegistre()}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void exportRegistre()}
+            >
               Export CSV
             </button>
           </div>
@@ -245,7 +267,11 @@ export function AssetsScreen() {
             </table>
           </div>
 
-          <form className="card form" onSubmit={onCreate} style={{ marginTop: "1rem" }}>
+          <form
+            className="card form"
+            onSubmit={onCreate}
+            style={{ marginTop: "1rem" }}
+          >
             <h3>Nouveau bien</h3>
             <div className="grid-2">
               <label>
@@ -346,7 +372,11 @@ export function AssetsScreen() {
                 ))}
               </select>
             </label>
-            <button type="button" className="ghost" onClick={() => void exportPlan()}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void exportPlan()}
+            >
               Export CSV
             </button>
           </div>
@@ -420,6 +450,6 @@ export function AssetsScreen() {
           </table>
         </div>
       ) : null}
-    </div>
+    </PageChrome>
   );
 }
