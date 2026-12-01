@@ -3609,14 +3609,24 @@ fn wrap_line_pre(line: &str, width: usize) -> Vec<String> {
             out.push(rest.to_string());
             break;
         }
-        let window = &rest[..width];
+        // `width` est une jauge en octets (comme `wrap_text`), mais le slice Rust
+        // panique si l’index tombe au milieu d’un grapheme UTF-8 (accents FR, €, —).
+        let mut cut = width.min(rest.len());
+        while cut > 0 && !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut == 0 {
+            // Caractère initial plus large que `width` (ex. emoji) : avancer d’1 char.
+            cut = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        }
+        let window = &rest[..cut];
         // Coupe souple après le dernier espace (hors index 0), sinon coupe dure.
         if let Some(rel) = window.rfind(' ').filter(|&i| i > 0) {
             out.push(rest[..=rel].to_string());
             rest = &rest[rel + 1..];
         } else {
             out.push(window.to_string());
-            rest = &rest[width..];
+            rest = &rest[cut..];
         }
     }
     out
@@ -4305,6 +4315,25 @@ mod tests {
     }
 
     #[test]
+    fn wrap_text_pre_does_not_panic_on_utf8_cut() {
+        // Régression SC-131 : `&rest[..92]` paniquait si l’octet 92 était au milieu
+        // d’un caractère multi-octets (é, €, —…) → crash Tauri à l’export PDF facture.
+        let notes = "xxxéConditions permanentes paiement à 45 jours fin de mois pénalités de retard indemnité forfaitaire.";
+        assert!(notes.len() > 92);
+        assert!(!notes.is_char_boundary(92));
+        let chunks = wrap_text_pre(notes, 92);
+        assert!(chunks.len() >= 2, "{chunks:?}");
+        assert_eq!(chunks.concat(), notes);
+        // Soft-wrap avec accents FR typiques (ligne > 92 octets, espaces présents).
+        let fr = "Paiement à 45 jours fin de mois. Pénalités de retard au taux légal. Indemnité forfaitaire de 40 € pour frais de recouvrement.";
+        assert!(fr.len() > 92);
+        let soft = wrap_text_pre(fr, 92);
+        assert!(soft.len() >= 2, "{soft:?}");
+        assert_eq!(soft.concat(), fr);
+        assert!(soft.iter().all(|c| c.len() <= 92 || c.chars().count() == 1));
+    }
+
+    #[test]
     fn default_due_date_is_45j_fin_de_mois() {
         // 15/03 → fin mars (31/03) + 45 j → 15/05
         assert_eq!(
@@ -4520,6 +4549,68 @@ mod tests {
         assert!(
             !text.contains(collapsed),
             "notes must keep line breaks (found collapsed run) in {text}"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
+    }
+
+    #[test]
+    fn invoice_pdf_notes_utf8_long_line_does_not_panic() {
+        // SC-131 : conditions FR longues (>92 octets) avec accents — l’ancien
+        // wrap_line_pre paniquait (`byte index is not a char boundary`) et
+        // faisait crasher le process Tauri à l’export / impression PDF.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("notes-utf8.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let notes = "Paiement à 45 jours fin de mois. Pénalités de retard au taux légal. Indemnité forfaitaire de 40 € pour frais de recouvrement. Escompte pour paiement anticipé : néant.";
+        assert!(notes.len() > 92);
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-02".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: Some(notes.into()),
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines: vec![InvoiceLineInput {
+                    label: "Prestation".into(),
+                    description: None,
+                    quantity_milli: 1000,
+                    unit: "u".into(),
+                    unit_price_cents: 10_000,
+                    ht_cents: 10_000,
+                    vat_rate_bp: 2000,
+                    vat_code: Some("T20C".into()),
+                    account_number: "706".into(),
+                    analytic_code: None,
+                }],
+            },
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let pdf = dir.path().join("facture-notes-utf8.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Paiement à 45 jours fin de mois."),
+            "missing notes start in {text}"
+        );
+        assert!(
+            text.contains("40 €") || text.contains("40"),
+            "missing forfait in {text}"
         );
         assert_commercial_pdf_adobe_safe(&pdf);
     }
@@ -5320,6 +5411,7 @@ mod tests {
         create_demo_workspace(&path).unwrap();
         let conn = open_connection(&path).unwrap();
 
+        // Depuis `mod tests`, `super` = billing (pas db) — utiliser le chemin crate.
         crate::db::closing::ensure_open_fiscal_years_for_import(&conn, "2024-06-15").unwrap();
         let fy2026 = crate::db::closing::current_fiscal_year(&conn).unwrap();
         assert_eq!(fy2026.label, "2026");
