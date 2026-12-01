@@ -11,6 +11,12 @@ import {
 } from "../lib/guideProgress";
 import { HELP } from "../lib/glossary";
 import { formatEuros } from "../lib/money";
+import {
+  prioritizeProposals,
+  previewProposalInbox,
+  type Proposal,
+} from "../lib/proposals";
+import { isTauriRuntime } from "../lib/updater";
 import type { NavId, WorkspaceInfo } from "../lib/types";
 
 type Props = {
@@ -65,6 +71,32 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
   const [checks, setChecks] = useState<Checks | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [inboxTeaser, setInboxTeaser] = useState<Proposal[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (workspace.path.startsWith("/preview/") || !isTauriRuntime()) {
+          if (!cancelled) {
+            setInboxTeaser(
+              prioritizeProposals(previewProposalInbox().proposals, 3),
+            );
+          }
+          return;
+        }
+        const inbox = await api.syncProposals();
+        if (!cancelled) {
+          setInboxTeaser(prioritizeProposals(inbox.proposals, 3));
+        }
+      } catch {
+        if (!cancelled) setInboxTeaser([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.path]);
 
   async function refreshChecks() {
     setError(null);
@@ -339,6 +371,31 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
           </li>
         </ul>
       </section>
+
+      {inboxTeaser.length > 0 && (
+        <section className="panel guide-inbox-teaser" aria-label="À traiter">
+          <header className="page-head">
+            <div>
+              <h2>File live — à traiter</h2>
+              <p className="muted">
+                Le parcours reste les 5 étapes débutant ; l’Accueil porte
+                l’agenda permanent du dirigeant.
+              </p>
+            </div>
+            <button type="button" onClick={() => onNavigate("accueil")}>
+              Ouvrir l’inbox Accueil
+            </button>
+          </header>
+          <ul className="guide-inbox-list">
+            {inboxTeaser.map((p) => (
+              <li key={p.id}>
+                <strong>{p.title}</strong>
+                <span className="muted">{p.rationale}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <DeadlineReminders workspace={workspace} />
     </PageChrome>

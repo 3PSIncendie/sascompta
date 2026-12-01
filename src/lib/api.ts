@@ -63,6 +63,7 @@ import type {
   ConfirmDocumentImportInput,
   DocumentImport,
 } from "./documentImport";
+import type { Proposal, ProposalInbox } from "./proposals";
 
 export const api = {
   listKnownWorkspaces: () => invoke<KnownWorkspace[]>("list_known_workspaces"),
@@ -413,4 +414,16 @@ export const api = {
     invoke<Entry>("build_payslip_entry_draft", { payslipId }),
   exportDsnOriented: (periodYm: string, path: string) =>
     invoke<DsnExportRun>("export_dsn_oriented", { periodYm, path }),
+
+  getAutonomyLevel: () => invoke<string>("get_autonomy_level"),
+  setAutonomyLevel: (level: string) =>
+    invoke<string>("set_autonomy_level", { level }),
+  syncProposals: () => invoke<ProposalInbox>("sync_proposals"),
+  listProposals: (status?: string | null) =>
+    invoke<Proposal[]>("list_proposals", { status: status ?? null }),
+  acceptProposal: (id: number) => invoke<Proposal>("accept_proposal", { id }),
+  snoozeProposal: (id: number, until: string) =>
+    invoke<Proposal>("snooze_proposal", { id, until }),
+  dismissProposal: (id: number, reason: string) =>
+    invoke<Proposal>("dismiss_proposal", { id, reason }),
 };
