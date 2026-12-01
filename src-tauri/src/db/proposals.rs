@@ -386,10 +386,11 @@ fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResul
             .map(|s| s.to_string());
         let type_label = documents::doc_type_fr_label(&doc.doc_type);
         let journal = documents::default_journal_for(&doc.doc_type);
-        let (title, risk) = match doc.doc_type.as_str() {
+        let (title, risk, accept_hint) = match doc.doc_type.as_str() {
             "customer_invoice" => (
                 format!("Importer facture client (VTE) « {} »", doc.source_file_name),
                 "Facture client hors ledger : produit / TVA collectée non comptabilisés (ne pas confondre avec un achat ACH).",
+                "Accepter poste l’écriture VTE (HITL) — pas un brouillon silencieux.",
             ),
             "supplier_invoice" => (
                 format!(
@@ -397,14 +398,22 @@ fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResul
                     doc.source_file_name
                 ),
                 "Facture fournisseur hors ledger : charges / TVA déductible non comptabilisées (ne pas confondre avec une vente VTE).",
+                "Accepter poste l’écriture ACH (HITL) — pas un brouillon silencieux.",
             ),
-            "customer_quote" | "customer_order" => (
+            "customer_quote" => (
                 format!("Importer {} « {} »", type_label, doc.source_file_name),
                 "Document commercial client non enregistré dans Commercial.",
+                "Accepter crée le devis (pas d’écriture ledger).",
+            ),
+            "customer_order" => (
+                format!("Importer {} « {} »", type_label, doc.source_file_name),
+                "Document commercial client non enregistré dans Commercial.",
+                "Accepter crée la commande (pas d’écriture ledger).",
             ),
             _ => (
                 format!("Importer {} « {} »", type_label, doc.source_file_name),
                 "La pièce reste hors ledger.",
+                "Accepter poste l’écriture (HITL) — pas un brouillon silencieux.",
             ),
         };
         upsert_open_proposal(
@@ -413,7 +422,7 @@ fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResul
                 proposal_type: "create_entry_draft".into(),
                 title,
                 rationale: format!(
-                    "Pièce en revue — {type_label}, journal {journal}, tiers « {party} ». Ne jamais mélanger factures clients (VTE) et fournisseurs (ACH)."
+                    "Pièce en revue — {type_label}, journal {journal}, tiers « {party} ». {accept_hint} Ne jamais mélanger factures clients (VTE) et fournisseurs (ACH)."
                 ),
                 rationale_detail: detail,
                 impact: json!({
@@ -1171,7 +1180,7 @@ fn apply_l2_autopilot(conn: &Connection) -> DbResult<i32> {
 
 fn l2_allowed(p: &Proposal) -> bool {
     match p.proposal_type.as_str() {
-        // Post VTE depuis facture émise ; OD paie draft ; import → draft si high conf
+        // Post VTE depuis facture émise ; OD paie draft ; import → post si high conf
         "post_entry" => p.domain == "billing",
         "create_entry_draft" => {
             matches!(p.domain.as_str(), "billing" | "hr" | "import")

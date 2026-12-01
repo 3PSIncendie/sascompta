@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  acceptActionLabelFr,
   addDaysYmd,
   AUTONOMY_OPTIONS,
   confidenceLabelFr,
@@ -71,6 +72,41 @@ describe("proposals helpers", () => {
   it("labels domains and confidence in French", () => {
     expect(domainLabelFr("import")).toBe("Import");
     expect(confidenceLabelFr("low")).toBe("Basse");
+  });
+
+  it("accept label for import means post, not draft", () => {
+    expect(
+      acceptActionLabelFr(
+        stub({
+          id: 1,
+          domain: "import",
+          confidence: "high",
+          type: "create_entry_draft",
+          impact: { docType: "supplier_invoice", journalCode: "ACH" },
+        }),
+      ),
+    ).toBe("Confirmer & poster ACH");
+    expect(
+      acceptActionLabelFr(
+        stub({
+          id: 2,
+          domain: "import",
+          confidence: "medium",
+          type: "create_entry_draft",
+          impact: { docType: "customer_quote" },
+        }),
+      ),
+    ).toBe("Confirmer → créer le devis");
+    expect(
+      acceptActionLabelFr(
+        stub({ id: 3, domain: "billing", confidence: "high", type: "post_entry" }),
+      ),
+    ).toBe("Poster");
+    expect(
+      acceptActionLabelFr(
+        stub({ id: 4, domain: "deadline", confidence: "high", type: "prepare_ca3" }),
+      ),
+    ).toBe("Accepter");
   });
 
   it("preview inbox is ready for browser mode", () => {

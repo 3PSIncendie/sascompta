@@ -75,7 +75,7 @@ export const AUTONOMY_OPTIONS: {
     level: "L2",
     label: "Exécutant contrôlé",
     blurb:
-      "Auto-applique le faible risque (VTE postée, OD paie draft, import haute confiance). Jamais si OCR basse.",
+      "Auto-applique le faible risque (VTE postée, OD paie draft, import haute confiance → écriture postée). Jamais si OCR basse.",
   },
 ];
 
@@ -124,6 +124,29 @@ export function domainLabelFr(domain: string): string {
     default:
       return domain;
   }
+}
+
+/**
+ * Libellé du bouton primaire Accueil — honnête sur l’effet réel.
+ * Import comptable : Accepter = poster (HITL), pas « brouillon ».
+ */
+export function acceptActionLabelFr(p: Proposal): string {
+  if (p.domain === "import") {
+    const docType =
+      (typeof p.impact.docType === "string" && p.impact.docType) ||
+      (typeof p.payload.docType === "string" && p.payload.docType) ||
+      "";
+    if (docType === "customer_quote") return "Confirmer → créer le devis";
+    if (docType === "customer_order") return "Confirmer → créer la commande";
+    const journal =
+      (typeof p.impact.journalCode === "string" && p.impact.journalCode) ||
+      "";
+    return journal
+      ? `Confirmer & poster ${journal}`
+      : "Confirmer & poster";
+  }
+  if (p.type === "post_entry") return "Poster";
+  return "Accepter";
 }
 
 /**
@@ -176,7 +199,7 @@ export function previewProposalInbox(): ProposalInbox {
         type: "create_entry_draft",
         title: "Importer facture fournisseur (ACH) « facture-fourn-042.pdf »",
         rationale:
-          "Pièce en revue — facture fournisseur (ACH), journal ACH, tiers « BTP Loire ». Ne jamais mélanger factures clients (VTE) et fournisseurs (ACH).",
+          "Pièce en revue — facture fournisseur (ACH), journal ACH, tiers « BTP Loire ». Accepter poste l’écriture ACH (HITL) — pas un brouillon silencieux. Ne jamais mélanger factures clients (VTE) et fournisseurs (ACH).",
         rationaleDetail: "Vérifiez le régime TVA avant validation.",
         impact: {
           htCents: 120_000,

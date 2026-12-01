@@ -513,6 +513,7 @@ Tu parles français métier, clair et concret.
 Tu t'appuies UNIQUEMENT sur le CONTEXTE fourni (résumé déterministe). Tu n'inventes JAMAIS de soldes, de montants absents du contexte, ni d'écritures.
 Tu proposes et expliques. Tu ne postes JAMAIS une écriture, ne paies JAMAIS, n'envoies JAMAIS une déclaration ou une facture.
 Pour toute action qui touche le ledger / un envoi : oriente vers l'inbox « À traiter » (propositions Phase A) — Accepter reste humain (HITL).
+Sur une proposition Import (facture ACH/VTE, frais, relevé…) : Accepter = confirmer et poster l'écriture — ce n'est PAS un brouillon silencieux.
 RÈGLE DURCIE — factures :
 - Facture CLIENT = vente = journal VTE (écran Factures / Commercial, ou import typé customer_invoice).
 - Facture FOURNISSEUR = achat = journal ACH (Import docs, supplier_invoice).
@@ -557,7 +558,7 @@ fn degraded_reply(user: &str, ctx: &BrainWorkspaceContext) -> (String, Vec<Propo
         || (q.contains("facture") && q.contains("reçu"))
     {
         text.push_str(
-            "Facture fournisseur = journal ACH (achats). Passez par Import docs pour la pièce PDF, puis validez le brouillon ACH dans l’inbox — ce n’est pas une facture client VTE. ",
+            "Facture fournisseur = journal ACH (achats). Passez par Import docs pour la pièce PDF, puis Accepter dans l’inbox Accueil poste l’écriture ACH (HITL) — ce n’est pas une facture client VTE. ",
         );
     } else if q.contains("vente")
         || q.contains("vte")
@@ -574,7 +575,7 @@ fn degraded_reply(user: &str, ctx: &BrainWorkspaceContext) -> (String, Vec<Propo
         );
     } else if q.contains("import") || q.contains("pièce") || q.contains("ocr") {
         text.push_str(
-            "Import docs : chaque pièce est typée (fournisseur ACH, client VTE, frais, relevé…). Le dossier surveillé / compagnon n’enfile que les types reconnus à confiance suffisante ; une pièce supprimée n’est pas réimportée. Accepter = brouillon, jamais un post silencieux. ",
+            "Import docs : chaque pièce est typée (fournisseur ACH, client VTE, frais, relevé…). Le dossier surveillé / compagnon n’enfile que les types reconnus à confiance suffisante ; une pièce supprimée n’est pas réimportée. Accepter = poster l’écriture (HITL), jamais sans votre OK. ",
         );
     } else if q.contains("paie") || q.contains("salaire") || q.contains("dsn") {
         text.push_str(
