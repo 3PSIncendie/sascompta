@@ -2721,6 +2721,17 @@ pub fn confirm_document_import(
                 .into(),
         );
     }
+    // Date de comptabilisation = date pièce (saisie revue), jamais « aujourd’hui » implicite.
+    let entry_date = input.entry_date.trim();
+    if entry_date.is_empty() {
+        return Err(
+            "Date facture / pièce requise (date figurant sur le document, pas la date d’import)"
+                .into(),
+        );
+    }
+    if chrono::NaiveDate::parse_from_str(entry_date, "%Y-%m-%d").is_err() {
+        return Err("Date facture / pièce invalide (attendu AAAA-MM-JJ)".into());
+    }
     if doc_type == "customer_quote" {
         return confirm_customer_quote_import(conn, id, &doc, input);
     }
@@ -4641,6 +4652,49 @@ Total TTC                 120,00
         assert_eq!(new_inv.source, "import");
         assert_eq!(new_inv.number.as_deref(), Some("WRONG-1"));
         assert_eq!(new_inv.entry_id, confirmed.entry_id);
+    }
+
+    #[test]
+    fn confirm_rejects_empty_entry_date() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let pdf = dir.path().join("fa-nodate.pdf");
+        write_simple_pdf(&pdf, sample_invoice_text());
+        let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
+
+        let err = confirm_document_import(
+            &conn,
+            doc.id,
+            &ConfirmDocumentImportInput {
+                doc_type: "supplier_invoice".into(),
+                entry_date: "  ".into(),
+                piece_ref: "FA-X".into(),
+                label: "Import FA-X".into(),
+                journal_code: "ACH".into(),
+                ht_cents: 10_000,
+                vat_cents: Some(2_000),
+                rate_bp: 2000,
+                vat_mode: "normale".into(),
+                vat_code: "T20D".into(),
+                ht_account: "606".into(),
+                counterpart_account: Some("401".into()),
+                bank_direction: None,
+                third_party_id: None,
+                create_supplier_name: Some("Fournisseur".into()),
+                create_supplier_code: Some("FX1".into()),
+                create_supplier_siret: None,
+                is_credit_note: false,
+            },
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Date facture") || msg.contains("pièce"),
+            "attendu rejet date pièce, got: {msg}"
+        );
     }
 
     #[test]
