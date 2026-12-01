@@ -110,9 +110,30 @@ describe("documentImport registry", () => {
     const form = formFromImport(sample);
     expect(form.docType).toBe("supplier_invoice");
     expect(form.pieceRef).toBe("FA-42");
+    expect(form.entryDate).toBe("2026-03-15");
     expect(form.htStr).toBe("100,00");
     expect(form.thirdPartyId).toBe(3);
     expect(form.journalCode).toBe("ACH");
+  });
+
+  it("does not default entryDate to today when OCR missed the piece date", () => {
+    const undated: DocumentImport = {
+      ...sample,
+      extraction: {
+        ...sample.extraction,
+        issueDate: null,
+      },
+    };
+    const form = formFromImport(undated);
+    expect(form.entryDate).toBe("");
+    const blank: DocumentImport = {
+      ...sample,
+      extraction: {
+        ...sample.extraction,
+        issueDate: "  ",
+      },
+    };
+    expect(formFromImport(blank).entryDate).toBe("");
   });
 
   it("builds balanced ACH lines via guided template", () => {

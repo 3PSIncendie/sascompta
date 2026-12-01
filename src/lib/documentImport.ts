@@ -330,9 +330,12 @@ export function formFromImport(doc: DocumentImport): ReviewFormState {
     (doc.status === "confirmed"
       ? x.confirmedIsCreditNote === true
       : false);
+  // Date de comptabilisation = date sur la pièce (OCR). Jamais la date d’import :
+  // si l’OCR rate, le champ reste vide → saisie obligatoire avant Confirmer.
+  const pieceDate = (x.issueDate || "").trim();
   return {
     docType: doc.docType || "supplier_invoice",
-    entryDate: x.issueDate || new Date().toISOString().slice(0, 10),
+    entryDate: pieceDate,
     pieceRef: x.invoiceNumber || "",
     label: defaultLabel(doc.docType, x.invoiceNumber || "", party, isAvoir),
     journalCode: x.journalCode || meta.defaultJournal || "ACH",

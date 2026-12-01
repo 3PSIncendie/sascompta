@@ -303,6 +303,12 @@ export function DocumentImportScreen({ onNavigate }: Props) {
       );
       return;
     }
+    if (!form.entryDate.trim()) {
+      setError(
+        "Indiquez la date figurant sur la facture / pièce (pas la date d’import).",
+      );
+      return;
+    }
     const htCents = parseEurosToCents(form.htStr);
     if (htCents <= 0) {
       setError(

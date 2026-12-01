@@ -1228,8 +1228,9 @@ pub fn get_invoice(conn: &Connection, id: i64) -> DbResult<Invoice> {
 }
 
 pub fn list_invoices(conn: &Connection) -> DbResult<Vec<Invoice>> {
+    // Dernières créées en haut (import ancien exercice reste en tête).
     let mut stmt = conn.prepare(&format!(
-        "{INVOICE_SELECT} ORDER BY i.issue_date DESC, i.id DESC"
+        "{INVOICE_SELECT} ORDER BY i.created_at DESC, i.id DESC"
     ))?;
     let rows = stmt.query_map([], map_invoice_row)?;
     let mut out = Vec::new();
@@ -1255,7 +1256,7 @@ pub fn list_invoices_for_exercice(
         "{INVOICE_SELECT}
          WHERE i.status != 'paid'
             OR (i.issue_date >= ?1 AND i.issue_date <= ?2)
-         ORDER BY i.issue_date DESC, i.id DESC"
+         ORDER BY i.created_at DESC, i.id DESC"
     ))?;
     let rows = stmt.query_map(params![fy.start_date, fy.end_date], map_invoice_row)?;
     let mut out = Vec::new();
@@ -5711,6 +5712,93 @@ mod tests {
         assert!(
             !ids_2024.contains(&paid_2026.id),
             "payée 2026 masquée hors de son exercice"
+        );
+    }
+
+    #[test]
+    fn list_invoices_orders_newest_created_first() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("order-created.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let mk = |issue: &str, piece: &str| {
+            create_invoice(
+                &conn,
+                &CreateInvoiceInput {
+                    kind: "standard".into(),
+                    third_party_id: client_id,
+                    quote_id: None,
+                    parent_invoice_id: None,
+                    issue_date: issue.into(),
+                    due_date: None,
+                    service_date: None,
+                    vat_mode: "normale".into(),
+                    notes: Some(piece.into()),
+                    legal_mentions: None,
+                    purchase_order_number: None,
+                    lines: vec![InvoiceLineInput {
+                        label: piece.into(),
+                        description: None,
+                        quantity_milli: 1000,
+                        unit: "u".into(),
+                        unit_price_cents: 1_000,
+                        ht_cents: 1_000,
+                        vat_rate_bp: 2000,
+                        vat_code: Some("T20C".into()),
+                        account_number: "706".into(),
+                        analytic_code: None,
+                    }],
+                },
+            )
+            .unwrap()
+        };
+
+        // Création récente d’une pièce ancienne : doit rester en tête (pas issue_date).
+        let older_issue = mk("2026-12-01", "RECENT-ISSUE");
+        let newer_created = mk("2024-01-15", "OLD-ISSUE-NEW-CREATE");
+        conn.execute(
+            "UPDATE invoice SET created_at = '2026-01-01T10:00:00Z' WHERE id = ?1",
+            params![older_issue.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE invoice SET created_at = '2026-06-01T10:00:00Z' WHERE id = ?1",
+            params![newer_created.id],
+        )
+        .unwrap();
+
+        let listed = list_invoices(&conn).unwrap();
+        let pos = |id: i64| {
+            listed
+                .iter()
+                .position(|i| i.id == id)
+                .expect("facture listée")
+        };
+        assert!(
+            pos(newer_created.id) < pos(older_issue.id),
+            "dernière créée (issue 2024) avant facture issue récente mais créée avant"
+        );
+
+        let fy2026 = crate::db::closing::current_fiscal_year(&conn).unwrap();
+        let scoped = list_invoices_for_exercice(&conn, fy2026.id).unwrap();
+        let pos_s = |id: i64| {
+            scoped
+                .iter()
+                .position(|i| i.id == id)
+                .expect("facture listée (exercice)")
+        };
+        assert!(
+            pos_s(newer_created.id) < pos_s(older_issue.id),
+            "même ordre created_at sur list_invoices_for_exercice"
         );
     }
 }
