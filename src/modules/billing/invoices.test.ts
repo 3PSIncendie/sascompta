@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildInvoiceCreateInput,
   defaultAccountForKind,
+  defaultInvoiceDueDate,
   emptyDraftLine,
   invoiceSourceHint,
   isImportedInvoice,
@@ -30,6 +31,17 @@ describe("billing invoices helpers", () => {
     expect(defaultAccountForKind("standard")).toBe("706");
   });
 
+  it("defaultInvoiceDueDate = 45 j fin de mois", () => {
+    // 15/03 → 31/03 + 45 → 15/05
+    expect(defaultInvoiceDueDate("2026-03-15")).toBe("2026-05-15");
+    // 01/04 → 30/04 + 45 → 14/06
+    expect(defaultInvoiceDueDate("2026-04-01")).toBe("2026-06-14");
+    expect(defaultInvoiceDueDate("2026-12-20")).toBe("2027-02-14");
+    expect(defaultInvoiceDueDate("2026-02-10")).toBe("2026-04-14");
+    expect(defaultInvoiceDueDate("")).toBe("");
+    expect(defaultInvoiceDueDate("nope")).toBe("");
+  });
+
   it("buildInvoiceCreateInput", () => {
     const line = emptyDraftLine(2000, "T20C");
     line.label = "Prestation";
@@ -39,7 +51,7 @@ describe("billing invoices helpers", () => {
       kind: "standard",
       thirdPartyId: 3,
       issueDate: "2026-04-01",
-      dueDate: "2026-04-30",
+      dueDate: "2026-06-14",
       serviceDate: "",
       vatMode: "normale",
       notes: "",
@@ -48,6 +60,6 @@ describe("billing invoices helpers", () => {
     });
     expect(input.kind).toBe("standard");
     expect(input.lines[0].htCents).toBe(10_000);
-    expect(input.dueDate).toBe("2026-04-30");
+    expect(input.dueDate).toBe("2026-06-14");
   });
 });

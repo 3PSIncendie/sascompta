@@ -3,7 +3,7 @@
 use super::ledger;
 use super::DbResult;
 use crate::models::*;
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Datelike, Duration, NaiveDate, Utc};
 use printpdf::path::PaintMode;
 use printpdf::*;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -420,10 +420,18 @@ fn calendar_year_for_open_fy(conn: &Connection, fy_id: i64) -> DbResult<String> 
     .into())
 }
 
+/// Échéance par défaut « 45 j fin de mois » :
+/// fin du mois de la date de facture, puis + 45 jours.
+/// Ex. 15/03 → 31/03 + 45 j → 15/05.
 fn default_due_date(issue_date: &str) -> Option<String> {
-    NaiveDate::parse_from_str(issue_date, "%Y-%m-%d")
-        .ok()
-        .map(|d| (d + Duration::days(30)).format("%Y-%m-%d").to_string())
+    let d = NaiveDate::parse_from_str(issue_date.trim(), "%Y-%m-%d").ok()?;
+    let (y, m) = (d.year(), d.month());
+    let end_of_month = if m == 12 {
+        NaiveDate::from_ymd_opt(y + 1, 1, 1)?.pred_opt()?
+    } else {
+        NaiveDate::from_ymd_opt(y, m + 1, 1)?.pred_opt()?
+    };
+    Some((end_of_month + Duration::days(45)).format("%Y-%m-%d").to_string())
 }
 
 fn sequence_label_fr(kind: &str) -> String {
@@ -1336,6 +1344,13 @@ pub fn create_invoice(conn: &Connection, input: &CreateInvoiceInput) -> DbResult
     }
     let (ht, vat, ttc, lines) = recompute_invoice_totals(&input.lines, &input.vat_mode);
     let now = now_iso();
+    // Défaut 45 j fin de mois si aucune échéance fournie (toujours surchargeable à l'édition).
+    let due_date = input
+        .due_date
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| default_due_date(&input.issue_date));
     let legal = input
         .legal_mentions
         .clone()
@@ -1359,7 +1374,7 @@ pub fn create_invoice(conn: &Connection, input: &CreateInvoiceInput) -> DbResult
             input.quote_id,
             input.parent_invoice_id,
             input.issue_date,
-            input.due_date,
+            due_date,
             input.service_date,
             ht,
             vat,
@@ -2396,7 +2411,7 @@ pub fn convert_quote_to_invoice(conn: &Connection, quote_id: i64) -> DbResult<In
         return Err("Seuls les devis acceptés peuvent être transformés en facture".into());
     }
     let now = now_iso();
-    // Échéance par défaut : date devis + 30 j (sinon relances silencieusement absentes).
+    // Échéance par défaut : 45 j fin de mois (sinon relances silencieusement absentes).
     let due_date = default_due_date(&quote.issue_date);
     conn.execute(
         "INSERT INTO invoice(
@@ -3493,7 +3508,7 @@ pub fn seed_demo_quotes(conn: &Connection) -> DbResult<()> {
         quote_id: None,
         parent_invoice_id: None,
         issue_date: "2026-04-01".into(),
-        due_date: Some("2026-04-30".into()),
+        due_date: Some("2026-06-14".into()), // 30/04 + 45 j (45 j fin de mois)
         service_date: Some("2026-03-28".into()),
         vat_mode: "normale".into(),
         notes: Some("Maintenance annuelle détection".into()),
@@ -4070,6 +4085,31 @@ mod tests {
     }
 
     #[test]
+    fn default_due_date_is_45j_fin_de_mois() {
+        // 15/03 → fin mars (31/03) + 45 j → 15/05
+        assert_eq!(
+            default_due_date("2026-03-15").as_deref(),
+            Some("2026-05-15")
+        );
+        // 01/04 → 30/04 + 45 → 14/06
+        assert_eq!(
+            default_due_date("2026-04-01").as_deref(),
+            Some("2026-06-14")
+        );
+        // Décembre → fin d'année + 45 j
+        assert_eq!(
+            default_due_date("2026-12-20").as_deref(),
+            Some("2027-02-14")
+        );
+        // Février non bissextile
+        assert_eq!(
+            default_due_date("2026-02-10").as_deref(),
+            Some("2026-04-14")
+        );
+        assert_eq!(default_due_date("pas-une-date"), None);
+    }
+
+    #[test]
     fn quote_crud_pdf_and_convert_hooks() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("bill.sascompta");
@@ -4136,9 +4176,11 @@ mod tests {
         assert_eq!(inv.status, "draft");
         assert!(inv.number.is_none()); // numéro à l'émission
         assert_eq!(inv.quote_id, Some(q.id));
-        assert!(
-            inv.due_date.is_some(),
-            "conversion devis→facture doit poser une échéance (relances)"
+        // Devis démo 2026-03-01 → 31/03 + 45 j = 2026-05-15
+        assert_eq!(
+            inv.due_date.as_deref(),
+            Some("2026-05-15"),
+            "conversion devis→facture : échéance 45 j fin de mois"
         );
         let again = convert_quote_to_invoice(&conn, q.id).unwrap();
         assert_eq!(again.id, inv.id); // idempotent

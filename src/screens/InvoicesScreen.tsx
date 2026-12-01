@@ -23,6 +23,7 @@ import {
 import {
   buildInvoiceCreateInput,
   defaultAccountForKind,
+  defaultInvoiceDueDate,
   invoiceSourceHint,
   invoiceToDraftLines,
   isImportedInvoice,
@@ -87,7 +88,9 @@ export function InvoicesScreen({
   const [thirdPartyId, setThirdPartyId] = useState(0);
   const [parentInvoiceId, setParentInvoiceId] = useState<number | null>(null);
   const [issueDate, setIssueDate] = useState("2026-04-01");
-  const [dueDate, setDueDate] = useState("2026-04-30");
+  const [dueDate, setDueDate] = useState(() =>
+    defaultInvoiceDueDate("2026-04-01"),
+  );
   const [serviceDate, setServiceDate] = useState("");
   const [vatMode, setVatMode] = useState<BillingVatMode>("normale");
   const [notes, setNotes] = useState("");
@@ -216,7 +219,7 @@ export function InvoicesScreen({
     if (thirdPartyId) return;
     setThirdPartyId(customers[0]!.id);
     setIssueDate("2026-04-01");
-    setDueDate("2026-04-30");
+    setDueDate(defaultInvoiceDueDate("2026-04-01"));
     setNotes(
       permanentInvoiceNotes(organization) || "Prestation démonstration",
     );
@@ -238,8 +241,9 @@ export function InvoicesScreen({
     setKind(k);
     setThirdPartyId(customers[0]?.id ?? 0);
     setParentInvoiceId(null);
-    setIssueDate(new Date().toISOString().slice(0, 10));
-    setDueDate("");
+    const today = new Date().toISOString().slice(0, 10);
+    setIssueDate(today);
+    setDueDate(defaultInvoiceDueDate(today));
     setServiceDate("");
     setVatMode(mode);
     setNotes(permanent);
@@ -900,7 +904,19 @@ export function InvoicesScreen({
                 <input
                   type="date"
                   value={issueDate}
-                  onChange={(e) => setIssueDate(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setIssueDate(next);
+                    // Recalcule le défaut 45 j fin de mois tant que l’échéance
+                    // n’a pas été surchargée manuellement.
+                    setDueDate((prev) => {
+                      const prevDefault = defaultInvoiceDueDate(issueDate);
+                      if (!prev || prev === prevDefault) {
+                        return defaultInvoiceDueDate(next);
+                      }
+                      return prev;
+                    });
+                  }}
                   required
                 />
               </label>
@@ -910,6 +926,7 @@ export function InvoicesScreen({
                   type="date"
                   value={dueDate}
                   onChange={(e) => setDueDate(e.target.value)}
+                  title="Défaut : 45 j fin de mois (modifiable)"
                 />
               </label>
               <label>
@@ -979,7 +996,7 @@ export function InvoicesScreen({
                 rows={4}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Ex. Paiement à 30 jours nets…"
+                placeholder="Ex. Paiement à 45 jours fin de mois…"
                 aria-label="Texte des conditions de facturation"
               />
             </div>

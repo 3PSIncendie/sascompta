@@ -777,7 +777,7 @@ export function MaSasScreen({
             rows={4}
             value={billingNotes}
             onChange={(e) => setBillingNotes(e.target.value)}
-            placeholder="Ex. Paiement à 30 jours nets…"
+            placeholder="Ex. Paiement à 45 jours fin de mois…"
           />
         </label>
         <div className="btn-row" style={{ marginTop: "0.75rem" }}>
