@@ -274,6 +274,8 @@ export const api = {
     invoke<void>("export_invoice_pdf", { id, path }),
   convertQuoteToInvoice: (quoteId: number) =>
     invoke<Invoice>("convert_quote_to_invoice", { quoteId }),
+  convertOrderToInvoice: (orderId: number) =>
+    invoke<Invoice>("convert_order_to_invoice", { orderId }),
   buildInvoiceEntryDraft: (invoiceId: number) =>
     invoke<Entry>("build_invoice_entry_draft", { invoiceId }),
 

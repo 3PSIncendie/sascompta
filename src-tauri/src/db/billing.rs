@@ -213,6 +213,27 @@ pub fn migrate_billing(conn: &Connection) -> DbResult<()> {
     migrate_customer_orders(conn)?;
     // v22 — affacturage : commission + écriture de cession sur payment.
     enrich_payment_factoring(conn)?;
+    // v26 — lien commande ↔ facture (conversion sans double saisie).
+    enrich_order_invoice_link(conn)?;
+    Ok(())
+}
+
+/// v26 — `invoice.customer_order_id` + `customer_order.invoice_id`.
+fn enrich_order_invoice_link(conn: &Connection) -> DbResult<()> {
+    let inv_cols = table_columns(conn, "invoice")?;
+    if !inv_cols.iter().any(|c| c == "customer_order_id") {
+        conn.execute(
+            "ALTER TABLE invoice ADD COLUMN customer_order_id INTEGER REFERENCES customer_order(id)",
+            [],
+        )?;
+    }
+    let order_cols = table_columns(conn, "customer_order")?;
+    if !order_cols.iter().any(|c| c == "invoice_id") {
+        conn.execute(
+            "ALTER TABLE customer_order ADD COLUMN invoice_id INTEGER REFERENCES invoice(id)",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -1154,28 +1175,29 @@ fn map_invoice_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Invoice> {
         third_party_name: r.get(5)?,
         quote_id: r.get(6)?,
         parent_invoice_id: r.get(7)?,
-        status: r.get(8)?,
-        issue_date: r.get(9)?,
-        due_date: r.get(10)?,
-        service_date: r.get(11)?,
-        ht_cents: r.get(12)?,
-        vat_cents: r.get(13)?,
-        ttc_cents: r.get(14)?,
-        paid_cents: r.get(15)?,
-        vat_mode: r.get(16)?,
-        vat_code: r.get(17)?,
-        einvoice_profile: r.get(18)?,
-        einvoice_status: r.get(19)?,
-        entry_id: r.get(20)?,
-        pdf_path: r.get(21)?,
-        facturx_path: r.get(22)?,
-        notes: r.get(23)?,
-        legal_mentions: r.get(24)?,
-        purchase_order_number: r.get(25)?,
-        created_at: r.get(26)?,
-        updated_at: r.get(27)?,
-        source: r.get::<_, Option<String>>(28)?.unwrap_or_else(|| "native".into()),
-        document_import_id: r.get(29)?,
+        customer_order_id: r.get(8)?,
+        status: r.get(9)?,
+        issue_date: r.get(10)?,
+        due_date: r.get(11)?,
+        service_date: r.get(12)?,
+        ht_cents: r.get(13)?,
+        vat_cents: r.get(14)?,
+        ttc_cents: r.get(15)?,
+        paid_cents: r.get(16)?,
+        vat_mode: r.get(17)?,
+        vat_code: r.get(18)?,
+        einvoice_profile: r.get(19)?,
+        einvoice_status: r.get(20)?,
+        entry_id: r.get(21)?,
+        pdf_path: r.get(22)?,
+        facturx_path: r.get(23)?,
+        notes: r.get(24)?,
+        legal_mentions: r.get(25)?,
+        purchase_order_number: r.get(26)?,
+        created_at: r.get(27)?,
+        updated_at: r.get(28)?,
+        source: r.get::<_, Option<String>>(29)?.unwrap_or_else(|| "native".into()),
+        document_import_id: r.get(30)?,
         lines: Vec::new(),
     })
 }
@@ -1207,7 +1229,7 @@ fn load_invoice_lines(conn: &Connection, invoice_id: i64) -> DbResult<Vec<Invoic
 }
 
 const INVOICE_SELECT: &str = "SELECT i.id, i.number, i.kind, i.third_party_id, tp.code, tp.name,
-                i.quote_id, i.parent_invoice_id, i.status, i.issue_date, i.due_date,
+                i.quote_id, i.parent_invoice_id, i.customer_order_id, i.status, i.issue_date, i.due_date,
                 i.service_date, i.ht_cents, i.vat_cents, i.ttc_cents, i.paid_cents,
                 i.vat_mode, i.vat_code, i.einvoice_profile, i.einvoice_status,
                 i.entry_id, i.pdf_path, i.facturx_path, i.notes, i.legal_mentions,
@@ -1918,6 +1940,7 @@ fn map_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomerOrder> {
             .unwrap_or_else(|| "native".into()),
         document_import_id: r.get(17)?,
         pdf_path: r.get(18)?,
+        invoice_id: r.get(19)?,
         lines: Vec::new(),
     })
 }
@@ -1952,7 +1975,7 @@ fn get_order_header(conn: &Connection, id: i64) -> DbResult<CustomerOrder> {
         "SELECT o.id, o.number, o.third_party_id, tp.code, tp.name, o.status,
                 o.issue_date, o.currency, o.ht_cents, o.vat_cents, o.ttc_cents,
                 o.vat_mode, o.notes, o.legal_mentions, o.created_at, o.updated_at,
-                o.source, o.document_import_id, o.pdf_path
+                o.source, o.document_import_id, o.pdf_path, o.invoice_id
          FROM customer_order o
          JOIN third_party tp ON tp.id = o.third_party_id
          WHERE o.id = ?1",
@@ -1973,7 +1996,7 @@ pub fn list_customer_orders(conn: &Connection) -> DbResult<Vec<CustomerOrder>> {
         "SELECT o.id, o.number, o.third_party_id, tp.code, tp.name, o.status,
                 o.issue_date, o.currency, o.ht_cents, o.vat_cents, o.ttc_cents,
                 o.vat_mode, o.notes, o.legal_mentions, o.created_at, o.updated_at,
-                o.source, o.document_import_id, o.pdf_path
+                o.source, o.document_import_id, o.pdf_path, o.invoice_id
          FROM customer_order o
          JOIN third_party tp ON tp.id = o.third_party_id
          ORDER BY o.issue_date DESC, o.id DESC",
@@ -2081,6 +2104,11 @@ pub fn update_customer_order(
     input: &CreateCustomerOrderInput,
 ) -> DbResult<CustomerOrder> {
     let existing = get_order_header(conn, id)?;
+    if existing.invoice_id.is_some() {
+        return Err(
+            "Commande déjà facturée : non modifiable (ouvrez la facture liée)".into(),
+        );
+    }
     if existing.status != "draft" && existing.status != "sent" {
         return Err(
             "Seules les commandes brouillon ou envoyées restent modifiables (lignes / montants)"
@@ -2134,6 +2162,12 @@ pub fn set_customer_order_status(
         return Err("Statut de commande invalide".into());
     }
     let existing = get_order_header(conn, id)?;
+    if existing.invoice_id.is_some() {
+        return Err(
+            "Commande déjà facturée : statut verrouillé (utilisez la facture / un avoir)"
+                .into(),
+        );
+    }
     let allowed = match existing.status.as_str() {
         "draft" => matches!(status, "sent" | "confirmed" | "cancelled"),
         "sent" => matches!(status, "confirmed" | "cancelled" | "draft"),
@@ -2619,6 +2653,84 @@ pub fn convert_quote_to_invoice(conn: &Connection, quote_id: i64) -> DbResult<In
     conn.execute(
         "UPDATE quote SET status = 'invoiced', updated_at = ?1 WHERE id = ?2",
         params![now, quote_id],
+    )?;
+    get_invoice(conn, invoice_id)
+}
+
+/// Conversion commande confirmée → facture brouillon (sans re-saisie des lignes).
+pub fn convert_order_to_invoice(conn: &Connection, order_id: i64) -> DbResult<Invoice> {
+    // Idempotence : commande déjà convertie → facture liée.
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM invoice WHERE customer_order_id = ?1 LIMIT 1",
+            params![order_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        return get_invoice(conn, id);
+    }
+    let order = get_customer_order(conn, order_id)?;
+    if let Some(inv_id) = order.invoice_id {
+        return get_invoice(conn, inv_id);
+    }
+    if order.status != "confirmed" {
+        return Err(
+            "Seules les commandes confirmées peuvent être transformées en facture".into(),
+        );
+    }
+    if order.lines.is_empty() {
+        return Err("Commande sans lignes".into());
+    }
+    let now = now_iso();
+    let due_date = default_due_date(&order.issue_date);
+    let po_number = Some(order.number.clone());
+    conn.execute(
+        "INSERT INTO invoice(
+            number, kind, third_party_id, quote_id, customer_order_id, status, issue_date, due_date,
+            ht_cents, vat_cents, ttc_cents, paid_cents, vat_mode, notes, legal_mentions,
+            purchase_order_number, created_at, updated_at
+         ) VALUES (NULL, 'standard', ?1, NULL, ?2, 'draft', ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?12)",
+        params![
+            order.third_party_id,
+            order_id,
+            order.issue_date,
+            due_date,
+            order.ht_cents,
+            order.vat_cents,
+            order.ttc_cents,
+            order.vat_mode,
+            order.notes,
+            order.legal_mentions,
+            po_number,
+            now,
+        ],
+    )?;
+    let invoice_id = conn.last_insert_rowid();
+    for line in &order.lines {
+        conn.execute(
+            "INSERT INTO invoice_line(
+                invoice_id, line_no, label, description, quantity_milli, unit, unit_price_cents,
+                ht_cents, vat_rate_bp, vat_code, account_number
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                invoice_id,
+                line.line_no,
+                line.label,
+                line.description,
+                line.quantity_milli,
+                line.unit,
+                line.unit_price_cents,
+                line.ht_cents,
+                line.vat_rate_bp,
+                line.vat_code,
+                line.account_number,
+            ],
+        )?;
+    }
+    conn.execute(
+        "UPDATE customer_order SET invoice_id = ?1, updated_at = ?2 WHERE id = ?3",
+        params![invoice_id, now, order_id],
     )?;
     get_invoice(conn, invoice_id)
 }
@@ -6300,6 +6412,77 @@ mod tests {
         assert!(
             pos_s(newer_created.id) < pos_s(older_issue.id),
             "même ordre created_at sur list_invoices_for_exercice"
+        );
+    }
+
+    #[test]
+    fn order_convert_to_invoice_copies_lines_idempotent() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("order-convert.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let customer = crate::db::tax::list_third_parties(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.kind == "customer")
+            .expect("client démo");
+        let input = CreateCustomerOrderInput {
+            third_party_id: customer.id,
+            issue_date: "2026-03-01".into(),
+            vat_mode: "normale".into(),
+            notes: Some("BC chantier".into()),
+            legal_mentions: None,
+            lines: vec![CustomerOrderLineInput {
+                label: "Pose détecteurs".into(),
+                description: Some("Selon BC".into()),
+                quantity_milli: 2000,
+                unit: "u".into(),
+                unit_price_cents: 15_000,
+                ht_cents: 0,
+                vat_rate_bp: 2000,
+                vat_code: Some("T20C".into()),
+                account_number: "706".into(),
+            }],
+        };
+        let order = create_customer_order(&conn, &input).unwrap();
+        assert_eq!(order.status, "draft");
+        let draft_err = convert_order_to_invoice(&conn, order.id).unwrap_err();
+        assert!(
+            draft_err.to_string().contains("confirmées"),
+            "expected confirmed-only, got: {draft_err}"
+        );
+
+        let confirmed = set_customer_order_status(&conn, order.id, "confirmed").unwrap();
+        assert_eq!(confirmed.status, "confirmed");
+        let inv = convert_order_to_invoice(&conn, confirmed.id).unwrap();
+        assert_eq!(inv.status, "draft");
+        assert!(inv.number.is_none());
+        assert_eq!(inv.customer_order_id, Some(confirmed.id));
+        assert_eq!(inv.ht_cents, confirmed.ht_cents);
+        assert_eq!(inv.ttc_cents, confirmed.ttc_cents);
+        assert_eq!(inv.lines.len(), confirmed.lines.len());
+        assert_eq!(inv.lines[0].label, "Pose détecteurs");
+        assert_eq!(
+            inv.purchase_order_number.as_deref(),
+            Some(confirmed.number.as_str())
+        );
+        assert_eq!(
+            inv.due_date.as_deref(),
+            Some("2026-05-15"),
+            "échéance 45 j fin de mois comme devis→facture"
+        );
+
+        let linked = get_customer_order(&conn, confirmed.id).unwrap();
+        assert_eq!(linked.invoice_id, Some(inv.id));
+
+        let again = convert_order_to_invoice(&conn, confirmed.id).unwrap();
+        assert_eq!(again.id, inv.id);
+
+        let lock_err = set_customer_order_status(&conn, confirmed.id, "cancelled").unwrap_err();
+        assert!(
+            lock_err.to_string().contains("déjà facturée"),
+            "expected lock after convert, got: {lock_err}"
         );
     }
 }

@@ -49,6 +49,7 @@ function statusLabel(status: string): string {
 
 export function OrdersScreen({
   organization,
+  onNavigate,
 }: {
   organization: Organization;
   onNavigate?: (id: NavId) => void;
@@ -243,6 +244,10 @@ export function OrdersScreen({
         legalMentions: input.legalMentions ?? null,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
+        invoiceId:
+          editingId != null
+            ? (orders.find((o) => o.id === editingId)?.invoiceId ?? null)
+            : null,
         lines: input.lines.map((l, i) => ({
           id: i + 1,
           orderId: editingId ?? 0,
@@ -312,6 +317,39 @@ export function OrdersScreen({
       await api.deleteCustomerOrder(id);
       setStatus("Commande brouillon supprimée.");
       await refresh();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onConvert(o: CustomerOrder) {
+    if (o.invoiceId != null) {
+      onNavigate?.("factures");
+      return;
+    }
+    if (PREVIEW || !isTauriRuntime()) {
+      setOrders((prev) =>
+        prev.map((x) =>
+          x.id === o.id ? { ...x, invoiceId: 9001 } : x,
+        ),
+      );
+      setStatus(
+        `Facture brouillon créée depuis ${o.number} (aperçu) — ouvrez Factures pour émettre.`,
+      );
+      onNavigate?.("factures");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const inv = await api.convertOrderToInvoice(o.id);
+      setStatus(
+        `Facture brouillon #${inv.id} créée depuis ${o.number} — émettez-la dans Factures (VTE auto).`,
+      );
+      await refresh();
+      onNavigate?.("factures");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -520,8 +558,8 @@ export function OrdersScreen({
           <div>
             <h1>Commandes</h1>
             <p className="muted">
-              Commandes clients : suivi commercial avant facture. Pas d’écriture
-              au Grand livre sur la commande seule.
+              Commandes clients : suivi avant facture. Confirmez puis facturez
+              sans re-saisie — pas d’écriture GL sur la commande seule.
             </p>
           </div>
           <button type="button" className="primary" onClick={startCreate}>
@@ -541,7 +579,7 @@ export function OrdersScreen({
           <strong>3. Confirmer</strong> — commande ferme
         </li>
         <li>
-          <strong>4. Facturer</strong> — dans Factures (VTE)
+          <strong>4. Facturer</strong> — brouillon VTE sans re-saisie
         </li>
       </ol>
 
@@ -650,7 +688,27 @@ export function OrdersScreen({
                           Annuler
                         </button>
                       )}
-                      {o.status === "confirmed" && (
+                      {o.status === "confirmed" && !o.invoiceId && (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={busy}
+                          onClick={() => void onConvert(o)}
+                          title="Crée une facture brouillon avec les mêmes lignes"
+                        >
+                          Facturer
+                        </button>
+                      )}
+                      {o.status === "confirmed" && o.invoiceId != null && (
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => onNavigate?.("factures")}
+                        >
+                          Voir facture
+                        </button>
+                      )}
+                      {o.status === "confirmed" && !o.invoiceId && (
                         <button
                           type="button"
                           className="ghost"
