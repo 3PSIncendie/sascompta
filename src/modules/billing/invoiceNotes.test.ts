@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   initialInvoiceNotesMode,
   permanentInvoiceNotes,
+  permanentNotesUpdate,
 } from "./invoiceNotes";
 
 describe("invoiceNotes", () => {
@@ -20,5 +21,18 @@ describe("invoiceNotes", () => {
     expect(
       initialInvoiceNotesMode("Remise exceptionnelle", "Paiement 30 j."),
     ).toBe("once");
+  });
+
+  it("calcule la mise à jour société seulement en mode permanente", () => {
+    expect(
+      permanentNotesUpdate("once", "Texte facture", "Modèle société"),
+    ).toBeUndefined();
+    expect(
+      permanentNotesUpdate("permanent", "Modèle société", "Modèle société"),
+    ).toBeUndefined();
+    expect(
+      permanentNotesUpdate("permanent", "  Nouveau modèle  ", "Ancien"),
+    ).toBe("Nouveau modèle");
+    expect(permanentNotesUpdate("permanent", "   ", "Ancien")).toBeNull();
   });
 });

@@ -36,6 +36,7 @@ import {
   INVOICE_NOTES_MODE_OPTIONS,
   initialInvoiceNotesMode,
   permanentInvoiceNotes,
+  permanentNotesUpdate,
   type InvoiceNotesMode,
 } from "../modules/billing/invoiceNotes";
 import { previewNumber } from "../modules/billing/sequences";
@@ -298,10 +299,12 @@ export function InvoicesScreen({
   }
 
   async function persistPermanentNotesIfNeeded() {
-    if (notesMode !== "permanent") return;
-    const next = notes.trim() || null;
-    const current = permanentInvoiceNotes(organization) || null;
-    if (next === current) return;
+    const next = permanentNotesUpdate(
+      notesMode,
+      notes,
+      permanentInvoiceNotes(organization),
+    );
+    if (next === undefined) return;
     if (PREVIEW || !isTauriRuntime()) {
       onOrganizationChange?.({
         ...organization,

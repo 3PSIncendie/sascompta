@@ -805,7 +805,7 @@ mod tests {
         assert_eq!(updated.organization.capital_cents, 10_000_00);
         assert_eq!(updated.profile.display_name, "Marie");
         assert!(updated.organization.address.as_ref().unwrap().contains("Lilas"));
-assert_eq!(
+        assert_eq!(
             updated.organization.email.as_deref(),
             Some("contact@atelier-lumiere.fr")
         );
@@ -825,6 +825,38 @@ assert_eq!(
             with_notes.invoice_billing_notes.as_deref(),
             Some("Paiement à 45 jours fin de mois.")
         );
+        // update_organization must not wipe the permanente note.
+        let kept = update_organization(
+            &conn,
+            &path,
+            &UpdateOrganizationInput {
+                name: "Atelier Lumière SAS".into(),
+                siren: "123456782".into(),
+                siret: Some("12345678200002".into()),
+                legal_form: "SAS".into(),
+                vat_regime: "reel_trimestriel".into(),
+                address: Some("12 rue des Lilas\n75011 Paris".into()),
+                capital_cents: 10_000_00,
+                email: Some("contact@atelier-lumiere.fr".into()),
+                iban: Some("FR7616958000014398156414622".into()),
+                bic: Some("QNTOFRP1XXX".into()),
+                display_name: "Marie".into(),
+                fiscal_year_label: "2026".into(),
+                start_date: "2026-01-01".into(),
+                end_date: "2026-12-31".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            kept.organization.invoice_billing_notes.as_deref(),
+            Some("Paiement à 45 jours fin de mois.")
+        );
+        let reloaded = load_organization(&conn).unwrap();
+        assert_eq!(
+            reloaded.invoice_billing_notes.as_deref(),
+            Some("Paiement à 45 jours fin de mois.")
+        );
+
         let cleared = set_invoice_billing_notes(&conn, Some("   ".into())).unwrap();
         assert!(cleared.invoice_billing_notes.is_none());
 
