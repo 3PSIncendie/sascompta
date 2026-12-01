@@ -4706,6 +4706,79 @@ Total TTC                 120,00
     }
 
     #[test]
+    fn confirm_customer_invoice_prior_year_uses_invoice_date_and_exercice() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let pdf = dir.path().join("fa-client-2024.pdf");
+        write_simple_pdf(
+            &pdf,
+            "FACTURE N° FAC-2024-9\nÀ votre attention\nClient ACME\n\
+             Date 15/06/2024\nTotal HT 100,00\nTVA 20,00\nTotal TTC 120,00",
+        );
+        let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
+        let confirmed = confirm_document_import(
+            &conn,
+            doc.id,
+            &ConfirmDocumentImportInput {
+                doc_type: "customer_invoice".into(),
+                entry_date: "2024-06-15".into(),
+                piece_ref: "FAC-2024-9".into(),
+                label: "Import FAC-2024-9".into(),
+                journal_code: "VTE".into(),
+                ht_cents: 10_000,
+                vat_cents: Some(2_000),
+                rate_bp: 2000,
+                vat_mode: "normale".into(),
+                vat_code: "T20C".into(),
+                ht_account: "706".into(),
+                counterpart_account: Some("411".into()),
+                bank_direction: None,
+                third_party_id: None,
+                create_supplier_name: Some("ACME 2024".into()),
+                create_supplier_code: Some("C924".into()),
+                create_supplier_siret: None,
+                is_credit_note: false,
+            },
+        )
+        .unwrap();
+        let entry = ledger::get_entry(&conn, confirmed.entry_id.unwrap()).unwrap();
+        assert_eq!(entry.entry_date, "2024-06-15");
+        let fy = closing::fiscal_year_by_id(&conn, entry.fiscal_year_id).unwrap();
+        assert_eq!(fy.label, "2024");
+        assert_eq!(fy.status, "open");
+
+        let inv = billing::get_invoice(&conn, confirmed.invoice_id.unwrap()).unwrap();
+        assert_eq!(inv.issue_date, "2024-06-15");
+        assert_eq!(inv.source, "import");
+        assert_eq!(inv.number.as_deref(), Some("FAC-2024-9"));
+
+        let fy2026 = closing::current_fiscal_year(&conn).unwrap();
+        let scoped = billing::list_invoices_for_exercice(&conn, fy2026.id).unwrap();
+        assert!(
+            scoped.iter().any(|i| i.id == inv.id),
+            "impayée 2024 visible sur exercice courant"
+        );
+        conn.execute(
+            "UPDATE invoice SET status = 'paid', paid_cents = ttc_cents WHERE id = ?1",
+            params![inv.id],
+        )
+        .unwrap();
+        let scoped_paid = billing::list_invoices_for_exercice(&conn, fy2026.id).unwrap();
+        assert!(
+            !scoped_paid.iter().any(|i| i.id == inv.id),
+            "payée 2024 masquée sur exercice courant"
+        );
+        let prior = billing::list_invoices_for_exercice(&conn, fy.id).unwrap();
+        assert!(
+            prior.iter().any(|i| i.id == inv.id),
+            "payée 2024 accessible via exercice 2024"
+        );
+    }
+
+    #[test]
     fn confirm_import_2026_reopens_closed_exercice_and_posts() {
         let dir = tempdir().unwrap();
         let ws = dir.path().join("demo.sascompta");

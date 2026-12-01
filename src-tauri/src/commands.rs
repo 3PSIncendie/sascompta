@@ -663,8 +663,15 @@ pub fn export_customer_order_pdf(
 }
 
 #[tauri::command]
-pub fn list_invoices(state: State<'_, AppState>) -> Result<Vec<Invoice>, String> {
-    db::with_conn(&state, db::billing::list_invoices).map_err(map_err)
+pub fn list_invoices(
+    state: State<'_, AppState>,
+    fiscal_year_id: Option<i64>,
+) -> Result<Vec<Invoice>, String> {
+    db::with_conn(&state, |c| match fiscal_year_id {
+        Some(id) => db::billing::list_invoices_for_exercice(c, id),
+        None => db::billing::list_invoices(c),
+    })
+    .map_err(map_err)
 }
 
 #[tauri::command]

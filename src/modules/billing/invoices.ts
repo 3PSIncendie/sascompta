@@ -8,6 +8,7 @@ import {
 import type {
   BillingVatMode,
   CreateInvoiceInput,
+  FiscalYear,
   Invoice,
   InvoiceKind,
   InvoiceStatus,
@@ -53,6 +54,29 @@ export function invoiceSourceHint(source?: string | null): string | null {
 
 export function isImportedInvoice(inv: Pick<Invoice, "source">): boolean {
   return inv.source === "import";
+}
+
+/**
+ * Visibilité Factures pour un exercice :
+ * - non payées : toujours visibles (recouvrement multi-exercices)
+ * - payées : uniquement si `issueDate` dans [startDate, endDate]
+ */
+export function invoiceVisibleForExercice(
+  inv: Pick<Invoice, "status" | "issueDate">,
+  fy: Pick<FiscalYear, "startDate" | "endDate">,
+): boolean {
+  if (inv.status !== "paid") return true;
+  const d = inv.issueDate?.trim() ?? "";
+  if (!d) return false;
+  return d >= fy.startDate && d <= fy.endDate;
+}
+
+/** Filtre client (aperçu / tests) — miroir de `list_invoices_for_exercice`. */
+export function filterInvoicesForExercice<T extends Pick<Invoice, "status" | "issueDate">>(
+  invoices: T[],
+  fy: Pick<FiscalYear, "startDate" | "endDate">,
+): T[] {
+  return invoices.filter((inv) => invoiceVisibleForExercice(inv, fy));
 }
 
 export function defaultAccountForKind(kind: InvoiceKind | string): string {
@@ -296,6 +320,55 @@ export function previewInvoices(): Invoice[] {
           unit: "u",
           unitPriceCents: 10_000,
           htCents: 10_000,
+          vatRateBp: 2000,
+          vatCode: "T20C",
+          accountNumber: "706",
+          analyticCode: null,
+        },
+      ],
+    },
+    {
+      id: 4,
+      number: "FAC-2024-12",
+      kind: "standard",
+      thirdPartyId: 4,
+      thirdPartyCode: "C002",
+      thirdPartyName: "Client Delta",
+      quoteId: null,
+      parentInvoiceId: null,
+      status: "paid",
+      issueDate: "2024-11-20",
+      dueDate: "2025-01-04",
+      serviceDate: null,
+      htCents: 50_000,
+      vatCents: 10_000,
+      ttcCents: 60_000,
+      paidCents: 60_000,
+      vatMode: "normale",
+      vatCode: "T20C",
+      einvoiceProfile: "none",
+      einvoiceStatus: "local_only",
+      entryId: 90,
+      pdfPath: null,
+      facturxPath: null,
+      notes: "Import document #20",
+      legalMentions: null,
+      purchaseOrderNumber: null,
+      createdAt: now,
+      updatedAt: now,
+      source: "import",
+      documentImportId: 20,
+      lines: [
+        {
+          id: 5,
+          invoiceId: 4,
+          lineNo: 1,
+          label: "Import FAC-2024-12",
+          description: "Facture client importée (autre logiciel)",
+          quantityMilli: 1000,
+          unit: "u",
+          unitPriceCents: 50_000,
+          htCents: 50_000,
           vatRateBp: 2000,
           vatCode: "T20C",
           accountNumber: "706",
