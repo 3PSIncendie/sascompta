@@ -93,6 +93,39 @@ pub fn default_counterpart_for(doc_type: &str) -> &'static str {
     }
 }
 
+/// Libellé FR métier + journal — jamais mélanger VTE (clients) et ACH (fournisseurs).
+pub fn doc_type_fr_label(doc_type: &str) -> &'static str {
+    match doc_type {
+        "supplier_invoice" => "facture fournisseur (ACH)",
+        "customer_invoice" => "facture client (VTE)",
+        "customer_quote" => "devis client (Commercial)",
+        "customer_order" => "commande client (Commercial)",
+        "expense_receipt" => "note de frais / reçu (ACH)",
+        "bank_statement" => "relevé bancaire (BQ)",
+        "ticket" => "ticket de caisse (OD)",
+        _ => "pièce non reconnue",
+    }
+}
+
+/// Seuil de confiance pour l’ingest automatique (watch folder / compagnon).
+pub const AUTO_INGEST_MIN_CONFIDENCE: f64 = 0.45;
+
+/// Politique d’ingest : manuel (UI) vs auto (dossier surveillé / compagnon).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentIngestPolicy {
+    /// Sélecteur de fichier / drop — toujours enfile ; lève une exclusion antérieure.
+    Manual,
+    /// Watch / compagnon — respecte exclusions + filtre type reconnu / confiance.
+    Auto,
+}
+
+/// Types reconnus (≠ unknown) avec confiance suffisante pour l’auto-ingest.
+pub fn is_auto_ingestible(doc_type: &str, confidence: f64) -> bool {
+    doc_type != "unknown"
+        && DOC_TYPES.contains(&doc_type)
+        && confidence >= AUTO_INGEST_MIN_CONFIDENCE
+}
+
 pub fn migrate_documents(conn: &Connection) -> DbResult<()> {
     conn.execute_batch(
         r#"
@@ -174,6 +207,23 @@ pub fn migrate_documents(conn: &Connection) -> DbResult<()> {
         CREATE UNIQUE INDEX IF NOT EXISTS idx_document_import_fingerprint_active
             ON document_import(source_fingerprint)
             WHERE source_fingerprint IS NOT NULL AND status != 'discarded';
+
+        -- v25 : pièce supprimée en Import → mémorisée (empreinte / chemin) anti-réimport auto.
+        CREATE TABLE IF NOT EXISTS document_import_exclusion (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fingerprint TEXT,
+            origin_path TEXT,
+            reason TEXT NOT NULL DEFAULT 'user_discard'
+                CHECK (reason IN ('user_discard','auto_filter')),
+            source_file_name TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_document_import_exclusion_fp
+            ON document_import_exclusion(fingerprint)
+            WHERE fingerprint IS NOT NULL AND fingerprint != '';
+        CREATE INDEX IF NOT EXISTS idx_document_import_exclusion_path
+            ON document_import_exclusion(origin_path)
+            WHERE origin_path IS NOT NULL AND origin_path != '';
         "#,
     )?;
     Ok(())
@@ -1881,6 +1931,105 @@ pub fn find_active_by_fingerprint(
     .map_err(Into::into)
 }
 
+/// True si l’empreinte ou le chemin d’origine est mémorisé comme exclu (suppression Import).
+pub fn is_excluded(
+    conn: &Connection,
+    fingerprint: Option<&str>,
+    origin_path: Option<&str>,
+) -> DbResult<bool> {
+    if let Some(fp) = fingerprint.map(str::trim).filter(|s| !s.is_empty()) {
+        let hit: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM document_import_exclusion
+                 WHERE fingerprint = ?1 LIMIT 1",
+                params![fp],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    if let Some(path) = origin_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let hit: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM document_import_exclusion
+                 WHERE origin_path = ?1 LIMIT 1",
+                params![path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn remember_exclusion(
+    conn: &Connection,
+    fingerprint: Option<&str>,
+    origin_path: Option<&str>,
+    reason: &str,
+    source_file_name: Option<&str>,
+) -> DbResult<()> {
+    let fp = fingerprint.map(str::trim).filter(|s| !s.is_empty());
+    let path = origin_path.map(str::trim).filter(|s| !s.is_empty());
+    if fp.is_none() && path.is_none() {
+        return Ok(());
+    }
+    // Upsert soft : si l’empreinte existe déjà, rafraîchir chemin / motif.
+    if let Some(fp) = fp {
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM document_import_exclusion WHERE fingerprint = ?1 LIMIT 1",
+                params![fp],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            conn.execute(
+                "UPDATE document_import_exclusion SET
+                    origin_path = COALESCE(?1, origin_path),
+                    reason = ?2,
+                    source_file_name = COALESCE(?3, source_file_name),
+                    created_at = ?4
+                 WHERE id = ?5",
+                params![path, reason, source_file_name, now_iso(), id],
+            )?;
+            return Ok(());
+        }
+    }
+    conn.execute(
+        "INSERT INTO document_import_exclusion(
+            fingerprint, origin_path, reason, source_file_name, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![fp, path, reason, source_file_name, now_iso()],
+    )?;
+    Ok(())
+}
+
+/// Lève l’exclusion (réimport manuel volontaire de la même pièce).
+pub fn clear_exclusion_for_fingerprint(conn: &Connection, fingerprint: &str) -> DbResult<()> {
+    let fp = fingerprint.trim();
+    if fp.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM document_import_exclusion WHERE fingerprint = ?1",
+        params![fp],
+    )?;
+    Ok(())
+}
+
+fn hard_delete_import_row(conn: &Connection, doc: &DocumentImport) -> DbResult<()> {
+    if !doc.stored_path.is_empty() {
+        let _ = fs::remove_file(&doc.stored_path);
+    }
+    conn.execute("DELETE FROM document_import WHERE id = ?1", params![doc.id])?;
+    Ok(())
+}
+
 pub fn get_document_import(conn: &Connection, id: i64) -> DbResult<DocumentImport> {
     conn.query_row(
         &format!("SELECT {SELECT_COLS} FROM document_import WHERE id = ?1"),
@@ -1930,14 +2079,38 @@ pub fn analyze_document(
     analyze_document_with_hint(conn, workspace_path, source_path, None)
 }
 
-/// Comme [`analyze_document`], avec indice de type optionnel (compagnon mobile).
+/// Comme [`analyze_document`], avec indice de type optionnel (compagnon mobile / manuel).
 pub fn analyze_document_with_hint(
     conn: &Connection,
     workspace_path: &Path,
     source_path: &Path,
     type_hint: Option<&str>,
 ) -> DbResult<DocumentImport> {
-    analyze_document_idempotent(conn, workspace_path, source_path, type_hint, true)
+    analyze_document_idempotent(
+        conn,
+        workspace_path,
+        source_path,
+        type_hint,
+        true,
+        DocumentIngestPolicy::Manual,
+    )
+}
+
+/// Ingest auto (dossier surveillé / compagnon) : exclusions + filtre type/confiance.
+pub fn analyze_document_auto(
+    conn: &Connection,
+    workspace_path: &Path,
+    source_path: &Path,
+    type_hint: Option<&str>,
+) -> DbResult<DocumentImport> {
+    analyze_document_idempotent(
+        conn,
+        workspace_path,
+        source_path,
+        type_hint,
+        true,
+        DocumentIngestPolicy::Auto,
+    )
 }
 
 /// Classifie + construit le payload d’extraction (partagé insert / refresh).
@@ -2046,12 +2219,16 @@ fn refresh_pending_import(
 /// Analyse + copie ; si `idempotent` :
 /// - confirmé → renvoie l’existant (pas de doublon)
 /// - en revue → **re-extrait** sur la même ligne (correctifs OCR / Ma SAS s’appliquent)
+///
+/// [`DocumentIngestPolicy::Auto`] : refuse les exclusions (pièce déjà supprimée) et
+/// n’enfile que les types reconnus avec confiance ≥ [`AUTO_INGEST_MIN_CONFIDENCE`].
 pub fn analyze_document_idempotent(
     conn: &Connection,
     workspace_path: &Path,
     source_path: &Path,
     type_hint: Option<&str>,
     idempotent: bool,
+    policy: DocumentIngestPolicy,
 ) -> DbResult<DocumentImport> {
     if !source_path.is_file() {
         return Err("Fichier source introuvable".into());
@@ -2062,24 +2239,53 @@ pub fn analyze_document_idempotent(
         .unwrap_or_else(|_| source_path.to_path_buf())
         .display()
         .to_string();
+
+    if policy == DocumentIngestPolicy::Auto
+        && is_excluded(conn, Some(&fingerprint), Some(&origin))?
+    {
+        return Err(
+            "Pièce exclue : déjà supprimée de l’Import — pas de réimport automatique."
+                .into(),
+        );
+    }
+
     if idempotent {
         if let Some(existing) = find_active_by_fingerprint(conn, &fingerprint)? {
             if existing.status == "confirmed" {
                 return Ok(existing);
             }
             if existing.status == "pending_review" {
-                return refresh_pending_import(
+                let refreshed = refresh_pending_import(
                     conn,
                     &existing,
                     source_path,
                     type_hint,
                     &fingerprint,
                     &origin,
-                );
+                )?;
+                if policy == DocumentIngestPolicy::Auto
+                    && !is_auto_ingestible(&refreshed.doc_type, refreshed.confidence)
+                {
+                    hard_delete_import_row(conn, &refreshed)?;
+                    return Err(format!(
+                        "PDF ignoré : {} — confiance {:.0}% (seuil auto {:.0} %). Types reconnus uniquement.",
+                        doc_type_fr_label(&refreshed.doc_type),
+                        refreshed.confidence * 100.0,
+                        AUTO_INGEST_MIN_CONFIDENCE * 100.0
+                    )
+                    .into());
+                }
+                return Ok(refreshed);
             }
             return Ok(existing);
         }
     }
+
+    // Réimport manuel volontaire : lever l’exclusion mémorisée pour cette empreinte.
+    if policy == DocumentIngestPolicy::Manual {
+        clear_exclusion_for_fingerprint(conn, &fingerprint)?;
+    }
+
     let file_name = source_path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -2093,6 +2299,18 @@ pub fn analyze_document_idempotent(
     let (text, method) = extract_text(&dest);
     let (doc_type, confidence, method, payload) =
         analyze_text_pipeline(conn, &text, &method, type_hint, &fingerprint, &origin)?;
+
+    if policy == DocumentIngestPolicy::Auto && !is_auto_ingestible(&doc_type, confidence) {
+        let _ = fs::remove_file(&dest);
+        return Err(format!(
+            "PDF ignoré : {} — confiance {:.0}% (seuil auto {:.0} %). Types reconnus uniquement.",
+            doc_type_fr_label(&doc_type),
+            confidence * 100.0,
+            AUTO_INGEST_MIN_CONFIDENCE * 100.0
+        )
+        .into());
+    }
+
     let mime = guess_mime(source_path);
     let now = now_iso();
     conn.execute(
@@ -2119,15 +2337,20 @@ pub fn analyze_document_idempotent(
 }
 
 /// Supprime définitivement un import en revue (fichier + ligne) — pas de passage en « Traité ».
+/// Mémorise l’empreinte / chemin pour bloquer le réimport depuis watch / compagnon.
 pub fn discard_document_import(conn: &Connection, id: i64) -> DbResult<()> {
     let doc = get_document_import(conn, id)?;
     if doc.status == "confirmed" {
         return Err("Import déjà confirmé — ne peut pas être supprimé".into());
     }
-    if !doc.stored_path.is_empty() {
-        let _ = fs::remove_file(&doc.stored_path);
-    }
-    conn.execute("DELETE FROM document_import WHERE id = ?1", params![id])?;
+    remember_exclusion(
+        conn,
+        doc.source_fingerprint.as_deref(),
+        doc.source_origin_path.as_deref(),
+        "user_discard",
+        Some(doc.source_file_name.as_str()),
+    )?;
+    hard_delete_import_row(conn, &doc)?;
     Ok(())
 }
 
@@ -3571,6 +3794,7 @@ Total TTC                 120,00
         write_simple_pdf(&pdf, "FACTURE FA-DEL\nTotal TTC 10,00");
         let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
         let stored = doc.stored_path.clone();
+        let fp = doc.source_fingerprint.clone().unwrap();
         assert!(Path::new(&stored).is_file());
         discard_document_import(&conn, doc.id).unwrap();
         let n: i64 = conn
@@ -3582,6 +3806,30 @@ Total TTC                 120,00
         assert!(!Path::new(&stored).is_file());
         let listed = list_document_imports(&conn, None).unwrap();
         assert!(listed.iter().all(|d| d.status != "discarded"));
+        assert!(is_excluded(&conn, Some(&fp), None).unwrap());
+        // Auto : pas de réimport.
+        let err = analyze_document_auto(&conn, Path::new(&info.path), &pdf, None).unwrap_err();
+        assert!(err.to_string().contains("exclu"));
+        // Manuel : réimport volontaire lève l’exclusion.
+        let again = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
+        assert_eq!(again.status, "pending_review");
+        assert!(!is_excluded(&conn, Some(&fp), None).unwrap());
+    }
+
+    #[test]
+    fn auto_ingest_filters_unknown_low_confidence() {
+        assert!(!is_auto_ingestible("unknown", 0.9));
+        assert!(!is_auto_ingestible("supplier_invoice", 0.2));
+        assert!(is_auto_ingestible("supplier_invoice", 0.45));
+        assert!(is_auto_ingestible("customer_invoice", 0.8));
+        assert_eq!(
+            doc_type_fr_label("supplier_invoice"),
+            "facture fournisseur (ACH)"
+        );
+        assert_eq!(
+            doc_type_fr_label("customer_invoice"),
+            "facture client (VTE)"
+        );
     }
 
     #[test]
@@ -4018,6 +4266,7 @@ Total TTC                 120,00
             &pdf,
             Some("customer_quote"),
             true,
+            DocumentIngestPolicy::Manual,
         )
         .unwrap();
         assert_eq!(again.id, confirmed.id);
@@ -4143,6 +4392,7 @@ Total TTC                 120,00
             &pdf,
             Some("customer_order"),
             true,
+            DocumentIngestPolicy::Manual,
         )
         .unwrap();
         assert_eq!(again.id, confirmed.id);

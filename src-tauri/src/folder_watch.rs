@@ -2,9 +2,10 @@
 //!
 //! Défaut : `Documents/SasCompta-import`. Plusieurs chemins possibles (liste
 //! persistée). Détecte PDF/images **récursivement** (sous-dossiers inclus),
-//! copie dans les pièces workspace, enfile `pending_review`. Idempotent via
-//! empreinte SHA-256. Ignore les dossiers parasites courants (`.git`,
-//! `node_modules`, `__MACOSX`, `.DS_Store`).
+//! copie dans les pièces workspace, enfile `pending_review` **seulement** si
+//! type reconnu + confiance suffisante. Respecte les exclusions (pièce
+//! déjà supprimée en Import). Idempotent via empreinte SHA-256. Ignore les
+//! dossiers parasites courants (`.git`, `node_modules`, `__MACOSX`, `.DS_Store`).
 
 use crate::db::{self, AppState};
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -325,7 +326,7 @@ pub fn ingest_watched_file(
             .ok_or_else(|| "Aucun workspace ouvert".to_string())?
             .clone();
         drop(path_guard);
-        db::documents::analyze_document_idempotent(c, &workspace, source_path, None, true)
+        db::documents::analyze_document_auto(c, &workspace, source_path, None)
     })
     .map_err(|e| e.to_string())?;
     Ok((doc, true))
@@ -378,6 +379,13 @@ fn scan_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+fn is_benign_skip(err: &str) -> bool {
+    err.contains("exclu")
+        || err.contains("ignoré")
+        || err.contains("ignore")
+        || err.contains("Types reconnus")
+}
+
 fn process_path(
     app: Option<&AppHandle>,
     state: &AppState,
@@ -414,7 +422,16 @@ fn process_path(
             }
         }
         Err(e) => {
-            if let Ok(mut cfg) = config.lock() {
+            // Filtre / exclusion : ne pas spammer last_error ; mémoriser l’empreinte
+            // pour éviter de reclassifier à chaque poll de la session.
+            if is_benign_skip(&e) {
+                if let Ok(fp) = db::documents::file_fingerprint(path) {
+                    seen_fps.insert(fp);
+                }
+                if let Ok(mut cfg) = config.lock() {
+                    cfg.skipped_count = cfg.skipped_count.saturating_add(1);
+                }
+            } else if let Ok(mut cfg) = config.lock() {
                 cfg.last_error = Some(e);
             }
         }
@@ -754,7 +771,8 @@ pub fn folder_watch_remove_path(
 mod tests {
     use super::*;
     use crate::db;
-    use std::io::Write;
+    use printpdf::{Mm, PdfDocument};
+    use std::io::{BufWriter, Write};
     use tempfile::tempdir;
 
     fn write_tiny_pdf(path: &Path, label: &str) {
@@ -762,6 +780,34 @@ mod tests {
         writeln!(f, "%PDF-1.4").unwrap();
         writeln!(f, "% {label}").unwrap();
         writeln!(f, "ticket 12,50 EUR").unwrap();
+    }
+
+    /// PDF extractible classifiable (facture fournisseur) pour l’ingest auto.
+    fn write_supplier_pdf(path: &Path) {
+        let text = r#"
+FOURNITURES DELTA SAS
+SIRET 12345678900012
+FACTURE N° FA-2026-0042
+Date : 15/03/2026
+Total HT                  100,00
+TVA 20 %                   20,00
+Total TTC                 120,00
+Net à payer               120,00 €
+"#;
+        let (doc, page, layer) = PdfDocument::new("Watch", Mm(210.0), Mm(297.0), "Layer");
+        let font = doc.add_builtin_font(printpdf::BuiltinFont::Helvetica).unwrap();
+        let layer = doc.get_page(page).get_layer(layer);
+        let mut y = 280.0;
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                y -= 5.0;
+                continue;
+            }
+            layer.use_text(line, 10.0, Mm(12.0), Mm(y), &font);
+            y -= 6.0;
+        }
+        let file = fs::File::create(path).unwrap();
+        doc.save(&mut BufWriter::new(file)).unwrap();
     }
 
     #[test]
@@ -819,11 +865,12 @@ mod tests {
         let watch = dir.path().join("watch");
         fs::create_dir_all(&watch).unwrap();
         let pdf = watch.join("note.pdf");
-        write_tiny_pdf(&pdf, "folder-watch-1");
+        write_supplier_pdf(&pdf);
 
         let (a, new_a) = ingest_watched_file(&state, &pdf).unwrap();
         assert!(new_a);
         assert_eq!(a.status, "pending_review");
+        assert_eq!(a.doc_type, "supplier_invoice");
 
         let (b, new_b) = ingest_watched_file(&state, &pdf).unwrap();
         assert!(!new_b);
@@ -834,6 +881,49 @@ mod tests {
         let (c, new_c) = ingest_watched_file(&state, &copy).unwrap();
         assert!(!new_c);
         assert_eq!(a.id, c.id);
+    }
+
+    #[test]
+    fn skips_unrecognized_pdf() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+        let state = AppState::new();
+        *state.conn.lock().unwrap() = Some(conn);
+        *state.path.lock().unwrap() = Some(PathBuf::from(&info.path));
+
+        let pdf = dir.path().join("noise.pdf");
+        write_tiny_pdf(&pdf, "random-bytes-not-an-invoice");
+        let err = ingest_watched_file(&state, &pdf).unwrap_err();
+        assert!(
+            err.contains("ignoré") || err.contains("Types reconnus") || err.contains("exclu"),
+            "unexpected: {err}"
+        );
+        let n: i64 = db::with_conn(&state, |c| {
+            Ok(c.query_row("SELECT COUNT(*) FROM document_import", [], |r| r.get(0))?)
+        })
+        .unwrap();
+        assert_eq!(n, 0, "ne doit pas enfiler un PDF non reconnu");
+    }
+
+    #[test]
+    fn skips_after_user_discard() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+        let state = AppState::new();
+        *state.conn.lock().unwrap() = Some(conn);
+        *state.path.lock().unwrap() = Some(PathBuf::from(&info.path));
+
+        let pdf = dir.path().join("fa.pdf");
+        write_supplier_pdf(&pdf);
+        let (doc, _) = ingest_watched_file(&state, &pdf).unwrap();
+        db::with_conn(&state, |c| db::documents::discard_document_import(c, doc.id)).unwrap();
+
+        let err = ingest_watched_file(&state, &pdf).unwrap_err();
+        assert!(err.contains("exclu"), "unexpected: {err}");
     }
 
     #[test]

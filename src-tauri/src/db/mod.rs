@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 24;
+pub const SCHEMA_VERSION: i32 = 25;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -227,6 +227,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v22 = affacturage factures (payment.fee_cents / fee_account / cession_entry_id)
     // v23 = propositions inbox + autonomie L0–L2 (Phase A comptable privé)
     // v24 = cerveau chat (messages locaux + réglages LLM chiffrés)
+    // v25 = exclusions import (anti-réimport après suppression) + filtre auto watch/compagnon
 
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
     documents::backfill_imported_customer_invoices(conn)?;

@@ -384,33 +384,54 @@ fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResul
             .get("notes")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+        let type_label = documents::doc_type_fr_label(&doc.doc_type);
+        let journal = documents::default_journal_for(&doc.doc_type);
+        let (title, risk) = match doc.doc_type.as_str() {
+            "customer_invoice" => (
+                format!("Importer facture client (VTE) « {} »", doc.source_file_name),
+                "Facture client hors ledger : produit / TVA collectée non comptabilisés (ne pas confondre avec un achat ACH).",
+            ),
+            "supplier_invoice" => (
+                format!(
+                    "Importer facture fournisseur (ACH) « {} »",
+                    doc.source_file_name
+                ),
+                "Facture fournisseur hors ledger : charges / TVA déductible non comptabilisées (ne pas confondre avec une vente VTE).",
+            ),
+            "customer_quote" | "customer_order" => (
+                format!("Importer {} « {} »", type_label, doc.source_file_name),
+                "Document commercial client non enregistré dans Commercial.",
+            ),
+            _ => (
+                format!("Importer {} « {} »", type_label, doc.source_file_name),
+                "La pièce reste hors ledger.",
+            ),
+        };
         upsert_open_proposal(
             conn,
             &ProposalSeed {
                 proposal_type: "create_entry_draft".into(),
-                title: format!("Importer « {} »", doc.source_file_name),
+                title,
                 rationale: format!(
-                    "Pièce en revue ({}) — imputation proposée pour {}.",
-                    doc.doc_type, party
+                    "Pièce en revue — {type_label}, journal {journal}, tiers « {party} ». Ne jamais mélanger factures clients (VTE) et fournisseurs (ACH)."
                 ),
                 rationale_detail: detail,
                 impact: json!({
                     "documentImportId": doc.id,
                     "docType": doc.doc_type,
+                    "journalCode": journal,
+                    "side": if journal == "VTE" { "customer" } else if journal == "ACH" { "supplier" } else { "other" },
                     "htCents": ht,
                     "ocrConfidence": doc.confidence,
                     "thirdPartyHint": party,
                 }),
                 confidence: conf.into(),
-                provenance: "Import document (OCR / PDF)".into(),
+                provenance: format!("Import document — {type_label}"),
                 provenance_key: key,
                 domain: "import".into(),
                 payload: json!({ "documentImportId": doc.id }),
                 nav_target: Some("import-docs".into()),
-                risk_if_ignored: Some(
-                    "La pièce reste hors ledger : charges / TVA non comptabilisées."
-                        .into(),
-                ),
+                risk_if_ignored: Some(risk.into()),
             },
         )?;
     }

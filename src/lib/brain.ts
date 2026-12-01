@@ -75,7 +75,7 @@ export function previewBrainContext(): BrainWorkspaceContext {
     autonomyLevel: "L1",
     openProposalCount: 2,
     summary:
-      "Aperçu navigateur — 2 propositions ouvertes (import + TVA). Aucun solde inventé.",
+      "Aperçu navigateur — 2 propositions ouvertes (import ACH fournisseur + TVA). Factures clients (VTE) séparées des imports fournisseurs (ACH). Aucun solde inventé.",
     health: {
       draftCount: 1,
       postedCount: 12,

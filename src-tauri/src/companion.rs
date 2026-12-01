@@ -886,7 +886,7 @@ fn handle_request(
                 .ok_or_else(|| "Aucun workspace ouvert".to_string())?
                 .clone();
             drop(path_guard);
-            db::documents::analyze_document_with_hint(c, &workspace, &tmp_path, hint)
+            db::documents::analyze_document_auto(c, &workspace, &tmp_path, hint)
         });
         let _ = std::fs::remove_file(&tmp_path);
 
@@ -920,10 +920,17 @@ fn handle_request(
                 ));
             }
             Err(e) => {
-                let _ = request.respond(json_response(
-                    StatusCode(500),
-                    json!({ "error": e.to_string() }),
-                ));
+                let msg = e.to_string();
+                let code = if msg.contains("exclu")
+                    || msg.contains("ignoré")
+                    || msg.contains("ignore")
+                    || msg.contains("Types reconnus")
+                {
+                    StatusCode(422)
+                } else {
+                    StatusCode(500)
+                };
+                let _ = request.respond(json_response(code, json!({ "error": msg })));
             }
         }
         return;
