@@ -18,6 +18,11 @@ export const QUOTE_STATUS_LABELS: Record<QuoteStatus, string> = {
   invoiced: "Facturé",
 };
 
+/** Modifiable tant que le document reste un devis (avant facturation / clôture). */
+export function isQuoteEditable(status: QuoteStatus | string): boolean {
+  return status === "draft" || status === "sent" || status === "accepted";
+}
+
 export function quoteSourceHint(source?: string | null): string | null {
   return source === "import" ? "Import" : null;
 }

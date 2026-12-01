@@ -16,6 +16,7 @@ import {
   defaultBillingVatModeForOrg,
   emptyDraftLine,
   emptyDraftLineForVatMode,
+  isQuoteEditable,
   previewQuotes,
   QUOTE_STATUS_LABELS,
   quoteSourceHint,
@@ -671,7 +672,7 @@ export function QuotesScreen({
                   <td className="num">{formatEuros(q.ttcCents)}</td>
                   <td>
                     <div className="btn-row tight">
-                      {(q.status === "draft" || q.status === "sent") && (
+                      {isQuoteEditable(q.status) && (
                         <button
                           type="button"
                           className="ghost"

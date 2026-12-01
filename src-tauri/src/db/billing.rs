@@ -1041,11 +1041,17 @@ pub fn create_quote(conn: &Connection, input: &CreateQuoteInput) -> DbResult<Quo
     get_quote(conn, id)
 }
 
+/// Un devis reste entièrement modifiable tant qu’il n’a pas quitté le cycle
+/// commercial « devis » (refusé / expiré / facturé).
+fn quote_is_editable(status: &str) -> bool {
+    matches!(status, "draft" | "sent" | "accepted")
+}
+
 pub fn update_quote(conn: &Connection, id: i64, input: &CreateQuoteInput) -> DbResult<Quote> {
     let existing = get_quote_header(conn, id)?;
-    if existing.status != "draft" && existing.status != "sent" {
+    if !quote_is_editable(&existing.status) {
         return Err(
-            "Seuls les devis brouillon ou envoyés restent modifiables (lignes / montants)".into(),
+            "Devis non modifiable une fois refusé, expiré ou facturé".into(),
         );
     }
     ensure_customer(conn, input.third_party_id)?;
@@ -4088,6 +4094,44 @@ mod tests {
         let accepted = set_quote_status(&conn, q.id, "accepted").unwrap();
         assert_eq!(accepted.status, "accepted");
 
+        // Devis validé : encore modifiable (lignes / client / notes).
+        let mut accepted_input = CreateQuoteInput {
+            third_party_id: accepted.third_party_id,
+            issue_date: accepted.issue_date.clone(),
+            valid_until: accepted.valid_until.clone(),
+            vat_mode: accepted.vat_mode.clone(),
+            notes: Some("Ajustement après validation".into()),
+            legal_mentions: accepted.legal_mentions.clone(),
+            lines: accepted
+                .lines
+                .iter()
+                .map(|l| QuoteLineInput {
+                    label: l.label.clone(),
+                    description: l.description.clone(),
+                    quantity_milli: l.quantity_milli,
+                    unit: l.unit.clone(),
+                    unit_price_cents: l.unit_price_cents,
+                    ht_cents: l.ht_cents,
+                    vat_rate_bp: l.vat_rate_bp,
+                    vat_code: l.vat_code.clone(),
+                    account_number: l.account_number.clone(),
+                })
+                .collect(),
+        };
+        let revised = update_quote(&conn, q.id, &accepted_input).unwrap();
+        assert_eq!(revised.status, "accepted");
+        assert_eq!(
+            revised.notes.as_deref(),
+            Some("Ajustement après validation")
+        );
+        // Toucher une quantité pour vérifier le recalcul.
+        accepted_input.lines[0].quantity_milli = accepted_input.lines[0]
+            .quantity_milli
+            .saturating_mul(2);
+        accepted_input.lines[0].ht_cents = 0;
+        let revised2 = update_quote(&conn, q.id, &accepted_input).unwrap();
+        assert!(revised2.ht_cents > revised.ht_cents);
+
         let inv = convert_quote_to_invoice(&conn, q.id).unwrap();
         assert_eq!(inv.status, "draft");
         assert!(inv.number.is_none()); // numéro à l'émission
@@ -4098,6 +4142,13 @@ mod tests {
         );
         let again = convert_quote_to_invoice(&conn, q.id).unwrap();
         assert_eq!(again.id, inv.id); // idempotent
+
+        // Après facturation : update_quote doit refuser.
+        let invoiced_err = update_quote(&conn, q.id, &accepted_input).unwrap_err();
+        assert!(
+            invoiced_err.to_string().contains("non modifiable"),
+            "expected lock after invoiced, got: {invoiced_err}"
+        );
 
         let entry = build_invoice_entry_draft(&conn, inv.id).unwrap();
         assert_eq!(entry.status, "draft");
