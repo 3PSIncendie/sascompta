@@ -1879,7 +1879,7 @@ label {
   max-width: 52rem;
 }
 
-/* Import docs : en-tête page fixe ; corps scrollable ; revue sticky dans le corps */
+/* Import docs : en-tête page fixe ; en revue = containment plein viewport */
 .panel.document-import-screen.page-chrome {
   gap: 0;
 }
@@ -1889,6 +1889,16 @@ label {
   flex-direction: column;
   gap: 0.85rem;
   padding-top: 0.75rem;
+}
+
+/* Mode revue : plus de scroll page — file + revue prennent la hauteur restante */
+.document-import-screen.is-reviewing > .page-chrome-body {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.document-import-screen.is-reviewing .page-chrome-header .panel-head p {
+  display: none;
 }
 
 .document-import-screen .page-chrome-body > .error,
@@ -1905,6 +1915,34 @@ label {
   align-items: stretch;
   overflow: visible;
   max-height: none;
+  flex: 0 0 auto;
+}
+
+/* Revue active : compresser l’ingest pour laisser la place à la revue */
+.document-import-screen.is-reviewing .document-import-ingest {
+  max-height: min(11vh, 5.75rem);
+  overflow: hidden;
+  gap: 0.45rem;
+}
+
+.document-import-screen.is-reviewing .document-import-ingest .import-dropzone > p,
+.document-import-screen.is-reviewing .document-import-ingest .import-dropzone .tiny,
+.document-import-screen.is-reviewing .document-import-ingest .panel-head p,
+.document-import-screen.is-reviewing .document-import-ingest .companion-idle > p,
+.document-import-screen.is-reviewing .document-import-ingest .folder-watch > p.muted,
+.document-import-screen.is-reviewing .document-import-ingest .companion-qr,
+.document-import-screen.is-reviewing .document-import-ingest .companion-live-grid,
+.document-import-screen.is-reviewing .document-import-ingest .companion-meta,
+.document-import-screen.is-reviewing .document-import-ingest .companion-lan-pick,
+.document-import-screen.is-reviewing .document-import-ingest .folder-watch-list {
+  display: none;
+}
+
+.document-import-screen.is-reviewing .document-import-ingest .import-dropzone,
+.document-import-screen.is-reviewing .document-import-ingest .folder-watch,
+.document-import-screen.is-reviewing .document-import-ingest .companion-bridge {
+  height: auto;
+  padding: 0.45rem 0.65rem;
 }
 
 /* Les slots compagnons participent à la grille parent */
@@ -2048,14 +2086,22 @@ label {
   align-items: stretch;
 }
 
+.document-import-screen.is-reviewing .document-import-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .document-import-review-col {
   min-width: 0;
-  /* Colonne étirée = course sticky = hauteur de la file */
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .document-import-list,
 .document-import-review {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);
@@ -2090,6 +2136,13 @@ label {
 .document-import-list-scroll {
   overflow: visible;
   padding-right: 0.15rem;
+}
+
+.document-import-screen.is-reviewing .document-import-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 0;
 }
 
 .document-import-list-scroll h2 {
@@ -2151,24 +2204,26 @@ label {
   padding: 0;
 }
 
-/* En revue : panneau collé pendant le scroll de la page (ingest / file) */
+/* En revue : hauteur restante du corps PageChrome — actions toujours dans le viewport */
 .document-import-screen.is-reviewing .document-import-list {
-  /* Course sticky dans .page-chrome-body (en-tête page déjà hors scroll) */
-  min-height: calc(100vh - 10rem);
-  /* Marge basse : la revue reste collée pendant tout le parcours de la file */
-  padding-bottom: 2.5rem;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  padding-bottom: 0.75rem;
 }
 
-.document-import-screen.is-reviewing .document-import-list-scroll {
-  padding-bottom: min(40vh, 18rem);
+.document-import-screen.is-reviewing .document-import-review-col {
+  height: 100%;
 }
 
 .document-import-screen.is-reviewing .document-import-review {
-  position: sticky;
-  top: 0;
-  max-height: calc(100vh - 9.5rem);
+  position: relative;
+  top: auto;
+  flex: 1 1 auto;
+  height: 100%;
+  max-height: none;
   overflow: hidden;
-  z-index: 2;
+  z-index: 1;
 }
 
 .document-import-review-empty {
@@ -2177,19 +2232,19 @@ label {
 
 .document-import-review-head {
   flex: 0 0 auto;
-  padding: 0.65rem 0.95rem 0.45rem;
+  padding: 0.55rem 0.85rem 0.4rem;
   border-bottom: 1px solid var(--line);
 }
 
 .document-import-review-head h2 {
-  margin: 0 0 0.15rem;
-  font-size: 1.12rem;
+  margin: 0 0 0.1rem;
+  font-size: 1.05rem;
 }
 
 .document-import-review-head .muted {
-  margin: 0 0 0.35rem;
-  font-size: 0.82rem;
-  line-height: 1.35;
+  margin: 0 0 0.25rem;
+  font-size: 0.78rem;
+  line-height: 1.3;
 }
 
 .document-import-review-head .hint-banner {
@@ -2402,11 +2457,32 @@ button.linkish {
     grid-template-columns: 1fr;
   }
 
-  .document-import-screen.is-reviewing .document-import-review {
-    position: relative;
-    top: auto;
+  /* Mobile : pile verticale, scroll page — pas de containment plein viewport */
+  .document-import-screen.is-reviewing > .page-chrome-body {
+    overflow: visible;
+  }
+
+  .document-import-screen.is-reviewing .document-import-ingest {
     max-height: none;
     overflow: visible;
+  }
+
+  .document-import-screen.is-reviewing .document-import-layout {
+    flex: 0 0 auto;
+    min-height: 0;
+  }
+
+  .document-import-screen.is-reviewing .document-import-list,
+  .document-import-screen.is-reviewing .document-import-review-col,
+  .document-import-screen.is-reviewing .document-import-review {
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .document-import-screen.is-reviewing .document-import-list-scroll {
+    max-height: min(40vh, 16rem);
+    overflow: auto;
   }
 
   .document-import-review-body {

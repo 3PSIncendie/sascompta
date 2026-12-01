@@ -503,7 +503,8 @@ export function DocumentImportScreen({ onNavigate }: Props) {
           <div className="document-import-list-head">
             <h2>En revue ({pending.length})</h2>
             <p className="muted tiny">
-              Faites défiler la page — la revue reste collée à droite.
+              La revue reste visible à droite — Confirmer / Supprimer restent
+              accessibles sans quitter l’écran.
             </p>
           </div>
           <div className="document-import-list-scroll">
