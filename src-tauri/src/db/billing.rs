@@ -3300,9 +3300,10 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     y -= 14.0;
 
     // Carré « conditions de facturation » sous les totaux (masqué si vide).
+    // Mise en page = aperçu live (`white-space: pre-wrap`) : conserver CR / paragraphes.
     if let Some(notes) = spec.notes {
         let title = "Conditions de facturation";
-        let body_chunks = wrap_text(notes, 92);
+        let body_chunks = wrap_text_pre(notes, 92);
         let pad_x = 3.0_f32;
         let pad_top = 4.2_f32;
         let pad_bot = 3.2_f32;
@@ -3552,6 +3553,45 @@ fn wrap_text(s: &str, width: usize) -> Vec<String> {
     }
     if !cur.is_empty() {
         out.push(cur);
+    }
+    out
+}
+
+/// Comme CSS `white-space: pre-wrap` (aperçu live conditions de facturation) :
+/// conserve les retours ligne / lignes vides / runs d’espaces, et coupe seulement
+/// les lignes trop longues à `width` (longueur octet, alignée sur `wrap_text`).
+fn wrap_text_pre(s: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for line in s.lines() {
+        out.extend(wrap_line_pre(line, width));
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+fn wrap_line_pre(line: &str, width: usize) -> Vec<String> {
+    if line.is_empty() {
+        return vec![String::new()];
+    }
+    let mut out = Vec::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        if rest.len() <= width {
+            out.push(rest.to_string());
+            break;
+        }
+        let window = &rest[..width];
+        // Coupe souple après le dernier espace (hors index 0), sinon coupe dure.
+        if let Some(rel) = window.rfind(' ').filter(|&i| i > 0) {
+            out.push(rest[..=rel].to_string());
+            rest = &rest[rel + 1..];
+        } else {
+            out.push(window.to_string());
+            rest = &rest[width..];
+        }
     }
     out
 }
@@ -4206,6 +4246,39 @@ mod tests {
     }
 
     #[test]
+    fn wrap_text_pre_keeps_paragraphs_and_blank_lines() {
+        let notes = "Paiement à 45 jours fin de mois.\n\nPénalités : 3× taux légal.\nEscompte : néant.";
+        assert_eq!(
+            wrap_text_pre(notes, 92),
+            vec![
+                "Paiement à 45 jours fin de mois.".to_string(),
+                String::new(),
+                "Pénalités : 3× taux légal.".to_string(),
+                "Escompte : néant.".to_string(),
+            ]
+        );
+        // L’ancien wrap_text écrasait les retours ligne — ne plus régresser.
+        assert_eq!(wrap_text(notes, 92).len(), 1);
+    }
+
+    #[test]
+    fn wrap_text_pre_preserves_indent_and_soft_wraps() {
+        let notes = "  • Clause A\n  • Clause B avec un libellé volontairement très long pour forcer une coupure souple sur la largeur PDF";
+        let chunks = wrap_text_pre(notes, 40);
+        assert_eq!(chunks[0], "  • Clause A");
+        assert!(chunks[1].starts_with("  • Clause B"), "{chunks:?}");
+        assert!(
+            chunks.len() >= 3,
+            "long line must soft-wrap: {chunks:?}"
+        );
+        // Espaces multiples conservés (pre-wrap).
+        assert_eq!(
+            wrap_text_pre("A    B", 92),
+            vec!["A    B".to_string()]
+        );
+    }
+
+    #[test]
     fn default_due_date_is_45j_fin_de_mois() {
         // 15/03 → fin mars (31/03) + 45 j → 15/05
         assert_eq!(
@@ -4354,6 +4427,75 @@ mod tests {
         let conn = open_connection(&path).unwrap();
         let q = list_quotes(&conn).unwrap().into_iter().next().unwrap();
         assert!(delete_quote(&conn, q.id).is_err());
+    }
+
+    #[test]
+    fn invoice_pdf_notes_preserve_line_breaks_like_preview() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("notes-layout.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let notes = "Paiement a 45 jours fin de mois.\n\nPenalites de retard : taux legal.\nEscompte pour paiement anticipe : neant.";
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-01".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: Some(notes.into()),
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines: vec![InvoiceLineInput {
+                    label: "Prestation".into(),
+                    description: None,
+                    quantity_milli: 1000,
+                    unit: "u".into(),
+                    unit_price_cents: 10_000,
+                    ht_cents: 10_000,
+                    vat_rate_bp: 2000,
+                    vat_code: Some("T20C".into()),
+                    account_number: "706".into(),
+                    analytic_code: None,
+                }],
+            },
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let pdf = dir.path().join("facture-notes.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Paiement a 45 jours fin de mois."),
+            "missing first paragraph in {text}"
+        );
+        assert!(
+            text.contains("Penalites de retard : taux legal."),
+            "missing second paragraph in {text}"
+        );
+        assert!(
+            text.contains("Escompte pour paiement anticipe : neant."),
+            "missing third paragraph in {text}"
+        );
+        // Régression : l’ancien wrap_text fusionnait les CR en une seule ligne.
+        let collapsed = "Paiement a 45 jours fin de mois. Penalites de retard";
+        assert!(
+            !text.contains(collapsed),
+            "notes must keep line breaks (found collapsed run) in {text}"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
     }
 
     #[test]
