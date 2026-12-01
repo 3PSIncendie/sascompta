@@ -26,6 +26,19 @@ export function permanentInvoiceNotes(
 }
 
 /**
+ * Texte à afficher / éditer pour une facture :
+ * snapshot facture s’il existe, sinon modèle permanent société (Bibby / conditions).
+ */
+export function notesForInvoiceEditor(
+  invoiceNotes: string | null | undefined,
+  permanentNotes: string | null | undefined,
+): string {
+  const inv = (invoiceNotes ?? "").trim();
+  if (inv) return inv;
+  return (permanentNotes ?? "").trim();
+}
+
+/**
  * Mode initial à l’ouverture d’un brouillon :
  * permanente si la note est vide ou égale au modèle société, sinon une seule fois.
  */
@@ -42,7 +55,8 @@ export function initialInvoiceNotesMode(
 /**
  * Valeur à écrire dans `organization.invoice_billing_notes` lors d’un
  * enregistrement facture en mode « Permanente ».
- * `undefined` = aucun appel API (mode une fois, ou déjà à jour).
+ * `undefined` = aucun appel API (mode une fois, déjà à jour, ou champ vide —
+ * le vide ne doit pas effacer le modèle société ; clear via Ma SAS).
  */
 export function permanentNotesUpdate(
   notesMode: InvoiceNotesMode,
@@ -51,6 +65,7 @@ export function permanentNotesUpdate(
 ): string | null | undefined {
   if (notesMode !== "permanent") return undefined;
   const next = notes.trim() || null;
+  if (next === null) return undefined;
   const current = (currentPermanent ?? "").trim() || null;
   if (next === current) return undefined;
   return next;

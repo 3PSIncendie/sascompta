@@ -1389,6 +1389,19 @@ pub fn create_invoice(conn: &Connection, input: &CreateInvoiceInput) -> DbResult
         .as_ref()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    // Snapshot fourni, sinon modèle permanent société (conditions / Bibby).
+    let notes = input
+        .notes
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            crate::db::load_organization(conn)
+                .ok()
+                .and_then(|o| o.invoice_billing_notes)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
     conn.execute(
         "INSERT INTO invoice(
             number, kind, third_party_id, quote_id, parent_invoice_id, status,
@@ -1408,7 +1421,7 @@ pub fn create_invoice(conn: &Connection, input: &CreateInvoiceInput) -> DbResult
             ttc,
             input.vat_mode,
             vat_code,
-            input.notes,
+            notes,
             if legal.is_empty() { None } else { Some(legal) },
             po,
             now,
@@ -3599,6 +3612,8 @@ pub fn export_invoice_pdf(
 
     let footer_left = commercial_footer_left(&org);
     let org_email = org.email.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    // Snapshot facture, sinon note permanente société (texte de base Bibby / conditions).
+    let notes = invoice_notes_or_permanent(inv.notes.as_deref(), &org);
 
     let spec = CommercialPdf {
         title,
@@ -3611,7 +3626,7 @@ pub fn export_invoice_pdf(
         ht_cents: inv.ht_cents,
         vat_cents: inv.vat_cents,
         ttc_cents: inv.ttc_cents,
-        notes: inv.notes.as_deref(),
+        notes,
         legal_mentions: inv.legal_mentions.as_deref(),
         footer_left,
     };
@@ -3621,6 +3636,20 @@ pub fn export_invoice_pdf(
         params![path.display().to_string(), now_iso(), invoice_id],
     )?;
     Ok(())
+}
+
+/// Conditions de facturation à afficher : snapshot facture, sinon permanente société.
+fn invoice_notes_or_permanent<'a>(
+    invoice_notes: Option<&'a str>,
+    org: &'a Organization,
+) -> Option<&'a str> {
+    if let Some(n) = invoice_notes.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(n);
+    }
+    org.invoice_billing_notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn wrap_text(s: &str, width: usize) -> Vec<String> {
@@ -4609,6 +4638,79 @@ mod tests {
         assert!(
             !text.contains(collapsed),
             "notes must keep line breaks (found collapsed run) in {text}"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
+    }
+
+    #[test]
+    fn invoice_pdf_falls_back_to_permanent_billing_notes() {
+        // SC-139 : facture sans snapshot notes → afficher le texte de base société.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("notes-permanent-fallback.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let bibby = "En votre reglement a Bibby Factor.\nIBAN FR7611111222223333444455556.\nPenalites de retard : taux legal.";
+        crate::db::set_invoice_billing_notes(&conn, Some(bibby.into())).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // notes: None — crée quand même un snapshot depuis la permanente.
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-06".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: None,
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines: vec![InvoiceLineInput {
+                    label: "Prestation".into(),
+                    description: None,
+                    quantity_milli: 1000,
+                    unit: "u".into(),
+                    unit_price_cents: 10_000,
+                    ht_cents: 10_000,
+                    vat_rate_bp: 2000,
+                    vat_code: Some("T20C".into()),
+                    account_number: "706".into(),
+                    analytic_code: None,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(draft.notes.as_deref(), Some(bibby));
+        // Simule une ancienne facture émise sans snapshot (notes vidées).
+        conn.execute(
+            "UPDATE invoice SET notes = NULL WHERE id = ?1",
+            params![draft.id],
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        assert!(issued.notes.is_none());
+        let pdf = dir.path().join("facture-permanent-fallback.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Conditions de facturation"),
+            "missing conditions title in {text}"
+        );
+        assert!(
+            text.contains("En votre reglement a Bibby Factor."),
+            "missing permanente body in {text}"
+        );
+        assert!(
+            text.contains("IBAN FR7611111222223333444455556."),
+            "missing permanente IBAN line in {text}"
         );
         assert_commercial_pdf_adobe_safe(&pdf);
     }

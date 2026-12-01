@@ -37,6 +37,7 @@ import {
 import {
   INVOICE_NOTES_MODE_OPTIONS,
   initialInvoiceNotesMode,
+  notesForInvoiceEditor,
   permanentInvoiceNotes,
   permanentNotesUpdate,
   type InvoiceNotesMode,
@@ -310,6 +311,8 @@ export function InvoicesScreen({
     const mode = (inv.vatMode as BillingVatMode) || "normale";
     const draft = invoiceToDraftLines(inv);
     const permanent = permanentInvoiceNotes(organization);
+    // Snapshot facture, sinon texte de base société (conditions Bibby / permanente).
+    const editorNotes = notesForInvoiceEditor(inv.notes, permanent);
     setEditingId(inv.id);
     setKind((inv.kind as InvoiceKind) || "standard");
     setThirdPartyId(inv.thirdPartyId);
@@ -318,8 +321,8 @@ export function InvoicesScreen({
     setDueDate(inv.dueDate ?? "");
     setServiceDate(inv.serviceDate ?? "");
     setVatMode(mode);
-    setNotes(inv.notes ?? "");
-    setNotesMode(initialInvoiceNotesMode(inv.notes, permanent));
+    setNotes(editorNotes);
+    setNotesMode(initialInvoiceNotesMode(editorNotes, permanent));
     setPurchaseOrderNumber(inv.purchaseOrderNumber ?? "");
     setLines(
       draft.length
@@ -1062,7 +1065,12 @@ export function InvoicesScreen({
                       name="invoice-notes-mode"
                       value={opt.id}
                       checked={notesMode === opt.id}
-                      onChange={() => setNotesMode(opt.id)}
+                      onChange={() => {
+                        setNotesMode(opt.id);
+                        if (opt.id === "permanent") {
+                          setNotes(permanentInvoiceNotes(organization));
+                        }
+                      }}
                     />
                     {opt.label}
                   </label>
