@@ -2987,7 +2987,218 @@ struct CommercialPdf<'a> {
     footer_left: String,
 }
 
+/// Métriques typo / verticales de référence (densité 1.0).
+const PDF_TITLE_PT: f32 = 24.0;
+const PDF_BODY_PT: f32 = 7.5;
+const PDF_PARTY_NAME_PT: f32 = 9.0;
+const PDF_CONTINUATION_TITLE_PT: f32 = 11.0;
+const PDF_LINE_LEADING: f32 = 4.76;
+const PDF_TITLE_GAP: f32 = 16.2;
+const PDF_META_ROW: f32 = 5.3;
+const PDF_AFTER_META_GAP: f32 = 10.0;
+const PDF_PARTY_NAME_GAP: f32 = 6.5;
+const PDF_AFTER_PARTIES_GAP: f32 = 12.0;
+const PDF_TABLE_HEADER_H: f32 = 6.35;
+const PDF_AFTER_HEADER_GAP: f32 = 6.0;
+const PDF_AFTER_ROW_GAP: f32 = 2.0;
+const PDF_AFTER_RULE_GAP: f32 = 8.0;
+const PDF_TOTALS_ROW: f32 = 8.47;
+const PDF_AFTER_TTC_GAP: f32 = 14.0;
+const PDF_NOTES_PAD_TOP: f32 = 4.2;
+const PDF_NOTES_PAD_BOT: f32 = 3.2;
+const PDF_NOTES_TITLE_H: f32 = 4.8;
+const PDF_AFTER_NOTES_GAP: f32 = 4.0;
+/// Pied identité — hauteur fixe (non densifiée) pour garder le bandeau lisible.
+const PDF_FOOTER_BAND_H: f32 = 23.28;
+const PDF_START_Y: f32 = 273.0;
+/// Densité minimale avant overflow contrôlé (pagination secondaire).
+const PDF_MIN_DENSITY: f32 = 0.55;
+/// Réserve sous le contenu avant le pied (mm, non densifiée).
+const PDF_CONTENT_BOTTOM_PAD: f32 = 6.0;
+
+/// Densité typo/verticale : 1.0 = métriques référence 3PSI.
+/// < 1.0 = polices + interlignes + espacements verticaux proportionnels
+/// pour tenir le contenu standard sur une seule page A4 (structure inchangée).
+#[derive(Clone, Copy)]
+struct PdfDensity {
+    s: f32,
+}
+
+impl PdfDensity {
+    fn full() -> Self {
+        Self { s: 1.0 }
+    }
+
+    fn mm(self, v: f32) -> f32 {
+        v * self.s
+    }
+
+    fn pt(self, v: f32) -> f32 {
+        // Plancher lisible pour le corps (~5,1 pt à dens. 0,68).
+        (v * self.s).max(4.5)
+    }
+
+    fn wrap_cols(self, base: usize) -> usize {
+        if self.s >= 0.999 {
+            return base;
+        }
+        let scaled = (base as f32) / self.s;
+        scaled
+            .round()
+            .clamp(base as f32, (base as f32) * 1.85) as usize
+    }
+}
+
+fn party_block_line_count(
+    address: Option<&str>,
+    email: Option<&str>,
+    has_id_line: bool,
+) -> usize {
+    let mut n = 0usize;
+    if let Some(addr) = address {
+        // Compter toutes les lignes (y compris vides) comme le rendu.
+        n = addr.lines().count();
+    }
+    if email.map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        n += 1;
+    }
+    if has_id_line {
+        n += 1;
+    }
+    n
+}
+
+fn line_desc_chunks(line: &PdfLineView<'_>, wrap_w: usize) -> (usize, Vec<String>) {
+    let mut label_chunks = wrap_text(line.label, wrap_w);
+    if label_chunks.is_empty() {
+        label_chunks.push(line.label.to_string());
+    }
+    let detail_chunks = line
+        .description
+        .map(|desc| wrap_text_pre(desc, wrap_w))
+        .unwrap_or_default();
+    let label_n = label_chunks.len();
+    let desc_chunks: Vec<String> = label_chunks
+        .into_iter()
+        .chain(detail_chunks.into_iter())
+        .collect();
+    (label_n, desc_chunks)
+}
+
+/// Hauteur verticale estimée du contenu (sous le baseline titre → fin notes/légal).
+fn estimate_commercial_content_mm(spec: &CommercialPdf<'_>, d: PdfDensity) -> f32 {
+    let leading = d.mm(PDF_LINE_LEADING);
+    let wrap_line = d.wrap_cols(52);
+    let wrap_notes = d.wrap_cols(92);
+    let wrap_legal = d.wrap_cols(95);
+
+    let mut h = 0.0_f32;
+    h += d.mm(PDF_TITLE_GAP);
+    h += (spec.meta.len() as f32) * d.mm(PDF_META_ROW);
+    h += d.mm(PDF_AFTER_META_GAP);
+
+    let left_n = party_block_line_count(
+        spec.org.address.as_deref(),
+        spec.org_email,
+        true, // SIRET/SIREN toujours dessiné
+    );
+    let right_n = party_block_line_count(
+        spec.client.address.as_deref(),
+        spec.client.email.as_deref(),
+        spec.client.siret.as_ref().map(|s| !s.is_empty()).unwrap_or(false),
+    );
+    h += d.mm(PDF_PARTY_NAME_GAP);
+    h += (left_n.max(right_n) as f32) * leading;
+    h += d.mm(PDF_AFTER_PARTIES_GAP);
+
+    h += d.mm(PDF_TABLE_HEADER_H) + d.mm(PDF_AFTER_HEADER_GAP);
+
+    for line in &spec.lines {
+        let (_, chunks) = line_desc_chunks(line, wrap_line);
+        h += (chunks.len() as f32) * leading + d.mm(PDF_AFTER_ROW_GAP);
+    }
+
+    h += d.mm(PDF_AFTER_RULE_GAP);
+    // Total HT + TVA + bandeau TTC (inclut l’espace après TTC).
+    h += d.mm(PDF_TOTALS_ROW) + d.mm(PDF_TOTALS_ROW) + d.mm(PDF_AFTER_TTC_GAP);
+
+    if let Some(notes) = spec.notes {
+        let body = wrap_text_pre(notes, wrap_notes);
+        let body_h = (body.len().max(1) as f32) * leading;
+        h += d.mm(PDF_NOTES_PAD_TOP)
+            + d.mm(PDF_NOTES_TITLE_H)
+            + body_h
+            + d.mm(PDF_NOTES_PAD_BOT)
+            + d.mm(PDF_AFTER_NOTES_GAP);
+    }
+    if let Some(legal) = spec.legal_mentions {
+        h += (wrap_text(legal, wrap_legal).len() as f32) * leading;
+    }
+    h
+}
+
+/// Choisit la densité pour prioriser 1 page A4 ; plancher → overflow contrôlé.
+fn compute_pdf_density(spec: &CommercialPdf<'_>) -> PdfDensity {
+    let available = PDF_START_Y - (PDF_FOOTER_BAND_H + PDF_CONTENT_BOTTOM_PAD);
+    // Petite marge de sécurité (estimation ≠ rendu pixel-perfect).
+    let target = available * 0.985;
+    let full = estimate_commercial_content_mm(spec, PdfDensity::full());
+    if full <= target {
+        return PdfDensity::full();
+    }
+    let mut dens = (target / full).clamp(PDF_MIN_DENSITY, 1.0);
+    for _ in 0..6 {
+        let d = PdfDensity { s: dens };
+        let needed = estimate_commercial_content_mm(spec, d);
+        if needed <= target {
+            break;
+        }
+        dens = (dens * (target / needed)).clamp(PDF_MIN_DENSITY, 1.0);
+        if (dens - PDF_MIN_DENSITY).abs() < 0.0005 {
+            break;
+        }
+    }
+    PdfDensity { s: dens }
+}
+
+fn count_pdf_pages(path: &Path) -> usize {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(_) => return 0,
+    };
+    // Compte `/Type /Page` et `/Type/Page`, ignore `/Type /Pages`.
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i + 10 < bytes.len() {
+        let Some(rel) = find_bytes(&bytes[i..], b"/Type") else {
+            break;
+        };
+        let abs = i + rel;
+        let after_type = abs + 5; // len("/Type")
+        let mut j = after_type;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if bytes.get(j..).is_some_and(|s| s.starts_with(b"/Page")) {
+            let after_page = j + 5;
+            if bytes.get(after_page) == Some(&b's') {
+                // /Pages
+                i = after_page + 1;
+                continue;
+            }
+            count += 1;
+            i = after_page;
+        } else {
+            i = after_type.max(abs + 1);
+        }
+    }
+    count
+}
+
 /// Layout calqué sur le modèle devis/facture 3PSI (A4 exact, métriques référence).
+/// Densifie typo/espacements verticaux si besoin pour tenir sur **une page A4**
+/// (contenu standard : lignes, totaux, notes permanentes type Bibby, conditions).
+/// Structure inchangée. Cas extrême sous `PDF_MIN_DENSITY` : pagination contrôlée.
 fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path) -> DbResult<()> {
     let (doc, page1, layer1) = PdfDocument::new(doc_title, Mm(210.0), Mm(PAGE_H_MM), "L1");
     let font = doc
@@ -2997,11 +3208,38 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         .add_builtin_font(BuiltinFont::HelveticaBold)
         .map_err(|e| format!("PDF font bold: {e}"))?;
 
+    let dens = compute_pdf_density(spec);
+    let body_pt = dens.pt(PDF_BODY_PT);
+    let title_pt = dens.pt(PDF_TITLE_PT);
+    let party_name_pt = dens.pt(PDF_PARTY_NAME_PT);
+    let cont_title_pt = dens.pt(PDF_CONTINUATION_TITLE_PT);
+    let line_leading = dens.mm(PDF_LINE_LEADING);
+    let title_gap = dens.mm(PDF_TITLE_GAP);
+    let meta_row = dens.mm(PDF_META_ROW);
+    let after_meta_gap = dens.mm(PDF_AFTER_META_GAP);
+    let party_name_gap = dens.mm(PDF_PARTY_NAME_GAP);
+    let after_parties_gap = dens.mm(PDF_AFTER_PARTIES_GAP);
+    let header_h = dens.mm(PDF_TABLE_HEADER_H);
+    let after_header_gap = dens.mm(PDF_AFTER_HEADER_GAP);
+    let after_row_gap = dens.mm(PDF_AFTER_ROW_GAP);
+    let after_rule_gap = dens.mm(PDF_AFTER_RULE_GAP);
+    let totals_row = dens.mm(PDF_TOTALS_ROW);
+    let after_ttc_gap = dens.mm(PDF_AFTER_TTC_GAP);
+    let notes_pad_top = dens.mm(PDF_NOTES_PAD_TOP);
+    let notes_pad_bot = dens.mm(PDF_NOTES_PAD_BOT);
+    let notes_title_h = dens.mm(PDF_NOTES_TITLE_H);
+    let after_notes_gap = dens.mm(PDF_AFTER_NOTES_GAP);
+    let wrap_line = dens.wrap_cols(52);
+    let wrap_notes = dens.wrap_cols(92);
+    let wrap_legal = dens.wrap_cols(95);
+    // Ascent titre (réf. 6,1 mm à 24 pt) proportionnel.
+    let title_ascent = 6.1 * (title_pt / PDF_TITLE_PT);
+
     let margin_l = 12.7_f32;
     let margin_r = 11.6_f32;
     let page_w = 210.0_f32;
     let content_r = page_w - margin_r;
-    // Colonnes tableau (mm) — bords droits calés sur la référence 3PSI
+    // Colonnes tableau (mm) — bords droits calés sur la référence 3PSI (non densifiés)
     let col_desc_r = 103.19_f32;
     let col_qty_right = 118.0_f32;
     let col_unit_right = 145.0_f32;
@@ -3010,24 +3248,22 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     let meta_value_x = 52.02_f32;
     let mid_x = 108.74_f32;
     let totals_label_x = 123.3_f32;
-    let line_leading = 4.76_f32;
     // Pied identité seul — pas de bandeau « Détails du paiement ».
-    let footer_band_h = 23.28_f32;
+    let footer_band_h = PDF_FOOTER_BAND_H;
 
     let mut layer = doc.get_page(page1).get_layer(layer1);
     let mut page_idx = 1usize;
     // Baseline titre : ~24 mm sous le bord haut (réf. glyph-top ≈ 17,6 mm)
-    let mut y = 273.0_f32;
+    let mut y = PDF_START_Y;
 
     let draw_logo = |layer: &PdfLayerReference, title_baseline: f32| {
         let Some(image) = commercial_logo_image() else {
             return;
         };
         let px_w = image.image.width.0.max(1) as f32;
-        // dpi tel que largeur image = COMMERCIAL_LOGO_MM.
+        // dpi tel que largeur image = COMMERCIAL_LOGO_MM (logo non densifié).
         let dpi = px_w * 25.4 / COMMERCIAL_LOGO_MM;
-        // Aligné sur le haut du titre (ascent Helvetica Bold 24 pt ≈ 6,1 mm).
-        let logo_top = title_baseline + 6.1;
+        let logo_top = title_baseline + title_ascent;
         let translate_x = content_r - COMMERCIAL_LOGO_MM;
         let translate_y = logo_top - COMMERCIAL_LOGO_MM;
         image.add_to_layer(
@@ -3056,33 +3292,33 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
             fill_rect(layer, win[0], header_bot, win[1], y_top, header_fill());
         }
         layer.set_fill_color(band_text_color());
-        let head_y = header_bot + 2.0;
+        let head_y = header_bot + dens.mm(2.0);
         layer.use_text(
             "Description",
-            7.5,
+            body_pt,
             Mm(margin_l + 3.18),
             Mm(head_y),
             &font_bold,
         );
-        draw_text_right(layer, "Qté", 7.5, col_qty_right, head_y, &font_bold);
-        draw_text_right(layer, "Prix unitaire", 7.5, col_unit_right, head_y, &font_bold);
-        draw_text_right(layer, "TVA (%)", 7.5, col_vat_right, head_y, &font_bold);
-        draw_text_right(layer, "Total HT", 7.5, col_ht_right, head_y, &font_bold);
+        draw_text_right(layer, "Qté", body_pt, col_qty_right, head_y, &font_bold);
+        draw_text_right(layer, "Prix unitaire", body_pt, col_unit_right, head_y, &font_bold);
+        draw_text_right(layer, "TVA (%)", body_pt, col_vat_right, head_y, &font_bold);
+        draw_text_right(layer, "Total HT", body_pt, col_ht_right, head_y, &font_bold);
     };
 
     let draw_footer = |layer: &PdfLayerReference, page_idx: usize, total_pages: &str| {
         fill_rect(layer, 0.0, 0.0, page_w, footer_band_h, header_fill());
         layer.set_fill_color(band_text_color());
-        // Identité plus haute que le folio (réf. devis/facture).
+        // Identité / folio : taille fixe (lisibilité pied), indépendante de la densification.
         layer.use_text(
             ascii_safe(&spec.footer_left),
-            7.5,
+            PDF_BODY_PT,
             Mm(margin_l),
             Mm(15.8),
             &font,
         );
         let right = format!("{} · {}", spec.number, total_pages);
-        draw_text_right(layer, &right, 7.5, content_r, 9.5, &font);
+        draw_text_right(layer, &right, PDF_BODY_PT, content_r, 9.5, &font);
         let _ = page_idx;
     };
 
@@ -3100,12 +3336,12 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
             layer.set_fill_color(ink_color());
             layer.use_text(
                 ascii_safe(&format!("{} {}", spec.title, spec.number)),
-                11.0,
+                cont_title_pt,
                 Mm(margin_l),
                 Mm(*y),
                 &font_bold,
             );
-            *y -= 10.0;
+            *y -= dens.mm(10.0);
         }
         Ok(())
     };
@@ -3114,60 +3350,66 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     let title_baseline = y;
     draw_logo(&layer, title_baseline);
     layer.set_fill_color(ink_color());
-    layer.use_text(ascii_safe(spec.title), 24.0, Mm(margin_l), Mm(y), &font_bold);
-    y -= 16.2;
+    layer.use_text(ascii_safe(spec.title), title_pt, Mm(margin_l), Mm(y), &font_bold);
+    y -= title_gap;
 
     for (label, value) in &spec.meta {
-        if y < footer_band_h + 18.0 {
+        if y < footer_band_h + dens.mm(18.0) {
             draw_footer(&layer, page_idx, &format!("{page_idx}/?"));
             start_page(&mut layer, &doc, &mut page_idx, &mut y, false)?;
         }
         layer.set_fill_color(ink_color());
-        layer.use_text(ascii_safe(label), 7.5, Mm(margin_l), Mm(y), &font_bold);
+        layer.use_text(ascii_safe(label), body_pt, Mm(margin_l), Mm(y), &font_bold);
         layer.use_text(
             ascii_safe(value),
-            7.5,
+            body_pt,
             Mm(meta_value_x),
             Mm(y),
             &font,
         );
-        y -= 5.3;
+        y -= meta_row;
     }
 
-    y -= 10.0;
+    y -= after_meta_gap;
 
     // ——— Parties : émetteur (gauche) / client (droite) ———
     let party_top = y;
     layer.set_fill_color(ink_color());
-    layer.use_text(ascii_safe(&spec.org.name), 9.0, Mm(margin_l), Mm(party_top), &font_bold);
+    layer.use_text(
+        ascii_safe(&spec.org.name),
+        party_name_pt,
+        Mm(margin_l),
+        Mm(party_top),
+        &font_bold,
+    );
     layer.use_text(
         ascii_safe(&spec.client.name),
-        9.0,
+        party_name_pt,
         Mm(mid_x),
         Mm(party_top),
         &font_bold,
     );
-    let mut y_left = party_top - 6.5;
-    let mut y_right = party_top - 6.5;
+    let mut y_left = party_top - party_name_gap;
+    let mut y_right = party_top - party_name_gap;
 
     if let Some(addr) = &spec.org.address {
         for line in addr.lines() {
-            layer.use_text(ascii_safe(line), 7.5, Mm(margin_l), Mm(y_left), &font);
+            layer.use_text(ascii_safe(line), body_pt, Mm(margin_l), Mm(y_left), &font);
             y_left -= line_leading;
         }
     }
     if let Some(addr) = &spec.client.address {
         for line in addr.lines() {
-            layer.use_text(ascii_safe(line), 7.5, Mm(mid_x), Mm(y_right), &font);
+            layer.use_text(ascii_safe(line), body_pt, Mm(mid_x), Mm(y_right), &font);
             y_right -= line_leading;
         }
     }
     if let Some(email) = spec.org_email {
-        layer.use_text(ascii_safe(email), 7.5, Mm(margin_l), Mm(y_left), &font);
+        layer.use_text(ascii_safe(email), body_pt, Mm(margin_l), Mm(y_left), &font);
         y_left -= line_leading;
     }
     if let Some(email) = &spec.client.email {
-        layer.use_text(ascii_safe(email), 7.5, Mm(mid_x), Mm(y_right), &font);
+        layer.use_text(ascii_safe(email), body_pt, Mm(mid_x), Mm(y_right), &font);
         y_right -= line_leading;
     }
     let org_id = spec
@@ -3175,46 +3417,28 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         .siret
         .clone()
         .unwrap_or_else(|| spec.org.siren.clone());
-    layer.use_text(ascii_safe(&org_id), 7.5, Mm(margin_l), Mm(y_left), &font);
+    layer.use_text(ascii_safe(&org_id), body_pt, Mm(margin_l), Mm(y_left), &font);
     y_left -= line_leading;
     if let Some(siret) = &spec.client.siret {
-        layer.use_text(ascii_safe(siret), 7.5, Mm(mid_x), Mm(y_right), &font);
+        layer.use_text(ascii_safe(siret), body_pt, Mm(mid_x), Mm(y_right), &font);
         y_right -= line_leading;
     }
 
-    y = y_left.min(y_right) - 12.0;
+    y = y_left.min(y_right) - after_parties_gap;
 
-    // ——— En-tête tableau sombre ———
-    let header_h = 6.35_f32;
+    // ——— En-tête tableau ———
     draw_table_header(&layer, y, header_h);
-    y = y - header_h - 6.0;
+    y = y - header_h - after_header_gap;
 
     // ——— Lignes (titre + détail, miroir aperçu live) ———
     for line in &spec.lines {
-        // Titre : soft-wrap ; détail : pre-wrap comme `.billing-doc-line-desc` (CR / blancs).
-        let label_chunks = {
-            let mut chunks = wrap_text(line.label, 52);
-            if chunks.is_empty() {
-                chunks.push(line.label.to_string());
-            }
-            chunks
-        };
-        let detail_chunks = line
-            .description
-            .map(|desc| wrap_text_pre(desc, 52))
-            .unwrap_or_default();
-        let desc_chunks: Vec<String> = label_chunks
-            .iter()
-            .cloned()
-            .chain(detail_chunks.iter().cloned())
-            .collect();
-        let label_chunk_count = label_chunks.len();
-        let block_h = (desc_chunks.len() as f32) * line_leading + 3.0;
-        if y - block_h < footer_band_h + 12.0 {
+        let (label_chunk_count, desc_chunks) = line_desc_chunks(line, wrap_line);
+        let block_h = (desc_chunks.len() as f32) * line_leading + dens.mm(3.0);
+        if y - block_h < footer_band_h + dens.mm(12.0) {
             draw_footer(&layer, page_idx, &format!("{page_idx}/+"));
             start_page(&mut layer, &doc, &mut page_idx, &mut y, false)?;
             draw_table_header(&layer, y, header_h);
-            y = y - header_h - 6.0;
+            y = y - header_h - after_header_gap;
         }
 
         let row_y = y;
@@ -3231,7 +3455,7 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
             };
             layer.use_text(
                 ascii_safe(chunk),
-                7.5,
+                body_pt,
                 Mm(margin_l + 3.0),
                 Mm(dy),
                 face,
@@ -3241,7 +3465,7 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         draw_text_right(
             &layer,
             &qty_fr(line.quantity_milli),
-            7.5,
+            body_pt,
             col_qty_right,
             amount_y,
             &font,
@@ -3249,7 +3473,7 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         draw_text_right(
             &layer,
             &money_fr(line.unit_price_cents),
-            7.5,
+            body_pt,
             col_unit_right,
             amount_y,
             &font,
@@ -3257,7 +3481,7 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         draw_text_right(
             &layer,
             &vat_pct_fr(line.vat_rate_bp),
-            7.5,
+            body_pt,
             col_vat_right,
             amount_y,
             &font,
@@ -3265,16 +3489,16 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         draw_text_right(
             &layer,
             &money_fr(line.ht_cents),
-            7.5,
+            body_pt,
             col_ht_right,
             amount_y,
             &font,
         );
-        y = dy - 2.0;
+        y = dy - after_row_gap;
     }
 
     // Règle sous les lignes (segments colonnes)
-    let rule_y = y + 1.5;
+    let rule_y = y + dens.mm(1.5);
     let edges = [
         margin_l,
         col_desc_r,
@@ -3286,30 +3510,30 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     for win in edges.windows(2) {
         fill_rect(&layer, win[0], rule_y, win[1], rule_y + 0.26, rule_color());
     }
-    y -= 8.0;
+    y -= after_rule_gap;
 
     // Totaux + cadre notes : réserver la place (sinon les conditions disparaissaient).
-    let totals_block_h = 8.47_f32 + 8.47 + 14.0;
-    if y - totals_block_h < footer_band_h + 10.0 {
+    let totals_block_h = totals_row + totals_row + after_ttc_gap;
+    if y - totals_block_h < footer_band_h + dens.mm(10.0) {
         draw_footer(&layer, page_idx, &format!("{page_idx}/+"));
         start_page(&mut layer, &doc, &mut page_idx, &mut y, false)?;
     }
 
     // ——— Totaux (à droite) ———
     layer.set_fill_color(ink_color());
-    layer.use_text("Total HT", 7.5, Mm(totals_label_x), Mm(y), &font_bold);
+    layer.use_text("Total HT", body_pt, Mm(totals_label_x), Mm(y), &font_bold);
     draw_text_right(
         &layer,
         &money_fr(spec.ht_cents),
-        7.5,
+        body_pt,
         col_ht_right,
         y,
         &font,
     );
-    y -= 8.47;
+    y -= totals_row;
     layer.use_text(
         "Montant total de la TVA",
-        7.5,
+        body_pt,
         Mm(totals_label_x),
         Mm(y),
         &font_bold,
@@ -3317,21 +3541,21 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     draw_text_right(
         &layer,
         &money_fr(spec.vat_cents),
-        7.5,
+        body_pt,
         col_ht_right,
         y,
         &font,
     );
-    y -= 8.47;
+    y -= totals_row;
 
     // Total TTC : deux cellules sombres adjacentes (réf. 3PSI), pas une barre unique.
-    let ttc_h = 8.47_f32;
+    let ttc_h = totals_row;
     let ttc_str = money_fr(spec.ttc_cents);
     let ttc_value_pad = 6.0_f32;
-    let ttc_split = (content_r - approx_width_mm(&ttc_str, 7.5) - ttc_value_pad)
+    let ttc_split = (content_r - approx_width_mm(&ttc_str, body_pt) - ttc_value_pad)
         .max(totals_label_x + 40.0)
         .min(content_r - 18.0);
-    let ttc_bot = y - 2.0;
+    let ttc_bot = y - dens.mm(2.0);
     fill_rect(
         &layer,
         totals_label_x - 3.18,
@@ -3349,28 +3573,28 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         header_fill(),
     );
     layer.set_fill_color(band_text_color());
-    layer.use_text("Total TTC", 7.5, Mm(totals_label_x), Mm(y), &font_bold);
+    layer.use_text("Total TTC", body_pt, Mm(totals_label_x), Mm(y), &font_bold);
     draw_text_right(
         &layer,
         &ttc_str,
-        7.5,
+        body_pt,
         col_ht_right,
         y,
         &font_bold,
     );
-    y -= 14.0;
+    y -= after_ttc_gap;
 
     // Carré « conditions de facturation » sous les totaux (masqué si vide).
     // Mise en page = aperçu live (`white-space: pre-wrap`) : conserver CR / paragraphes.
-    // Important : ne jamais omettre le bloc s’il ne tient pas — paginer (sinon aperçu
-    // live OK, PDF sans conditions / détail de facturation).
+    // Important : ne jamais omettre le bloc s’il ne tient pas — densifier d’abord,
+    // sinon paginer (overflow contrôlé sous PDF_MIN_DENSITY).
     if let Some(notes) = spec.notes {
         let title = "Conditions de facturation";
-        let body_chunks = wrap_text_pre(notes, 92);
+        let body_chunks = wrap_text_pre(notes, wrap_notes);
         let pad_x = 3.0_f32;
-        let pad_top = 4.2_f32;
-        let pad_bot = 3.2_f32;
-        let title_h = 4.8_f32;
+        let pad_top = notes_pad_top;
+        let pad_bot = notes_pad_bot;
+        let title_h = notes_title_h;
         let min_body_lines = 1usize;
         let min_box_h =
             pad_top + title_h + (min_body_lines as f32) * line_leading + pad_bot;
@@ -3379,14 +3603,18 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         let mut first_segment = true;
         while first_segment || !remaining.is_empty() {
             // Place minimale : titre + au moins une ligne de corps.
-            if y + 2.0 - min_box_h < footer_band_h + 6.0 {
+            if y + dens.mm(2.0) - min_box_h < footer_band_h + PDF_CONTENT_BOTTOM_PAD {
                 draw_footer(&layer, page_idx, &format!("{page_idx}/+"));
                 start_page(&mut layer, &doc, &mut page_idx, &mut y, false)?;
             }
 
-            let box_top = y + 2.0;
-            let avail_body =
-                (box_top - (footer_band_h + 6.0) - pad_top - pad_bot - title_h).max(line_leading);
+            let box_top = y + dens.mm(2.0);
+            let avail_body = (box_top
+                - (footer_band_h + PDF_CONTENT_BOTTOM_PAD)
+                - pad_top
+                - pad_bot
+                - title_h)
+                .max(line_leading);
             let max_lines = ((avail_body / line_leading).floor() as usize).max(1);
             let take = if remaining.is_empty() {
                 0
@@ -3420,20 +3648,20 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
                 rule_color(),
             );
             layer.set_fill_color(ink_color());
-            let mut ty = box_top - pad_top - 1.5;
-            layer.use_text(title, 7.5, Mm(margin_l + pad_x), Mm(ty), &font_bold);
+            let mut ty = box_top - pad_top - dens.mm(1.5);
+            layer.use_text(title, body_pt, Mm(margin_l + pad_x), Mm(ty), &font_bold);
             ty -= title_h;
             for chunk in segment {
                 layer.use_text(
                     ascii_safe(chunk),
-                    7.5,
+                    body_pt,
                     Mm(margin_l + pad_x),
                     Mm(ty),
                     &font,
                 );
                 ty -= line_leading;
             }
-            y = box_bot - 4.0;
+            y = box_bot - after_notes_gap;
             remaining = if take == 0 {
                 &[]
             } else {
@@ -3448,11 +3676,11 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     }
     layer.set_fill_color(ink_color());
     if let Some(legal) = spec.legal_mentions {
-        for chunk in wrap_text(legal, 95) {
-            if y < footer_band_h + 8.0 {
+        for chunk in wrap_text(legal, wrap_legal) {
+            if y < footer_band_h + dens.mm(8.0) {
                 break;
             }
-            layer.use_text(ascii_safe(&chunk), 7.5, Mm(margin_l), Mm(y), &font);
+            layer.use_text(ascii_safe(&chunk), body_pt, Mm(margin_l), Mm(y), &font);
             y -= line_leading;
         }
     }
@@ -4712,6 +4940,11 @@ mod tests {
             text.contains("IBAN FR7611111222223333444455556."),
             "missing permanente IBAN line in {text}"
         );
+        assert_eq!(
+            count_pdf_pages(&pdf),
+            1,
+            "permanent-notes fallback must stay on one A4 page"
+        );
         assert_commercial_pdf_adobe_safe(&pdf);
     }
 
@@ -4854,6 +5087,172 @@ mod tests {
         assert!(
             text.contains("Detail intervention 12 ligne C"),
             "missing crowded line detail in {text}"
+        );
+        // SC-143 : densification — 12 postes + notes doivent tenir sur 1 page A4.
+        assert_eq!(
+            count_pdf_pages(&pdf),
+            1,
+            "crowded standard invoice must fit on one A4 page"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
+    }
+
+    #[test]
+    fn invoice_pdf_standard_with_bibby_notes_fits_one_a4_page() {
+        // SC-143 : facture type (quelques lignes + conditions Bibby) → 1 page A4.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("one-page-bibby.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let bibby = "En votre reglement a Bibby Factor France.\nIBAN FR76 3000 4000 5000 6000 7000 189\nBIC : BNPAFRPP\n\nPaiement a 45 jours fin de mois.\nPenalites de retard : taux legal.\nIndemnite forfaitaire de 40 euros pour frais de recouvrement.\nEscompte pour paiement anticipe : neant.";
+        crate::db::set_invoice_billing_notes(&conn, Some(bibby.into())).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-12-04".into(),
+                due_date: Some("2027-02-18".into()),
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: None, // snapshot depuis permanente
+                legal_mentions: None,
+                purchase_order_number: Some("BC-1234".into()),
+                lines: vec![
+                    InvoiceLineInput {
+                        label: "Prestation ingenierie incendie".into(),
+                        description: Some(
+                            "Etude de dimensionnement\nRapport de conformite".into(),
+                        ),
+                        quantity_milli: 1000,
+                        unit: "u".into(),
+                        unit_price_cents: 350_000,
+                        ht_cents: 350_000,
+                        vat_rate_bp: 2000,
+                        vat_code: Some("T20C".into()),
+                        account_number: "706".into(),
+                        analytic_code: None,
+                    },
+                    InvoiceLineInput {
+                        label: "Frais de deplacement".into(),
+                        description: None,
+                        quantity_milli: 2000,
+                        unit: "u".into(),
+                        unit_price_cents: 45_000,
+                        ht_cents: 90_000,
+                        vat_rate_bp: 2000,
+                        vat_code: Some("T20C".into()),
+                        account_number: "706".into(),
+                        analytic_code: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let num = issued.number.as_deref().unwrap_or("");
+        assert!(
+            num.starts_with("F2026-12"),
+            "expected F2026-12NN style number, got {num}"
+        );
+        let pdf = dir.path().join("facture-bibby-one-page.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Conditions de facturation"),
+            "missing conditions in {text}"
+        );
+        assert!(
+            text.contains("En votre reglement a Bibby Factor France."),
+            "missing Bibby notes in {text}"
+        );
+        assert!(
+            text.contains("Prestation ingenierie incendie"),
+            "missing line in {text}"
+        );
+        assert_eq!(
+            count_pdf_pages(&pdf),
+            1,
+            "standard Bibby invoice must be exactly one A4 page"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
+    }
+
+    #[test]
+    fn invoice_pdf_extreme_line_count_may_paginate_after_min_density() {
+        // SC-143 : cas extrême — dens. plancher atteinte → overflow contrôlé (pages 2+).
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("extreme-lines.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let notes = "Conditions permanentes Bibby Factor.\nPaiement a 45 jours fin de mois.\nPenalites de retard : taux legal.";
+        let mut lines = Vec::new();
+        for i in 1..=40 {
+            lines.push(InvoiceLineInput {
+                label: format!("Poste extreme titre detaille numero {i}"),
+                description: Some(format!(
+                    "Description longue poste {i} ligne A avec precisions techniques\nDescription longue poste {i} ligne B suite intervention\nDescription longue poste {i} ligne C pieces et main d'oeuvre"
+                )),
+                quantity_milli: 1000,
+                unit: "u".into(),
+                unit_price_cents: 10_000,
+                ht_cents: 10_000,
+                vat_rate_bp: 2000,
+                vat_code: Some("T20C".into()),
+                account_number: "706".into(),
+                analytic_code: None,
+            });
+        }
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-05".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: Some(notes.into()),
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines,
+            },
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let pdf = dir.path().join("facture-extreme.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Conditions de facturation"),
+            "notes must remain visible even when paginated: {text}"
+        );
+        assert!(
+            text.contains("Poste extreme titre detaille numero 40"),
+            "last extreme line must remain visible: {text}"
+        );
+        let pages = count_pdf_pages(&pdf);
+        assert!(
+            pages >= 2,
+            "extreme line count must overflow after min density, got {pages} page(s)"
         );
         assert_commercial_pdf_adobe_safe(&pdf);
     }
