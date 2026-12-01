@@ -3175,17 +3175,26 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
     draw_table_header(&layer, y, header_h);
     y = y - header_h - 6.0;
 
-    // ——— Lignes ———
+    // ——— Lignes (titre + détail, miroir aperçu live) ———
     for line in &spec.lines {
-        let desc_chunks = {
-            let mut chunks = vec![line.label.to_string()];
-            if let Some(desc) = line.description {
-                for dline in desc.lines() {
-                    chunks.extend(wrap_text(dline, 52));
-                }
+        // Titre : soft-wrap ; détail : pre-wrap comme `.billing-doc-line-desc` (CR / blancs).
+        let label_chunks = {
+            let mut chunks = wrap_text(line.label, 52);
+            if chunks.is_empty() {
+                chunks.push(line.label.to_string());
             }
             chunks
         };
+        let detail_chunks = line
+            .description
+            .map(|desc| wrap_text_pre(desc, 52))
+            .unwrap_or_default();
+        let desc_chunks: Vec<String> = label_chunks
+            .iter()
+            .cloned()
+            .chain(detail_chunks.iter().cloned())
+            .collect();
+        let label_chunk_count = label_chunks.len();
         let block_h = (desc_chunks.len() as f32) * line_leading + 3.0;
         if y - block_h < footer_band_h + 12.0 {
             draw_footer(&layer, page_idx, &format!("{page_idx}/+"));
@@ -3200,13 +3209,18 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
 
         layer.set_fill_color(ink_color());
         let mut dy = row_y;
-        for chunk in &desc_chunks {
+        for (i, chunk) in desc_chunks.iter().enumerate() {
+            let face = if i < label_chunk_count {
+                &font_bold
+            } else {
+                &font
+            };
             layer.use_text(
                 ascii_safe(chunk),
                 7.5,
                 Mm(margin_l + 3.0),
                 Mm(dy),
-                &font,
+                face,
             );
             dy -= line_leading;
         }
@@ -3259,6 +3273,13 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         fill_rect(&layer, win[0], rule_y, win[1], rule_y + 0.26, rule_color());
     }
     y -= 8.0;
+
+    // Totaux + cadre notes : réserver la place (sinon les conditions disparaissaient).
+    let totals_block_h = 8.47_f32 + 8.47 + 14.0;
+    if y - totals_block_h < footer_band_h + 10.0 {
+        draw_footer(&layer, page_idx, &format!("{page_idx}/+"));
+        start_page(&mut layer, &doc, &mut page_idx, &mut y, false)?;
+    }
 
     // ——— Totaux (à droite) ———
     layer.set_fill_color(ink_color());
@@ -3327,6 +3348,8 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
 
     // Carré « conditions de facturation » sous les totaux (masqué si vide).
     // Mise en page = aperçu live (`white-space: pre-wrap`) : conserver CR / paragraphes.
+    // Important : ne jamais omettre le bloc s’il ne tient pas — paginer (sinon aperçu
+    // live OK, PDF sans conditions / détail de facturation).
     if let Some(notes) = spec.notes {
         let title = "Conditions de facturation";
         let body_chunks = wrap_text_pre(notes, 92);
@@ -3334,11 +3357,37 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
         let pad_top = 4.2_f32;
         let pad_bot = 3.2_f32;
         let title_h = 4.8_f32;
-        let body_h = (body_chunks.len().max(1) as f32) * line_leading;
-        let box_h = pad_top + title_h + body_h + pad_bot;
-        let box_top = y + 2.0;
-        let box_bot = box_top - box_h;
-        if box_bot >= footer_band_h + 6.0 {
+        let min_body_lines = 1usize;
+        let min_box_h =
+            pad_top + title_h + (min_body_lines as f32) * line_leading + pad_bot;
+
+        let mut remaining: &[String] = &body_chunks;
+        let mut first_segment = true;
+        while first_segment || !remaining.is_empty() {
+            // Place minimale : titre + au moins une ligne de corps.
+            if y + 2.0 - min_box_h < footer_band_h + 6.0 {
+                draw_footer(&layer, page_idx, &format!("{page_idx}/+"));
+                start_page(&mut layer, &doc, &mut page_idx, &mut y, false)?;
+            }
+
+            let box_top = y + 2.0;
+            let avail_body =
+                (box_top - (footer_band_h + 6.0) - pad_top - pad_bot - title_h).max(line_leading);
+            let max_lines = ((avail_body / line_leading).floor() as usize).max(1);
+            let take = if remaining.is_empty() {
+                0
+            } else {
+                remaining.len().min(max_lines)
+            };
+            let segment = if take == 0 {
+                &[][..]
+            } else {
+                &remaining[..take]
+            };
+            let body_h = (segment.len().max(1) as f32) * line_leading;
+            let box_h = pad_top + title_h + body_h + pad_bot;
+            let box_bot = box_top - box_h;
+
             fill_rect(
                 &layer,
                 margin_l,
@@ -3360,7 +3409,7 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
             let mut ty = box_top - pad_top - 1.5;
             layer.use_text(title, 7.5, Mm(margin_l + pad_x), Mm(ty), &font_bold);
             ty -= title_h;
-            for chunk in &body_chunks {
+            for chunk in segment {
                 layer.use_text(
                     ascii_safe(chunk),
                     7.5,
@@ -3371,6 +3420,16 @@ fn render_commercial_pdf(doc_title: &str, spec: &CommercialPdf<'_>, path: &Path)
                 ty -= line_leading;
             }
             y = box_bot - 4.0;
+            remaining = if take == 0 {
+                &[]
+            } else {
+                &remaining[take..]
+            };
+            first_segment = false;
+            if !remaining.is_empty() {
+                draw_footer(&layer, page_idx, &format!("{page_idx}/+"));
+                start_page(&mut layer, &doc, &mut page_idx, &mut y, false)?;
+            }
         }
     }
     layer.set_fill_color(ink_color());
@@ -4549,6 +4608,149 @@ mod tests {
         assert!(
             !text.contains(collapsed),
             "notes must keep line breaks (found collapsed run) in {text}"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
+    }
+
+    #[test]
+    fn invoice_pdf_includes_line_detail_like_preview() {
+        // SC-137 : titre + détail de ligne visibles dans l’aperçu live et le PDF.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("line-detail.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-03".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: None,
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines: vec![InvoiceLineInput {
+                    label: "Contrat maintenance annuelle".into(),
+                    description: Some(
+                        "Visites periodiques\nRapport d'intervention\n\nPieces detachees exclues"
+                            .into(),
+                    ),
+                    quantity_milli: 1000,
+                    unit: "u".into(),
+                    unit_price_cents: 120_000,
+                    ht_cents: 120_000,
+                    vat_rate_bp: 2000,
+                    vat_code: Some("T20C".into()),
+                    account_number: "706".into(),
+                    analytic_code: None,
+                }],
+            },
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let pdf = dir.path().join("facture-line-detail.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Contrat maintenance annuelle"),
+            "missing line title in {text}"
+        );
+        assert!(
+            text.contains("Visites periodiques"),
+            "missing detail line 1 in {text}"
+        );
+        assert!(
+            text.contains("Rapport d'intervention"),
+            "missing detail line 2 in {text}"
+        );
+        assert!(
+            text.contains("Pieces detachees exclues"),
+            "missing detail line 3 in {text}"
+        );
+        assert_commercial_pdf_adobe_safe(&pdf);
+    }
+
+    #[test]
+    fn invoice_pdf_notes_still_drawn_when_page_is_crowded() {
+        // SC-137 : ancien rendu omettait silencieusement le cadre
+        // « Conditions de facturation » si box_bot < pied de page.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("notes-crowded.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let notes = "Paiement a 45 jours fin de mois.\n\nPenalites de retard : taux legal.\nEscompte pour paiement anticipe : neant.\nIndemnite forfaitaire de 40 euros.\nClause de reserve de propriete.";
+        let mut lines = Vec::new();
+        for i in 1..=12 {
+            lines.push(InvoiceLineInput {
+                label: format!("Poste technique titre {i}"),
+                description: Some(format!(
+                    "Detail intervention {i} ligne A\nDetail intervention {i} ligne B\nDetail intervention {i} ligne C"
+                )),
+                quantity_milli: 1000,
+                unit: "u".into(),
+                unit_price_cents: 10_000,
+                ht_cents: 10_000,
+                vat_rate_bp: 2000,
+                vat_code: Some("T20C".into()),
+                account_number: "706".into(),
+                analytic_code: None,
+            });
+        }
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-04".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: Some(notes.into()),
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines,
+            },
+        )
+        .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let pdf = dir.path().join("facture-notes-crowded.pdf");
+        export_invoice_pdf(&conn, issued.id, &pdf).unwrap();
+        let text = pdf_extract::extract_text(&pdf).expect("extract pdf text");
+        assert!(
+            text.contains("Conditions de facturation"),
+            "missing conditions title in {text}"
+        );
+        assert!(
+            text.contains("Paiement a 45 jours fin de mois."),
+            "missing notes body in {text}"
+        );
+        assert!(
+            text.contains("Clause de reserve de propriete."),
+            "missing notes tail in {text}"
+        );
+        assert!(
+            text.contains("Detail intervention 12 ligne C"),
+            "missing crowded line detail in {text}"
         );
         assert_commercial_pdf_adobe_safe(&pdf);
     }
