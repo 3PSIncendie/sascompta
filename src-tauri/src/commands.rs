@@ -1277,3 +1277,47 @@ pub fn dismiss_proposal(
     db::with_conn(&state, |c| db::proposals::dismiss_proposal(c, id, &reason))
         .map_err(map_err)
 }
+
+// —— Cerveau comptable (chat + réglages LLM) ——————————————————————————————
+
+#[tauri::command]
+pub fn get_brain_settings(state: State<'_, AppState>) -> Result<BrainSettings, String> {
+    db::with_conn(&state, db::brain::get_brain_settings).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_brain_settings(
+    state: State<'_, AppState>,
+    input: BrainSettingsInput,
+) -> Result<BrainSettings, String> {
+    db::with_conn(&state, |c| db::brain::set_brain_settings(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_brain_context(state: State<'_, AppState>) -> Result<BrainWorkspaceContext, String> {
+    db::with_conn(&state, db::brain::build_workspace_context).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_brain_messages(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+) -> Result<Vec<BrainMessage>, String> {
+    db::with_conn(&state, |c| db::brain::list_brain_messages(c, limit)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_brain_messages(state: State<'_, AppState>) -> Result<(), String> {
+    db::with_conn(&state, db::brain::clear_brain_messages).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn send_brain_message(
+    state: State<'_, AppState>,
+    content: String,
+    mode: Option<String>,
+) -> Result<BrainChatResult, String> {
+    let mode = mode.unwrap_or_else(|| "text".into());
+    db::with_conn(&state, |c| db::brain::send_brain_message(c, &content, &mode))
+        .map_err(map_err)
+}

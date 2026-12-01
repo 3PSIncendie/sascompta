@@ -289,6 +289,12 @@ fn resolve_stale_open(conn: &Connection, active_keys: &[String]) -> DbResult<()>
         if active_keys.iter().any(|k| k == &p.provenance_key) {
             continue;
         }
+        // Conseils cerveau : pas issus d’un capteur — restent jusqu’à HITL
+        if p.proposal_type == "brain_advice"
+            || p.provenance_key.starts_with("brain:")
+        {
+            continue;
+        }
         // Source disparue (import confirmé, VTE postée, etc.) → clôturer sans bruit
         conn.execute(
             "UPDATE proposal SET status = 'accepted', resolved_at = ?1, updated_at = ?1
@@ -953,6 +959,63 @@ fn sync_integrity_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRe
     Ok(())
 }
 
+/// Santé ledger exposée au cerveau (résumé contexte, pas de mutation).
+pub fn ledger_health_public(conn: &Connection) -> DbResult<LedgerHealth> {
+    ledger_health(conn)
+}
+
+pub struct AdvisoryProposalInput {
+    pub title: String,
+    pub rationale: String,
+    pub rationale_detail: Option<String>,
+    pub domain: String,
+    pub nav_target: Option<String>,
+    pub confidence: String,
+    pub provenance_key: String,
+    pub impact: Value,
+}
+
+/// Proposition de conseil (cerveau) — Accepter = ack HITL, zéro écriture.
+pub fn upsert_advisory_proposal(
+    conn: &Connection,
+    input: AdvisoryProposalInput,
+) -> DbResult<Proposal> {
+    let domain = match input.domain.as_str() {
+        "import" | "billing" | "hr" | "deadline" | "integrity" | "advice" => {
+            input.domain.clone()
+        }
+        _ => "advice".into(),
+    };
+    let confidence = match input.confidence.as_str() {
+        "high" | "medium" | "low" => input.confidence.clone(),
+        _ => "medium".into(),
+    };
+    let seed = ProposalSeed {
+        proposal_type: "brain_advice".into(),
+        title: input.title,
+        rationale: input.rationale,
+        rationale_detail: input.rationale_detail,
+        impact: input.impact,
+        confidence,
+        provenance: "Cerveau comptable".into(),
+        provenance_key: input.provenance_key,
+        domain,
+        payload: json!({ "source": "brain", "hitlOnly": true }),
+        nav_target: input.nav_target,
+        risk_if_ignored: Some(
+            "Conseil non traité — aucune écriture automatique, mais l’action métier peut rester en retard."
+                .into(),
+        ),
+    };
+    upsert_open_proposal(conn, &seed)?;
+    let id: i64 = conn.query_row(
+        "SELECT id FROM proposal WHERE provenance_key = ?1",
+        params![seed.provenance_key],
+        |r| r.get(0),
+    )?;
+    get_proposal(conn, id)
+}
+
 fn ledger_health(conn: &Connection) -> DbResult<LedgerHealth> {
     let draft_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM entry WHERE status = 'draft'",
@@ -1192,6 +1255,13 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
                 return Err("Intégrité : pas d’auto".into());
             }
             // Accepter = dirigent a pris connaissance / va traiter dans l’écran métier
+            Ok(())
+        }
+        "brain_advice" => {
+            // Conseil cerveau : ack seulement — jamais de mutation ledger / envoi
+            if auto {
+                return Err("Conseil cerveau : pas d’auto".into());
+            }
             Ok(())
         }
         other => Err(format!("Type de proposition non géré : {other}").into()),

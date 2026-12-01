@@ -6,6 +6,7 @@ import { WelcomeScreen } from "./screens/WelcomeScreen";
 import { HomeScreen } from "./screens/HomeScreen";
 import { GuideScreen } from "./screens/GuideScreen";
 import { MaSasScreen } from "./screens/MaSasScreen";
+import { BrainScreen } from "./screens/BrainScreen";
 import { ChartScreen } from "./screens/ChartScreen";
 import { JournalsScreen } from "./screens/JournalsScreen";
 import { EntriesScreen } from "./screens/EntriesScreen";
@@ -29,6 +30,7 @@ import type { NavId, WorkspaceInfo } from "./lib/types";
 const PREVIEW_NAV_IDS: NavId[] = [
   "accueil",
   "guide",
+  "cerveau",
   "ma-sas",
   "plan",
   "journaux",
@@ -139,6 +141,9 @@ export default function App() {
       )}
       {nav === "guide" && (
         <GuideScreen workspace={workspace} onNavigate={setNav} />
+      )}
+      {nav === "cerveau" && (
+        <BrainScreen workspace={workspace} onNavigate={setNav} />
       )}
       {nav === "ma-sas" && (
         <MaSasScreen

@@ -119,6 +119,8 @@ export function domainLabelFr(domain: string): string {
       return "Échéance";
     case "integrity":
       return "Intégrité";
+    case "advice":
+      return "Conseil";
     default:
       return domain;
   }
@@ -142,6 +144,7 @@ export function prioritizeProposals(
       billing: 2,
       hr: 3,
       deadline: 4,
+      advice: 5,
     };
     const confRank: Record<string, number> = {
       low: 0,

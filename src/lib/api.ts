@@ -64,6 +64,13 @@ import type {
   DocumentImport,
 } from "./documentImport";
 import type { Proposal, ProposalInbox } from "./proposals";
+import type {
+  BrainChatResult,
+  BrainMessage,
+  BrainSettings,
+  BrainSettingsInput,
+  BrainWorkspaceContext,
+} from "./brain";
 
 export const api = {
   listKnownWorkspaces: () => invoke<KnownWorkspace[]>("list_known_workspaces"),
@@ -426,4 +433,17 @@ export const api = {
     invoke<Proposal>("snooze_proposal", { id, until }),
   dismissProposal: (id: number, reason: string) =>
     invoke<Proposal>("dismiss_proposal", { id, reason }),
+
+  getBrainSettings: () => invoke<BrainSettings>("get_brain_settings"),
+  setBrainSettings: (input: BrainSettingsInput) =>
+    invoke<BrainSettings>("set_brain_settings", { input }),
+  getBrainContext: () => invoke<BrainWorkspaceContext>("get_brain_context"),
+  listBrainMessages: (limit?: number | null) =>
+    invoke<BrainMessage[]>("list_brain_messages", { limit: limit ?? null }),
+  clearBrainMessages: () => invoke<void>("clear_brain_messages"),
+  sendBrainMessage: (content: string, mode?: string | null) =>
+    invoke<BrainChatResult>("send_brain_message", {
+      content,
+      mode: mode ?? "text",
+    }),
 };

@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod billing;
+pub mod brain;
 pub mod chart;
 pub mod closing;
 pub mod documents;
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 23;
+pub const SCHEMA_VERSION: i32 = 24;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -194,6 +195,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     einvoice::migrate_einvoice(conn)?;
     documents::migrate_documents(conn)?;
     proposals::migrate_proposals(conn)?;
+    brain::migrate_brain(conn)?;
 
     let version: i32 = conn
         .query_row(
@@ -224,6 +226,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v21 = réouverture de tous les exercices (import 2026 / stance « tous ouverts »)
     // v22 = affacturage factures (payment.fee_cents / fee_account / cession_entry_id)
     // v23 = propositions inbox + autonomie L0–L2 (Phase A comptable privé)
+    // v24 = cerveau chat (messages locaux + réglages LLM chiffrés)
 
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
     documents::backfill_imported_customer_invoices(conn)?;
