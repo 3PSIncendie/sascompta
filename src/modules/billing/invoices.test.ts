@@ -5,7 +5,9 @@ import {
   defaultAccountForKind,
   defaultInvoiceDueDate,
   emptyDraftLine,
+  filterInvoicesForExercice,
   invoiceSourceHint,
+  invoiceVisibleForExercice,
   isImportedInvoice,
   kindLabel,
   previewInvoices,
@@ -57,6 +59,48 @@ describe("billing invoices helpers", () => {
     expect(defaultInvoiceDueDate("2026-02-10")).toBe("2026-04-14");
     expect(defaultInvoiceDueDate("")).toBe("");
     expect(defaultInvoiceDueDate("nope")).toBe("");
+  });
+
+  it("filtre payées par exercice (issueDate)", () => {
+    const fy2026 = {
+      startDate: "2026-01-01",
+      endDate: "2026-12-31",
+    };
+    const fy2024 = {
+      startDate: "2024-01-01",
+      endDate: "2024-12-31",
+    };
+    expect(
+      invoiceVisibleForExercice(
+        { status: "issued", issueDate: "2024-06-01" },
+        fy2026,
+      ),
+    ).toBe(true);
+    expect(
+      invoiceVisibleForExercice(
+        { status: "paid", issueDate: "2024-06-01" },
+        fy2026,
+      ),
+    ).toBe(false);
+    expect(
+      invoiceVisibleForExercice(
+        { status: "paid", issueDate: "2024-06-01" },
+        fy2024,
+      ),
+    ).toBe(true);
+    expect(
+      invoiceVisibleForExercice(
+        { status: "paid", issueDate: "2026-03-01" },
+        fy2026,
+      ),
+    ).toBe(true);
+
+    const preview = previewInvoices();
+    const in2026 = filterInvoicesForExercice(preview, fy2026);
+    expect(in2026.some((i) => i.number === "FAC-2024-12")).toBe(false);
+    expect(in2026.some((i) => i.status === "draft")).toBe(true);
+    const in2024 = filterInvoicesForExercice(preview, fy2024);
+    expect(in2024.some((i) => i.number === "FAC-2024-12")).toBe(true);
   });
 
   it("buildInvoiceCreateInput", () => {

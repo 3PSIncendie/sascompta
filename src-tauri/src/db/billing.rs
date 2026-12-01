@@ -1241,6 +1241,32 @@ pub fn list_invoices(conn: &Connection) -> DbResult<Vec<Invoice>> {
     Ok(out)
 }
 
+/// Liste Factures pour un exercice : toutes les non-payées (tous exercices)
+/// + les payées dont `issue_date` tombe dans l’exercice sélectionné.
+///
+/// Les factures payées des autres exercices restent accessibles en changeant
+/// d’exercice (UI « exercices précédents »).
+pub fn list_invoices_for_exercice(
+    conn: &Connection,
+    fiscal_year_id: i64,
+) -> DbResult<Vec<Invoice>> {
+    let fy = super::closing::fiscal_year_by_id(conn, fiscal_year_id)?;
+    let mut stmt = conn.prepare(&format!(
+        "{INVOICE_SELECT}
+         WHERE i.status != 'paid'
+            OR (i.issue_date >= ?1 AND i.issue_date <= ?2)
+         ORDER BY i.issue_date DESC, i.id DESC"
+    ))?;
+    let rows = stmt.query_map(params![fy.start_date, fy.end_date], map_invoice_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let mut inv = row?;
+        inv.lines = load_invoice_lines(conn, inv.id)?;
+        out.push(inv);
+    }
+    Ok(out)
+}
+
 fn sequence_kind_for_invoice(_kind: &str) -> &'static str {
     // Une seule série annuelle pour toutes les factures (format FAAAA-MMNN).
     "FACT"
@@ -5285,5 +5311,112 @@ mod tests {
             )
             .unwrap();
         assert_eq!(old, "2026-10-0041");
+    }
+
+    #[test]
+    fn list_invoices_for_exercice_scopes_paid_by_issue_date() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fy-list.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        super::closing::ensure_open_fiscal_years_for_import(&conn, "2024-06-15").unwrap();
+        let fy2026 = super::closing::current_fiscal_year(&conn).unwrap();
+        assert_eq!(fy2026.label, "2026");
+        let fy2024 = super::closing::open_fy_covering_date(&conn, "2024-06-15")
+            .unwrap()
+            .expect("exercice 2024");
+
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let mk = |issue: &str, piece: &str| {
+            create_invoice(
+                &conn,
+                &CreateInvoiceInput {
+                    kind: "standard".into(),
+                    third_party_id: client_id,
+                    quote_id: None,
+                    parent_invoice_id: None,
+                    issue_date: issue.into(),
+                    due_date: None,
+                    service_date: None,
+                    vat_mode: "normale".into(),
+                    notes: Some(piece.into()),
+                    legal_mentions: None,
+                    purchase_order_number: None,
+                    lines: vec![InvoiceLineInput {
+                        label: piece.into(),
+                        description: None,
+                        quantity_milli: 1000,
+                        unit: "u".into(),
+                        unit_price_cents: 1_000,
+                        ht_cents: 1_000,
+                        vat_rate_bp: 2000,
+                        vat_code: Some("T20C".into()),
+                        account_number: "706".into(),
+                        analytic_code: None,
+                    }],
+                },
+            )
+            .unwrap()
+        };
+
+        let paid_2024 = mk("2024-06-15", "PAID-2024");
+        let unpaid_2024 = mk("2024-07-01", "OPEN-2024");
+        let paid_2026 = mk("2026-03-10", "PAID-2026");
+
+        for id in [paid_2024.id, unpaid_2024.id, paid_2026.id] {
+            conn.execute(
+                "UPDATE invoice SET status = 'issued', number = printf('T-%d', id) WHERE id = ?1",
+                params![id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "UPDATE invoice SET status = 'paid', paid_cents = ttc_cents WHERE id IN (?1, ?2)",
+            params![paid_2024.id, paid_2026.id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE invoice SET status = 'issued', paid_cents = 0 WHERE id = ?1",
+            params![unpaid_2024.id],
+        )
+        .unwrap();
+
+        let for_2026 = list_invoices_for_exercice(&conn, fy2026.id).unwrap();
+        let ids_2026: Vec<i64> = for_2026.iter().map(|i| i.id).collect();
+        assert!(
+            ids_2026.contains(&paid_2026.id),
+            "payée 2026 visible sur exercice courant"
+        );
+        assert!(
+            ids_2026.contains(&unpaid_2024.id),
+            "impayée 2024 toujours visible"
+        );
+        assert!(
+            !ids_2026.contains(&paid_2024.id),
+            "payée 2024 masquée sur exercice 2026"
+        );
+
+        let for_2024 = list_invoices_for_exercice(&conn, fy2024.id).unwrap();
+        let ids_2024: Vec<i64> = for_2024.iter().map(|i| i.id).collect();
+        assert!(
+            ids_2024.contains(&paid_2024.id),
+            "payée 2024 visible via exercice précédent"
+        );
+        assert!(
+            ids_2024.contains(&unpaid_2024.id),
+            "impayée reste visible sur 2024"
+        );
+        assert!(
+            !ids_2024.contains(&paid_2026.id),
+            "payée 2026 masquée hors de son exercice"
+        );
     }
 }

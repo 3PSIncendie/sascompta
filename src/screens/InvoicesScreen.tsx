@@ -25,6 +25,7 @@ import {
   canUnvalidateInvoice,
   defaultAccountForKind,
   defaultInvoiceDueDate,
+  filterInvoicesForExercice,
   invoiceSourceHint,
   invoiceToDraftLines,
   isImportedInvoice,
@@ -50,6 +51,7 @@ import {
 import { LabelWithHelp } from "../components/FieldHelp";
 import type {
   BillingVatMode,
+  FiscalYear,
   Invoice,
   InvoiceKind,
   NavId,
@@ -70,16 +72,20 @@ const PREVIEW_EDIT =
 
 export function InvoicesScreen({
   organization,
+  fiscalYear,
   onOrganizationChange,
   onNavigate,
 }: {
   organization: Organization;
+  fiscalYear: FiscalYear;
   onOrganizationChange?: (organization: Organization) => void;
   onNavigate?: (id: NavId) => void;
 }) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [customers, setCustomers] = useState<ThirdParty[]>([]);
   const [vatCodes, setVatCodes] = useState<VatCode[]>([]);
+  const [fiscalYears, setFiscalYears] = useState<FiscalYear[]>([fiscalYear]);
+  const [selectedFyId, setSelectedFyId] = useState(fiscalYear.id);
   const [mode, setMode] = useState<Mode>(PREVIEW_EDIT ? "edit" : "list");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -130,10 +136,38 @@ export function InvoicesScreen({
     [vatCodes, vatMode],
   );
 
-  async function refresh() {
+  const selectedFy = useMemo(
+    () => fiscalYears.find((y) => y.id === selectedFyId) ?? fiscalYear,
+    [fiscalYear, fiscalYears, selectedFyId],
+  );
+
+  const isCurrentExercice = selectedFy.id === fiscalYear.id;
+
+  async function refresh(fyId = selectedFyId) {
     setError(null);
     if (PREVIEW || !isTauriRuntime()) {
-      setInvoices(previewInvoices());
+      const previewYears: FiscalYear[] = [
+        {
+          id: 1,
+          label: "2026",
+          startDate: "2026-01-01",
+          endDate: "2026-12-31",
+          status: "open",
+        },
+        {
+          id: 2,
+          label: "2024",
+          startDate: "2024-01-01",
+          endDate: "2024-12-31",
+          status: "open",
+        },
+      ];
+      setFiscalYears(previewYears);
+      const fy =
+        previewYears.find((y) => y.id === fyId) ??
+        previewYears[0] ??
+        fiscalYear;
+      setInvoices(filterInvoicesForExercice(previewInvoices(), fy));
       setCustomers([
         {
           id: 3,
@@ -185,11 +219,16 @@ export function InvoicesScreen({
       return;
     }
     try {
-      const [inv, tiers, codes] = await Promise.all([
-        api.listInvoices(),
+      const [inv, tiers, codes, years] = await Promise.all([
+        api.listInvoices(fyId),
         api.listThirdParties(),
         api.listVatCodes(),
+        api.listFiscalYears(),
       ]);
+      const sorted = [...years].sort((a, b) =>
+        b.startDate.localeCompare(a.startDate),
+      );
+      setFiscalYears(sorted.length ? sorted : [fiscalYear]);
       setInvoices(inv);
       setCustomers(tiers.filter((t) => t.kind === "customer" && t.active));
       setVatCodes(codes.filter((c) => c.active));
@@ -199,8 +238,13 @@ export function InvoicesScreen({
   }
 
   useEffect(() => {
-    void refresh();
-  }, []);
+    setSelectedFyId(fiscalYear.id);
+  }, [fiscalYear.id]);
+
+  useEffect(() => {
+    void refresh(selectedFyId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload on exercice switch
+  }, [selectedFyId]);
 
   /** Quand le catalogue TVA arrive, aligne les codes hors régime (création précoce). */
   useEffect(() => {
@@ -1086,6 +1130,39 @@ export function InvoicesScreen({
           </button>
         </div>
       </header>
+
+      <div className="toolbar" style={{ marginBottom: "0.75rem" }}>
+        <label>
+          Exercice
+          <select
+            value={selectedFyId}
+            onChange={(e) => setSelectedFyId(Number(e.target.value))}
+            aria-label="Exercice des factures payées"
+          >
+            {fiscalYears.map((y) => (
+              <option key={y.id} value={y.id}>
+                {y.label}
+                {y.id === fiscalYear.id ? " (courant)" : ""}
+                {y.status !== "open" ? ` — ${y.status}` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="muted small">
+          {isCurrentExercice
+            ? "Payées : exercice courant uniquement. Impayées : tous exercices. Accès aux exercices précédents via le sélecteur."
+            : `Exercice ${selectedFy.label} — factures payées de cette période (+ impayées tous exercices).`}
+        </span>
+        {!isCurrentExercice ? (
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => setSelectedFyId(fiscalYear.id)}
+          >
+            Revenir à l’exercice courant
+          </button>
+        ) : null}
+      </div>
 
       <ol className="flow-steps" aria-label="Parcours facture">
         <li>

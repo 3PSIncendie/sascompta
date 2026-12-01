@@ -624,7 +624,7 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                 </label>
 
                 <label>
-                  Date
+                  Date facture / pièce
                   <input
                     type="date"
                     value={form.entryDate}
@@ -632,7 +632,13 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                     onChange={(e) =>
                       setForm({ ...form, entryDate: e.target.value })
                     }
+                    required
                   />
+                  <span className="field-hint">
+                    {selected.extraction?.issueDate
+                      ? "Date lue sur le document — classe l’import dans l’exercice concerné."
+                      : "Aucune date lue sur le PDF : saisissez la date figurant sur la pièce (pas la date d’import)."}
+                  </span>
                 </label>
 
                 <label>

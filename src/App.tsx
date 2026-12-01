@@ -177,6 +177,7 @@ export default function App() {
       {nav === "factures" && (
         <InvoicesScreen
           organization={workspace.organization}
+          fiscalYear={workspace.fiscalYear}
           onOrganizationChange={(organization) =>
             setWorkspace((w) => (w ? { ...w, organization } : w))
           }

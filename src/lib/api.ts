@@ -234,7 +234,11 @@ export const api = {
   exportQuotePdf: (id: number, path: string) =>
     invoke<void>("export_quote_pdf", { id, path }),
 
-  listInvoices: () => invoke<Invoice[]>("list_invoices"),
+  /** Sans `fiscalYearId` : toutes les factures. Avec id : payées limitées à l’exercice. */
+  listInvoices: (fiscalYearId?: number | null) =>
+    invoke<Invoice[]>("list_invoices", {
+      fiscalYearId: fiscalYearId ?? null,
+    }),
   getInvoice: (id: number) => invoke<Invoice>("get_invoice", { id }),
   createInvoice: (input: CreateInvoiceInput) =>
     invoke<Invoice>("create_invoice", { input }),
