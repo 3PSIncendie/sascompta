@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import {
   buildDeadlines,
+  deadlinePrepareLabel,
+  deadlinePrepareNav,
   formatDueLabel,
   urgentDeadlines,
   type DeadlineItem,
@@ -9,7 +11,7 @@ import {
   dismissReminder,
   loadGuideProgress,
 } from "../lib/guideProgress";
-import type { WorkspaceInfo } from "../lib/types";
+import type { NavId, WorkspaceInfo } from "../lib/types";
 
 function todayYmd(): string {
   const d = new Date();
@@ -23,9 +25,15 @@ function todayYmd(): string {
 type Props = {
   workspace: WorkspaceInfo;
   variant?: "banner" | "panel";
+  /** CTA « Préparer » → écran métier (agenda Phase B). */
+  onNavigate?: (id: NavId) => void;
 };
 
-export function DeadlineReminders({ workspace, variant = "panel" }: Props) {
+export function DeadlineReminders({
+  workspace,
+  variant = "panel",
+  onNavigate,
+}: Props) {
   const today = todayYmd();
   const [progress, setProgress] = useState(() =>
     loadGuideProgress(workspace.path),
@@ -52,34 +60,46 @@ export function DeadlineReminders({ workspace, variant = "panel" }: Props) {
 
   if (variant === "banner") {
     if (urgent.length === 0) return null;
+    const top = urgent[0];
     return (
       <div className="deadline-banner" role="status">
         <div className="deadline-banner-copy">
           <strong>Rappel déclaration</strong>
           <span>
-            {urgent[0].title} — {urgent[0].dueDate} (
-            {formatDueLabel(today, urgent[0].dueDate)})
+            {top.title} — {top.dueDate} ({formatDueLabel(today, top.dueDate)})
           </span>
         </div>
-        <button
-          type="button"
-          className="ghost"
-          onClick={() => onDismiss(urgent[0].id)}
-        >
-          Masquer
-        </button>
+        <div className="deadline-banner-actions">
+          {onNavigate && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => onNavigate(deadlinePrepareNav(top.kind))}
+            >
+              {deadlinePrepareLabel(top.kind)}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => onDismiss(top.id)}
+          >
+            Masquer
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
-    <section className="deadline-panel">
+    <section className="deadline-panel" aria-label="Agenda des échéances">
       <header className="deadline-panel-head">
         <div>
-          <h2>Échéances</h2>
+          <h2>Agenda des échéances</h2>
           <p className="hint">
-            Calendrier local indicatif (TVA, clôture, dépôt). Vérifiez toujours
-            le calendrier officiel des impôts / greffe.
+            Calendrier local indicatif (TVA, DSN, clôture, e-facture). «
+            Préparer » ouvre le dossier brouillon déjà disponible dans l’app —
+            vérifiez toujours le calendrier officiel.
           </p>
         </div>
       </header>
@@ -90,6 +110,11 @@ export function DeadlineReminders({ workspace, variant = "panel" }: Props) {
             item={item}
             today={today}
             onDismiss={() => onDismiss(item.id)}
+            onPrepare={
+              onNavigate
+                ? () => onNavigate(deadlinePrepareNav(item.kind))
+                : undefined
+            }
           />
         ))}
       </ol>
@@ -104,21 +129,30 @@ function DeadlineRow({
   item,
   today,
   onDismiss,
+  onPrepare,
 }: {
   item: DeadlineItem;
   today: string;
   onDismiss: () => void;
+  onPrepare?: () => void;
 }) {
   return (
     <li className={`deadline-item severity-${item.severity}`}>
       <div>
-        <span className={`deadline-kind kind-${item.kind}`}>{labelKind(item.kind)}</span>
+        <span className={`deadline-kind kind-${item.kind}`}>
+          {labelKind(item.kind)}
+        </span>
         <strong>{item.title}</strong>
         <p>{item.detail}</p>
       </div>
       <div className="deadline-meta">
         <time dateTime={item.dueDate}>{item.dueDate}</time>
         <span>{formatDueLabel(today, item.dueDate)}</span>
+        {onPrepare && (
+          <button type="button" className="secondary" onClick={onPrepare}>
+            {deadlinePrepareLabel(item.kind)}
+          </button>
+        )}
         <button type="button" className="ghost" onClick={onDismiss}>
           OK
         </button>
@@ -131,6 +165,8 @@ function labelKind(kind: DeadlineItem["kind"]): string {
   switch (kind) {
     case "tva":
       return "TVA";
+    case "dsn":
+      return "DSN";
     case "cloture":
       return "Clôture";
     case "ag":

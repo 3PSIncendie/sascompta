@@ -772,7 +772,33 @@ fn build_deadline_seeds(today: &str, fy_end: &str, vat_regime: &str) -> Vec<Dead
         });
     }
 
+    // DSN mensuelle indicative (~5 du mois) — export assisté Paie, pas de dépôt live.
+    let dsn_due = next_monthly_dsn_due(today);
+    items.push(DeadlineSeed {
+        id: format!("dsn-m-{dsn_due}"),
+        kind: "dsn".into(),
+        proposal_type: "prepare_dsn".into(),
+        title: "Préparer la DSN mensuelle".into(),
+        due_date: dsn_due.clone(),
+        detail: "Export DSN-oriented depuis Paie (bulletins validés). Dépôt = hors app."
+            .into(),
+        severity: severity_for(today, &dsn_due),
+        nav: "paie".into(),
+    });
+
     if let Some((y, m, d)) = parse_ymd(fy_end) {
+        let cloture_due = fy_end.to_string();
+        items.push(DeadlineSeed {
+            id: format!("cloture-{cloture_due}"),
+            kind: "cloture".into(),
+            proposal_type: "close_checklist".into(),
+            title: "Préparer la clôture d’exercice".into(),
+            due_date: cloture_due.clone(),
+            detail: "Checklist Clôture & FEC une fois les écritures à jour.".into(),
+            severity: severity_for(today, &cloture_due),
+            nav: "cloture".into(),
+        });
+
         let ag = add_months(y, m, d, 6);
         let depot = add_months(y, m, d, 7);
         let ag_due = format!("{:04}-{:02}-{:02}", ag.0, ag.1, ag.2);
@@ -798,6 +824,24 @@ fn build_deadline_seeds(today: &str, fy_end: &str, vat_regime: &str) -> Vec<Dead
             nav: "cloture".into(),
         });
     }
+
+    // E-facture — calendrier indicatif (aligné deadlines.ts)
+    if let Some((ty, _, _)) = parse_ymd(today) {
+        let receive_due = format!("{ty:04}-09-01");
+        items.push(DeadlineSeed {
+            id: format!("einvoice-receive-{receive_due}"),
+            kind: "einvoice".into(),
+            proposal_type: "einvoice_queue".into(),
+            title: "Préparer la phase e-facture".into(),
+            due_date: receive_due.clone(),
+            detail:
+                "Imports CII/UBL + file inbound. Dates ajustables Ma SAS ; pas une PDP."
+                    .into(),
+            severity: severity_for(today, &receive_due),
+            nav: "einvoice".into(),
+        });
+    }
+
     items
 }
 
@@ -846,6 +890,19 @@ fn next_monthly_vat_due(today: &str) -> String {
         format!("{:04}-01-19", y + 1)
     } else {
         format!("{:04}-{:02}-19", y, m + 1)
+    }
+}
+
+fn next_monthly_dsn_due(today: &str) -> String {
+    let Some((y, m, d)) = parse_ymd(today) else {
+        return today.to_string();
+    };
+    if d <= 5 {
+        format!("{:04}-{:02}-05", y, m)
+    } else if m == 12 {
+        format!("{:04}-01-05", y + 1)
+    } else {
+        format!("{:04}-{:02}-05", y, m + 1)
     }
 }
 
@@ -1264,8 +1321,9 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             billing::mark_reminder_sent(conn, rem_id)?;
             Ok(())
         }
-        "prepare_ca3" | "close_checklist" => {
-            // Phase A : accepter = accusé de prise en charge (dossier prêt = Phase C)
+        "prepare_ca3" | "prepare_dsn" | "close_checklist" | "einvoice_queue" => {
+            // Phase B : accepter = prise en charge ; Modifier / CTA Guide ouvre l’écran
+            // (packs période complets = Phase C).
             if auto {
                 return Err("Deadline : pas d’auto".into());
             }
@@ -1574,5 +1632,26 @@ mod tests {
         let inbox = sync_proposals(&conn).unwrap();
         assert_eq!(inbox.autonomy_level, "L1");
         assert!(inbox.health.ok || inbox.health.bilan_ecart_cents == 0);
+    }
+
+    #[test]
+    fn deadline_seeds_include_dsn_cloture_einvoice() {
+        let seeds = build_deadline_seeds("2026-08-20", "2026-12-31", "reel_mensuel");
+        let kinds: Vec<_> = seeds.iter().map(|s| s.kind.as_str()).collect();
+        assert!(kinds.contains(&"tva"));
+        assert!(kinds.contains(&"dsn"));
+        assert!(kinds.contains(&"cloture"));
+        assert!(kinds.contains(&"einvoice"));
+        assert!(kinds.contains(&"ag"));
+        assert!(kinds.contains(&"depot"));
+        let dsn = seeds.iter().find(|s| s.kind == "dsn").unwrap();
+        assert_eq!(dsn.proposal_type, "prepare_dsn");
+        assert_eq!(dsn.nav, "paie");
+        assert_eq!(dsn.due_date, "2026-09-05");
+        let cloture = seeds.iter().find(|s| s.kind == "cloture").unwrap();
+        assert_eq!(cloture.nav, "cloture");
+        let einv = seeds.iter().find(|s| s.kind == "einvoice").unwrap();
+        assert_eq!(einv.nav, "einvoice");
+        assert_eq!(einv.proposal_type, "einvoice_queue");
     }
 }

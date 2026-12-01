@@ -230,147 +230,23 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
       header={
         <section className="panel guide-hero-panel">
           <div className="guide-hero-copy">
-            <p className="eyebrow">Parcours débutant</p>
-            <h1>Comptabilité SAS, pas à pas</h1>
+            <p className="eyebrow">Agenda du dirigeant</p>
+            <h1>Échéances &amp; dossiers à préparer</h1>
             <p>
-              Cinq étapes pour démarrer sans jargon opaque : société, plan,
-              écritures, TVA, puis bilan. Chaque champ important a une aide « ?
-              ».
+              CA3, DSN, clôture, e-facture : l’agenda ouvre le brouillon déjà
+              disponible. Les 5 étapes débutant restent en bas si vous démarrez.
             </p>
-            <div className="guide-progress-bar" aria-hidden>
-              <div style={{ width: `${pct}%` }} />
-            </div>
-            <p className="hint">
-              {doneCount}/{GUIDE_STEPS.length} étapes cochées ({pct} %)
-            </p>
+            {doneCount < GUIDE_STEPS.length && (
+              <p className="hint">
+                Premiers pas : {doneCount}/{GUIDE_STEPS.length} étapes cochées (
+                {pct} %)
+              </p>
+            )}
           </div>
-          <ol className="guide-steps">
-            {GUIDE_STEPS.map((id, i) => {
-              const meta = STEP_META[id];
-              const done = progress.completed.includes(id);
-              return (
-                <li key={id}>
-                  <button
-                    type="button"
-                    className={[
-                      "guide-step-btn",
-                      step === id ? "active" : "",
-                      done ? "done" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    onClick={() => setStep(id)}
-                  >
-                    <span className="guide-step-num">{done ? "✓" : i + 1}</span>
-                    <span>
-                      <strong>{meta.title}</strong>
-                      <small>{meta.blurb}</small>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
         </section>
       }
     >
-      <section className="panel guide-body">
-        <header className="page-head">
-          <div>
-            <h2>
-              Étape {idx + 1} — {STEP_META[step].title}
-            </h2>
-            <p>{STEP_META[step].blurb}</p>
-          </div>
-          {STEP_META[step].nav && (
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => onNavigate(STEP_META[step].nav!)}
-            >
-              Ouvrir l’écran dédié
-            </button>
-          )}
-        </header>
-
-        {error && <div className="error">{error}</div>}
-
-        {step === "societe" && (
-          <SocieteStep workspace={workspace} onNavigate={onNavigate} />
-        )}
-        {step === "plan" && (
-          <PlanStep checks={checks} onNavigate={onNavigate} />
-        )}
-        {step === "ecritures" && (
-          <EcrituresStep
-            checks={checks}
-            busy={busy}
-            onSample={() => void createSampleSale()}
-            onNavigate={onNavigate}
-          />
-        )}
-        {step === "tva" && <TvaStep workspace={workspace} checks={checks} />}
-        {step === "bilan" && (
-          <BilanStep checks={checks} onNavigate={onNavigate} />
-        )}
-
-        <div
-          className={`guide-validation ${validation.ok ? "ok" : "wait"}`}
-          role="status"
-        >
-          {validation.message}
-        </div>
-
-        <div className="btn-row">
-          <button
-            type="button"
-            className="ghost"
-            disabled={idx === 0}
-            onClick={() => setStep(GUIDE_STEPS[idx - 1])}
-          >
-            Précédent
-          </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={!validation.ok}
-            onClick={completeCurrent}
-          >
-            {idx === GUIDE_STEPS.length - 1
-              ? "Terminer cette étape"
-              : "Valider et continuer"}
-          </button>
-          {idx < GUIDE_STEPS.length - 1 && (
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => setStep(GUIDE_STEPS[idx + 1])}
-            >
-              Passer pour l’instant
-            </button>
-          )}
-        </div>
-      </section>
-
-      <section className="panel guide-roadmap" aria-label="Modules à venir">
-        <h2>Ensuite : Commercial, E-facture, RH</h2>
-        <p>
-          La comptabilité reste le cœur. <strong>Commercial</strong> (devis /
-          factures) et <strong>RH</strong> (salariés, congés, paie simplifiée)
-          sont branchés. Relances, e-facture PDP et dépôt DSN restent dans les
-          jalons suivants.
-        </p>
-        <ul>
-          <li>Devis → factures → écritures VTE brouillon (relances bientôt)</li>
-          <li>
-            Factur-X local et file d’attente PDP (SasCompta n’est pas une PDP)
-          </li>
-          <li>
-            Salariés / contrats / congés / bulletins + OD paie — export
-            DSN-oriented assisté (dépôt = plus tard)
-          </li>
-        </ul>
-      </section>
+      <DeadlineReminders workspace={workspace} onNavigate={onNavigate} />
 
       {inboxTeaser.length > 0 && (
         <section className="panel guide-inbox-teaser" aria-label="À traiter">
@@ -378,8 +254,8 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
             <div>
               <h2>File live — à traiter</h2>
               <p className="muted">
-                Le parcours reste les 5 étapes débutant ; l’Accueil porte
-                l’agenda permanent du dirigeant.
+                Propositions prioritaires ; la revue complète reste sur
+                l’Accueil.
               </p>
             </div>
             <button type="button" onClick={() => onNavigate("accueil")}>
@@ -397,7 +273,145 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
         </section>
       )}
 
-      <DeadlineReminders workspace={workspace} />
+      <section className="panel guide-roadmap" aria-label="Modules opérationnels">
+        <h2>Cycle opérationnel</h2>
+        <p>
+          Commercial, e-facture locale et RH sont branchés. Cet agenda relie les
+          échéances aux écrans de préparation — les packs période complets
+          viennent ensuite (Phase C).
+        </p>
+        <ul>
+          <li>Devis → factures → VTE ; relances ; encaissements BQ</li>
+          <li>
+            Factur-X local + file PDP stub (SasCompta n’est pas une PDP)
+          </li>
+          <li>
+            Bulletins + OD paie + export DSN-oriented (dépôt = hors app)
+          </li>
+        </ul>
+      </section>
+
+      <details className="panel guide-beginner" open={doneCount < GUIDE_STEPS.length}>
+        <summary className="guide-beginner-summary">
+          <div>
+            <strong>Premiers pas (débutant)</strong>
+            <span className="hint">
+              {" "}
+              — {doneCount}/{GUIDE_STEPS.length} étapes · société, plan,
+              écritures, TVA, bilan
+            </span>
+          </div>
+          <div className="guide-progress-bar guide-progress-bar--inline" aria-hidden>
+            <div style={{ width: `${pct}%` }} />
+          </div>
+        </summary>
+
+        <ol className="guide-steps">
+          {GUIDE_STEPS.map((id, i) => {
+            const meta = STEP_META[id];
+            const done = progress.completed.includes(id);
+            return (
+              <li key={id}>
+                <button
+                  type="button"
+                  className={[
+                    "guide-step-btn",
+                    step === id ? "active" : "",
+                    done ? "done" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onClick={() => setStep(id)}
+                >
+                  <span className="guide-step-num">{done ? "✓" : i + 1}</span>
+                  <span>
+                    <strong>{meta.title}</strong>
+                    <small>{meta.blurb}</small>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+
+        <section className="guide-body">
+          <header className="page-head">
+            <div>
+              <h2>
+                Étape {idx + 1} — {STEP_META[step].title}
+              </h2>
+              <p>{STEP_META[step].blurb}</p>
+            </div>
+            {STEP_META[step].nav && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => onNavigate(STEP_META[step].nav!)}
+              >
+                Ouvrir l’écran dédié
+              </button>
+            )}
+          </header>
+
+          {error && <div className="error">{error}</div>}
+
+          {step === "societe" && (
+            <SocieteStep workspace={workspace} onNavigate={onNavigate} />
+          )}
+          {step === "plan" && (
+            <PlanStep checks={checks} onNavigate={onNavigate} />
+          )}
+          {step === "ecritures" && (
+            <EcrituresStep
+              checks={checks}
+              busy={busy}
+              onSample={() => void createSampleSale()}
+              onNavigate={onNavigate}
+            />
+          )}
+          {step === "tva" && <TvaStep workspace={workspace} checks={checks} />}
+          {step === "bilan" && (
+            <BilanStep checks={checks} onNavigate={onNavigate} />
+          )}
+
+          <div
+            className={`guide-validation ${validation.ok ? "ok" : "wait"}`}
+            role="status"
+          >
+            {validation.message}
+          </div>
+
+          <div className="btn-row">
+            <button
+              type="button"
+              className="ghost"
+              disabled={idx === 0}
+              onClick={() => setStep(GUIDE_STEPS[idx - 1])}
+            >
+              Précédent
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={!validation.ok}
+              onClick={completeCurrent}
+            >
+              {idx === GUIDE_STEPS.length - 1
+                ? "Terminer cette étape"
+                : "Valider et continuer"}
+            </button>
+            {idx < GUIDE_STEPS.length - 1 && (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setStep(GUIDE_STEPS[idx + 1])}
+              >
+                Passer pour l’instant
+              </button>
+            )}
+          </div>
+        </section>
+      </details>
     </PageChrome>
   );
 }

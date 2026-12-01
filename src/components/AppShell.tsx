@@ -15,7 +15,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: "accueil", label: "Accueil" },
       { id: "cerveau", label: "Cerveau" },
-      { id: "guide", label: "Parcours guidé" },
+      { id: "guide", label: "Agenda" },
       { id: "ma-sas", label: "Ma SAS" },
     ],
   },

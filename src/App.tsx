@@ -135,7 +135,13 @@ export default function App() {
       onClose={() => void handleClose()}
     >
       <UpdateChecker checkOnStartup variant="banner" />
-      {nav !== "guide" && <DeadlineReminders workspace={workspace} variant="banner" />}
+      {nav !== "guide" && (
+        <DeadlineReminders
+          workspace={workspace}
+          variant="banner"
+          onNavigate={setNav}
+        />
+      )}
       {nav === "accueil" && (
         <HomeScreen workspace={workspace} onNavigate={setNav} />
       )}

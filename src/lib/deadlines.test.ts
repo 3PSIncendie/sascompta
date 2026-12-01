@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDeadlines,
+  deadlinePrepareLabel,
+  deadlinePrepareNav,
   formatDueLabel,
+  nextMonthlyDsnDue,
   nextMonthlyVatDue,
   nextQuarterlyVatDue,
   urgentDeadlines,
@@ -17,6 +20,16 @@ describe("nextMonthlyVatDue", () => {
   });
 });
 
+describe("nextMonthlyDsnDue", () => {
+  it("reste sur le 5 du mois si on n’a pas dépassé", () => {
+    expect(nextMonthlyDsnDue("2026-05-03")).toBe("2026-05-05");
+  });
+
+  it("passe au mois suivant après le 5", () => {
+    expect(nextMonthlyDsnDue("2026-05-06")).toBe("2026-06-05");
+  });
+});
+
 describe("nextQuarterlyVatDue", () => {
   it("pointe vers l’échéance du trimestre en cours ou suivant", () => {
     // Q1 clôturé au 31/03 → échéance ~19/04
@@ -29,16 +42,17 @@ describe("nextQuarterlyVatDue", () => {
 });
 
 describe("buildDeadlines", () => {
-  it("inclut TVA, clôture, AG et dépôt", () => {
+  it("inclut TVA, DSN, clôture, AG, dépôt et e-facture", () => {
     const items = buildDeadlines({
       today: "2026-05-01",
       fiscalYearEnd: "2026-12-31",
       vatRegime: "reel_mensuel",
     });
     expect(items.map((i) => i.kind).sort()).toEqual(
-      ["ag", "cloture", "depot", "einvoice", "tva"].sort(),
+      ["ag", "cloture", "depot", "dsn", "einvoice", "tva"].sort(),
     );
     expect(items.find((i) => i.kind === "tva")?.dueDate).toBe("2026-05-19");
+    expect(items.find((i) => i.kind === "dsn")?.dueDate).toBe("2026-05-05");
   });
 
   it("signale les urgences", () => {
@@ -49,6 +63,23 @@ describe("buildDeadlines", () => {
     });
     const urgent = urgentDeadlines(items);
     expect(urgent.some((i) => i.kind === "tva")).toBe(true);
+  });
+});
+
+describe("deadlinePrepareNav / label", () => {
+  it("mappe chaque kind vers un écran métier", () => {
+    expect(deadlinePrepareNav("tva")).toBe("tva");
+    expect(deadlinePrepareNav("dsn")).toBe("paie");
+    expect(deadlinePrepareNav("cloture")).toBe("cloture");
+    expect(deadlinePrepareNav("ag")).toBe("cloture");
+    expect(deadlinePrepareNav("depot")).toBe("cloture");
+    expect(deadlinePrepareNav("einvoice")).toBe("einvoice");
+  });
+
+  it("libellés CTA métier", () => {
+    expect(deadlinePrepareLabel("tva")).toContain("CA3");
+    expect(deadlinePrepareLabel("dsn")).toContain("DSN");
+    expect(deadlinePrepareLabel("cloture")).toContain("clôture");
   });
 });
 
