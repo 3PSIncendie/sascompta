@@ -1456,6 +1456,12 @@ pub fn delete_invoice(conn: &Connection, id: i64) -> DbResult<()> {
     if existing.status != "draft" {
         return Err("Seules les factures brouillon peuvent être supprimées".into());
     }
+    if existing.number.is_some() {
+        return Err(
+            "Facture déjà numérotée — réémettez-la ou créez un avoir ; suppression interdite (intégrité de série)"
+                .into(),
+        );
+    }
     if let Some(entry_id) = existing.entry_id {
         let status: String = conn.query_row(
             "SELECT status FROM entry WHERE id = ?1",
@@ -1478,10 +1484,120 @@ pub fn delete_invoice(conn: &Connection, id: i64) -> DbResult<()> {
     Ok(())
 }
 
+/// Remet une facture émise / envoyée en brouillon éditable (dévalidation).
+///
+/// Règles d’intégrité :
+/// - refuse si paiement / affacturage enregistré ;
+/// - refuse si acompte ou avoir enfant non annulé ;
+/// - VTE **brouillon** : suppression ;
+/// - VTE **postée** : contrepassation (jamais de mute / delete FEC) puis détachement ;
+/// - conserve le numéro (`F…`) — pas de trou ni de réallocation.
+pub fn unvalidate_invoice(conn: &Connection, id: i64) -> DbResult<Invoice> {
+    let existing = get_invoice(conn, id)?;
+    match existing.status.as_str() {
+        "draft" => return Err("Facture déjà en brouillon".into()),
+        "cancelled" => {
+            return Err("Facture annulée — dévalidation impossible".into());
+        }
+        "partially_paid" | "paid" => {
+            return Err(
+                "Encaissement enregistré — contrepasses les écritures BQ / annule les paiements avant dévalidation"
+                    .into(),
+            );
+        }
+        "issued" | "sent" => {}
+        other => {
+            return Err(format!("Statut « {other} » non dévalidable").into());
+        }
+    }
+    if existing.paid_cents != 0 {
+        return Err(
+            "Montant payé non nul — traitez les encaissements avant dévalidation".into(),
+        );
+    }
+    let pay_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM payment WHERE invoice_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if pay_count > 0 {
+        return Err(
+            "Paiement(s) liés — contrepasses / retire les encaissements avant dévalidation"
+                .into(),
+        );
+    }
+    let child_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM invoice
+         WHERE parent_invoice_id = ?1 AND status != 'cancelled'",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if child_count > 0 {
+        return Err(
+            "Acompte(s) ou avoir(s) liés — traitez-les avant dévalidation".into(),
+        );
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    if let Some(entry_id) = existing.entry_id {
+        let status: String = tx.query_row(
+            "SELECT status FROM entry WHERE id = ?1",
+            params![entry_id],
+            |r| r.get(0),
+        )?;
+        match status.as_str() {
+            "draft" => {
+                tx.execute(
+                    "UPDATE invoice SET entry_id = NULL WHERE id = ?1",
+                    params![id],
+                )?;
+                ledger::delete_draft(&tx, entry_id)?;
+            }
+            "posted" => {
+                let already_reversed: bool = tx
+                    .query_row(
+                        "SELECT id FROM entry WHERE reversal_of_id = ?1",
+                        params![entry_id],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .is_some();
+                if !already_reversed {
+                    ledger::reverse_entry(&tx, entry_id)?;
+                }
+                tx.execute(
+                    "UPDATE invoice SET entry_id = NULL WHERE id = ?1",
+                    params![id],
+                )?;
+            }
+            other => {
+                return Err(format!(
+                    "Écriture liée en statut « {other} » — dévalidation refusée"
+                )
+                .into());
+            }
+        }
+    }
+
+    let now = now_iso();
+    tx.execute(
+        "UPDATE invoice SET status = 'draft', entry_id = NULL,
+            pdf_path = NULL, facturx_path = NULL,
+            einvoice_status = 'local_only', updated_at = ?1
+         WHERE id = ?2",
+        params![now, id],
+    )?;
+    tx.commit()?;
+    get_invoice(conn, id)
+}
+
 /// Émet la facture : réserve le numéro (`FAAAA-MMNN`) + statut issued + brouillon VTE.
 ///
 /// Atomique : si le brouillon VTE échoue, numéro + statut `issued` sont annulés
 /// (pas de facture numérotée orpheline sans écriture).
+///
+/// Réémission après [`unvalidate_invoice`] : conserve le numéro déjà attribué
+/// et recrée uniquement le brouillon VTE.
 pub fn issue_invoice(conn: &Connection, id: i64) -> DbResult<Invoice> {
     let existing = get_invoice(conn, id)?;
     if existing.status != "draft" {
@@ -1490,17 +1606,22 @@ pub fn issue_invoice(conn: &Connection, id: i64) -> DbResult<Invoice> {
     if existing.lines.is_empty() {
         return Err("Facture sans lignes".into());
     }
-    if existing.number.is_some() {
-        return Err("Numéro déjà attribué".into());
-    }
-    let seq = sequence_kind_for_invoice(&existing.kind);
     let tx = conn.unchecked_transaction()?;
-    let number = allocate_document_number(&tx, seq, &existing.issue_date)?;
     let now = now_iso();
-    tx.execute(
-        "UPDATE invoice SET number = ?1, status = 'issued', updated_at = ?2 WHERE id = ?3",
-        params![number, now, id],
-    )?;
+    if existing.number.is_some() {
+        // Réémission après dévalidation — numéro conservé (intégrité de série).
+        tx.execute(
+            "UPDATE invoice SET status = 'issued', updated_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+    } else {
+        let seq = sequence_kind_for_invoice(&existing.kind);
+        let number = allocate_document_number(&tx, seq, &existing.issue_date)?;
+        tx.execute(
+            "UPDATE invoice SET number = ?1, status = 'issued', updated_at = ?2 WHERE id = ?3",
+            params![number, now, id],
+        )?;
+    }
     // Max automation : brouillon VTE dès l'émission (post humain ensuite)
     build_invoice_entry_draft(&tx, id)?;
     tx.commit()?;
@@ -4310,6 +4431,131 @@ mod tests {
         // Pas de double post silencieux
         ledger::post_entry(&conn, entry_id).unwrap();
         assert!(build_invoice_entry_draft(&conn, issued.id).is_err());
+    }
+
+    #[test]
+    fn unvalidate_draft_vte_then_reissue_keeps_number() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("unvalidate-draft.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .expect("demo invoice");
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let num = issued.number.clone().expect("number");
+        let vte = issued.entry_id.expect("vte draft");
+
+        let back = unvalidate_invoice(&conn, issued.id).unwrap();
+        assert_eq!(back.status, "draft");
+        assert_eq!(back.number.as_deref(), Some(num.as_str()));
+        assert!(back.entry_id.is_none());
+        let gone: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM entry WHERE id = ?1",
+                params![vte],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(gone.is_none(), "brouillon VTE doit être supprimé");
+
+        // Numérotée → suppression interdite
+        let del_err = delete_invoice(&conn, back.id).unwrap_err();
+        assert!(
+            del_err.to_string().contains("numérotée"),
+            "got: {del_err}"
+        );
+
+        let reissued = issue_invoice(&conn, back.id).unwrap();
+        assert_eq!(reissued.status, "issued");
+        assert_eq!(reissued.number.as_deref(), Some(num.as_str()));
+        assert!(reissued.entry_id.is_some());
+    }
+
+    #[test]
+    fn unvalidate_posted_vte_reverses_and_blocks_if_paid_or_children() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("unvalidate-posted.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let num = issued.number.clone().unwrap();
+        let vte = issued.entry_id.unwrap();
+        ledger::post_entry(&conn, vte).unwrap();
+
+        let credit = create_credit_note(&conn, issued.id).unwrap();
+        let child_err = unvalidate_invoice(&conn, issued.id).unwrap_err();
+        assert!(
+            child_err.to_string().contains("Acompte")
+                || child_err.to_string().contains("avoir"),
+            "got: {child_err}"
+        );
+        delete_invoice(&conn, credit.id).unwrap();
+
+        let back = unvalidate_invoice(&conn, issued.id).unwrap();
+        assert_eq!(back.status, "draft");
+        assert_eq!(back.number.as_deref(), Some(num.as_str()));
+        assert!(back.entry_id.is_none());
+
+        let vte_status: String = conn
+            .query_row(
+                "SELECT status FROM entry WHERE id = ?1",
+                params![vte],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(vte_status, "posted");
+        let rev_id: i64 = conn
+            .query_row(
+                "SELECT id FROM entry WHERE reversal_of_id = ?1",
+                params![vte],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let rev_status: String = conn
+            .query_row(
+                "SELECT status FROM entry WHERE id = ?1",
+                params![rev_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rev_status, "posted");
+
+        // Réémission après contrepassation
+        let reissued = issue_invoice(&conn, back.id).unwrap();
+        assert_eq!(reissued.number.as_deref(), Some(num.as_str()));
+        let new_vte = reissued.entry_id.unwrap();
+        assert_ne!(new_vte, vte);
+        ledger::post_entry(&conn, new_vte).unwrap();
+
+        let _pay = record_payment(
+            &conn,
+            &CreatePaymentInput {
+                invoice_id: reissued.id,
+                paid_on: "2026-04-10".into(),
+                amount_cents: reissued.ttc_cents / 2,
+                method: "virement".into(),
+                bank_ref: Some("VIR-UV".into()),
+            },
+        )
+        .unwrap();
+        let paid_err = unvalidate_invoice(&conn, reissued.id).unwrap_err();
+        assert!(
+            paid_err.to_string().contains("encaissement")
+                || paid_err.to_string().contains("Paiement")
+                || paid_err.to_string().contains("payé"),
+            "got: {paid_err}"
+        );
     }
 
     #[test]

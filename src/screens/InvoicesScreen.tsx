@@ -22,6 +22,7 @@ import {
 } from "../modules/billing/quotes";
 import {
   buildInvoiceCreateInput,
+  canUnvalidateInvoice,
   defaultAccountForKind,
   defaultInvoiceDueDate,
   invoiceSourceHint,
@@ -422,12 +423,14 @@ export function InvoicesScreen({
   async function onIssue(inv: Invoice) {
     if (PREVIEW || !isTauriRuntime()) {
       const issue = inv.issueDate || "2026-04-01";
-      const num = previewNumber(
-        "FACT",
-        issue.slice(0, 4),
-        issue.slice(5, 7),
-        inv.id,
-      );
+      const num =
+        inv.number ??
+        previewNumber(
+          "FACT",
+          issue.slice(0, 4),
+          issue.slice(5, 7),
+          inv.id,
+        );
       setInvoices((prev) =>
         prev.map((x) =>
           x.id === inv.id
@@ -444,6 +447,42 @@ export function InvoicesScreen({
       const issued = await api.issueInvoice(inv.id);
       setStatus(
         `${issued.number} émise — brouillon VTE #${issued.entryId ?? "?"} créé. Validez-le pour passer en compta.`,
+      );
+      await refresh();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onUnvalidate(inv: Invoice) {
+    const label = inv.number ?? `#${inv.id}`;
+    const ok = window.confirm(
+      `Dévalider ${label} ?\n\n` +
+        "• Remise en brouillon éditable (numéro conservé)\n" +
+        "• VTE brouillon : supprimée\n" +
+        "• VTE déjà validée : contrepassée (écriture inverse en FEC)\n" +
+        "• Refusé s’il existe un encaissement ou un acompte/avoir lié",
+    );
+    if (!ok) return;
+    if (PREVIEW || !isTauriRuntime()) {
+      setInvoices((prev) =>
+        prev.map((x) =>
+          x.id === inv.id
+            ? { ...x, status: "draft", entryId: null }
+            : x,
+        ),
+      );
+      setStatus(`${label} dévalidée (aperçu) — numéro conservé.`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const back = await api.unvalidateInvoice(inv.id);
+      setStatus(
+        `${back.number ?? label} dévalidée — brouillon éditable (numéro conservé). Réémettez après correction.`,
       );
       await refresh();
     } catch (err) {
@@ -1026,8 +1065,8 @@ export function InvoicesScreen({
         <div>
           <h1>Factures</h1>
           <p className="muted">
-            Émettre → valider VTE → encaisser → valider BQ. Création client et
-            lignes titre+détail sans plafond.
+            Émettre → valider VTE → encaisser. Dévalider remet une facture
+            émise (sans paiement) en brouillon — numéro conservé.
           </p>
         </div>
         <div className="btn-row" style={{ marginTop: 0 }}>
@@ -1054,6 +1093,10 @@ export function InvoicesScreen({
         </li>
         <li>
           <strong>Valider VTE</strong> — passage en compta ventes
+        </li>
+        <li>
+          <strong>Dévalider</strong> — brouillon éditable (numéro conservé ;
+          VTE draft supprimée / VTE postée contrepassée)
         </li>
         <li>
           <strong>Encaisser</strong> — BQ postée (512/411) + lettrage soft
@@ -1300,16 +1343,18 @@ export function InvoicesScreen({
                             disabled={busy}
                             onClick={() => void onIssue(inv)}
                           >
-                            Émettre
+                            {inv.number ? "Réémettre" : "Émettre"}
                           </button>
-                          <button
-                            type="button"
-                            className="ghost"
-                            disabled={busy}
-                            onClick={() => void onDelete(inv.id)}
-                          >
-                            Suppr.
-                          </button>
+                          {!inv.number ? (
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={busy}
+                              onClick={() => void onDelete(inv.id)}
+                            >
+                              Suppr.
+                            </button>
+                          ) : null}
                         </>
                       )}
                       {inv.status !== "draft" &&
@@ -1345,6 +1390,17 @@ export function InvoicesScreen({
                               >
                                 VTE postée
                               </span>
+                            ) : null}
+                            {canUnvalidateInvoice(inv) ? (
+                              <button
+                                type="button"
+                                className="ghost"
+                                disabled={busy}
+                                onClick={() => void onUnvalidate(inv)}
+                                title="Remet en brouillon éditable (numéro conservé ; VTE draft supprimée ou VTE postée contrepassée)"
+                              >
+                                Dévalider
+                              </button>
                             ) : null}
                             {inv.kind !== "credit_note" &&
                               inv.paidCents < inv.ttcCents && (

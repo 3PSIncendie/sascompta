@@ -700,6 +700,11 @@ pub fn issue_invoice(state: State<'_, AppState>, id: i64) -> Result<Invoice, Str
 }
 
 #[tauri::command]
+pub fn unvalidate_invoice(state: State<'_, AppState>, id: i64) -> Result<Invoice, String> {
+    db::with_conn(&state, |c| db::billing::unvalidate_invoice(c, id)).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn create_credit_note(
     state: State<'_, AppState>,
     invoice_id: i64,
