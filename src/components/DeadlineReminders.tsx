@@ -21,9 +21,16 @@ import {
   loadGuideProgress,
 } from "../lib/guideProgress";
 import { api } from "../lib/api";
+import {
+  confirmOrganismSubmit,
+  deadlineSendLabel,
+  isSendableDossierKind,
+  organismChannelForDossierKind,
+} from "../lib/organismSend";
 import { savePrepareContext } from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
 import type { DeclarationDossier, NavId, WorkspaceInfo } from "../lib/types";
+import { OrganismSendJournalPanel } from "./OrganismSendJournalPanel";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -238,6 +245,71 @@ export function DeadlineReminders({
     }
   }
 
+  async function onSend(item: DeadlineItem, dossier: DeclarationDossier) {
+    if (!onNavigate) return;
+    if (!isSendableDossierKind(dossier.kind) || dossier.status !== "prepared") {
+      return;
+    }
+    const channel = organismChannelForDossierKind(dossier.kind);
+    if (!channel) return;
+
+    setBusyId(item.id);
+    setFlash(null);
+    try {
+      if (dossier.kind === "einvoice") {
+        savePrepareContext(dossier, "send");
+        setFlash(
+          "File PDP — confirmez chaque envoi HITL sur l’écran E-facture.",
+        );
+        onNavigate("einvoice");
+        return;
+      }
+
+      let mode = "local_stub";
+      if (!PREVIEW && isTauriRuntime()) {
+        if (channel === "tva") {
+          mode =
+            (await api.getTvaEdiProfile()).connectorMode || "local_stub";
+        } else {
+          mode =
+            (await api.getDsnDepositProfile()).connectorMode || "local_stub";
+        }
+      }
+      if (!confirmOrganismSubmit(channel, mode)) return;
+
+      if (PREVIEW || !isTauriRuntime()) {
+        savePrepareContext(dossier, "send");
+        setFlash(
+          channel === "tva"
+            ? "Envoi CA3 (aperçu) — aucun réseau."
+            : "Dépôt DSN (aperçu) — aucun réseau.",
+        );
+        onNavigate(deadlinePrepareNav(item.kind));
+        return;
+      }
+
+      if (channel === "tva") {
+        const run = await api.tvaEdiSubmit({
+          dossierId: dossier.id,
+          hitlConfirmed: true,
+        });
+        setFlash(run.summary ?? "Soumission TVA EDI enregistrée");
+      } else {
+        const run = await api.dsnDepositSubmit({
+          dossierId: dossier.id,
+          hitlConfirmed: true,
+        });
+        setFlash(run.summary ?? "Dépôt DSN enregistré");
+      }
+      savePrepareContext(dossier, "send");
+      onNavigate(deadlinePrepareNav(item.kind));
+    } catch (e) {
+      setFlash(String(e));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   if (variant === "banner") {
     if (urgent.length === 0) return null;
     const top = urgent[0];
@@ -279,9 +351,8 @@ export function DeadlineReminders({
           <h2>Agenda des échéances</h2>
           <p className="hint">
             Calendrier local indicatif (TVA, DSN, clôture, e-facture). «
-            Préparer » génère le dossier période (CA3 / social / clôture /
-            e-facture) — vérifiez toujours le calendrier officiel. Aucun envoi
-            automatique.
+            Préparer » génère le dossier ; « Envoyer » lance le dépôt HITL
+            (CA3 / DSN) ou ouvre la file PDP. Aucun envoi automatique.
           </p>
         </div>
       </header>
@@ -302,6 +373,14 @@ export function DeadlineReminders({
               dossier={dossier}
               onDismiss={() => onDismiss(item.id)}
               onPrepare={onNavigate ? () => void onPrepare(item) : undefined}
+              onSend={
+                onNavigate &&
+                dossier &&
+                isSendableDossierKind(dossier.kind) &&
+                dossier.status === "prepared"
+                  ? () => void onSend(item, dossier)
+                  : undefined
+              }
             />
           );
         })}
@@ -313,7 +392,7 @@ export function DeadlineReminders({
         <div className="decl-agenda-block">
           <h3>Diffs &amp; pièces manquantes</h3>
           <p className="hint">
-            Vue consolidée des dossiers période J−N — aucun envoi automatique.
+            Vue consolidée des dossiers période J−N — Envoyer = HITL explicite.
           </p>
           <DeclarationDossiersPanel
             onNavigate={onNavigate}
@@ -321,6 +400,9 @@ export function DeadlineReminders({
           />
         </div>
       )}
+      <div className="decl-agenda-block" style={{ marginTop: "1rem" }}>
+        <OrganismSendJournalPanel title="Journal des envois organismes" />
+      </div>
     </section>
   );
 }
@@ -332,6 +414,7 @@ function DeadlineRow({
   dossier,
   onDismiss,
   onPrepare,
+  onSend,
 }: {
   item: DeadlineItem;
   today: string;
@@ -339,9 +422,11 @@ function DeadlineRow({
   dossier?: DeclarationDossier | null;
   onDismiss: () => void;
   onPrepare?: () => void;
+  onSend?: () => void;
 }) {
   const diffLabel = dossier ? formatDeclarationDiff(dossier) : null;
   const missingCount = dossier?.missing.length ?? 0;
+  const sendLabel = deadlineSendLabel(item.kind);
   return (
     <li className={`deadline-item severity-${item.severity}`}>
       <div>
@@ -370,6 +455,16 @@ function DeadlineRow({
             onClick={onPrepare}
           >
             {deadlinePrepareLabel(item.kind)}
+          </button>
+        )}
+        {onSend && sendLabel && (
+          <button
+            type="button"
+            className="primary"
+            disabled={busy}
+            onClick={onSend}
+          >
+            {sendLabel}
           </button>
         )}
         <button type="button" className="ghost" onClick={onDismiss}>

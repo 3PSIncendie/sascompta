@@ -3913,6 +3913,12 @@ button.linkish {
   align-items: flex-start;
 }
 
+.decl-dossier-actions {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .decl-dossier-meta {
   display: flex;
   flex-wrap: wrap;

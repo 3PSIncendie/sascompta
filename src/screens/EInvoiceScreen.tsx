@@ -21,7 +21,12 @@ import type {
   EreportingBatch,
   OrganismSendJournalEntry,
 } from "../lib/types";
+import { OrganismSendJournalTable } from "../components/OrganismSendJournalTable";
 import { PageChrome } from "../components/PageChrome";
+import {
+  confirmOrganismResult,
+  confirmOrganismSubmit,
+} from "../lib/organismSend";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -95,6 +100,11 @@ export function EInvoiceScreen() {
           });
           setPeriodFrom(ctx.periodFrom);
           setPeriodTo(ctx.periodTo);
+          if (ctx.intent === "send") {
+            setStatus(
+              "Envoi PDP depuis Accueil/Agenda — confirmez « Envoyer PDP » sur chaque ligne prête (HITL).",
+            );
+          }
         }
         return;
       }
@@ -110,6 +120,11 @@ export function EInvoiceScreen() {
           setDossier(d);
           setPeriodFrom(d.periodFrom);
           setPeriodTo(d.periodTo);
+          if (ctx.intent === "send") {
+            setStatus(
+              "Envoi PDP depuis Accueil/Agenda — confirmez « Envoyer PDP » sur chaque ligne prête (HITL).",
+            );
+          }
         }
       } catch (e) {
         if (!cancelled) setError(String(e));
@@ -161,12 +176,7 @@ export function EInvoiceScreen() {
 
   async function onPdpSubmit(id: number) {
     const mode = profile?.pdpConnectorMode || "local_stub";
-    const ok = window.confirm(
-      mode === "partner_outbox"
-        ? "Confirmer l’envoi HITL vers l’outbox partenaire PDP ? Aucun appel réseau — un paquet local sera écrit."
-        : "Confirmer la simulation PDP (local_stub) ? Aucun envoi réseau réel.",
-    );
-    if (!ok) return;
+    if (!confirmOrganismSubmit("pdp", mode)) return;
     if (PREVIEW || !isTauriRuntime()) {
       setQueue((prev) =>
         prev.map((q) =>
@@ -200,12 +210,7 @@ export function EInvoiceScreen() {
   }
 
   async function onPdpResult(id: number, outcome: "accepted" | "refused") {
-    const ok = window.confirm(
-      outcome === "accepted"
-        ? "Enregistrer l’acceptation partenaire PDP (HITL) ?"
-        : "Enregistrer le refus partenaire PDP (HITL) ?",
-    );
-    if (!ok) return;
+    if (!confirmOrganismResult("pdp", outcome)) return;
     if (PREVIEW || !isTauriRuntime()) {
       setQueue((prev) =>
         prev.map((q) =>
@@ -506,45 +511,12 @@ export function EInvoiceScreen() {
 
       <h2 className="section-title">Journal envois PDP</h2>
       <p className="muted small">
-        Audit trail L3 — chaque soumission / ack / refus HITL. Réutilisable pour
-        TVA et DSN (Phase D3/D4).
+        Audit trail L3 — chaque soumission / ack / refus HITL (channel pdp).
       </p>
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Id</th>
-              <th>Action</th>
-              <th>Réf.</th>
-              <th>Statut</th>
-              <th>HITL</th>
-              <th>Quand</th>
-            </tr>
-          </thead>
-          <tbody>
-            {journal.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="muted">
-                  Aucun envoi journalisé.
-                </td>
-              </tr>
-            ) : (
-              journal.slice(0, 30).map((j) => (
-                <tr key={j.id}>
-                  <td>#{j.id}</td>
-                  <td>{j.action}</td>
-                  <td>
-                    {j.refKind} #{j.refId}
-                  </td>
-                  <td>{j.status}</td>
-                  <td>{j.hitlConfirmed ? "oui" : "non"}</td>
-                  <td className="small">{j.createdAt}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      <OrganismSendJournalTable
+        entries={journal}
+        emptyLabel="Aucun envoi journalisé."
+      />
 
       <h2 className="section-title">E-reporting (brouillon)</h2>
       <div className="toolbar payment-bar">

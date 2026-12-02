@@ -9,6 +9,12 @@ import {
   isNavId,
   previewDeclarationDossiers,
 } from "../lib/declarationDiffs";
+import {
+  confirmOrganismSubmit,
+  isSendableDossierKind,
+  organismChannelForDossierKind,
+  organismSendButtonLabel,
+} from "../lib/organismSend";
 import { savePrepareContext } from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
 import type { DeclarationDossier, NavId } from "../lib/types";
@@ -24,9 +30,8 @@ type Props = {
 };
 
 /**
- * Vue consolidée Phase C4 : diffs « depuis dernière déclaration »
- * + liste des pièces / points manquants (Accueil & Agenda).
- * Lecture seule + navigation HITL — aucun envoi.
+ * Vue consolidée Phase C4 / D5 : diffs, pièces manquantes,
+ * ouverture dossier + CTA « Envoyer » HITL (CA3 / DSN / PDP).
  */
 export function DeclarationDossiersPanel({
   onNavigate,
@@ -35,6 +40,7 @@ export function DeclarationDossiersPanel({
   const [dossiers, setDossiers] = useState<DeclarationDossier[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
   async function load() {
@@ -46,7 +52,6 @@ export function DeclarationDossiersPanel({
     }
     setLoading(true);
     try {
-      // Ensure J−N puis lister (idempotent ; sync proposals le fait déjà).
       await Promise.all([
         api.ensureCa3Dossiers().catch(() => []),
         api.ensureSocialDossiers().catch(() => []),
@@ -69,6 +74,7 @@ export function DeclarationDossiersPanel({
 
   async function openDossier(d: DeclarationDossier) {
     setBusyId(d.id);
+    setStatus(null);
     try {
       if (!PREVIEW && isTauriRuntime()) {
         const refreshed =
@@ -79,9 +85,9 @@ export function DeclarationDossiersPanel({
               : d.kind === "einvoice"
                 ? await api.prepareEinvoiceDossier({ periodKey: d.periodKey })
                 : await api.prepareClosingDossier({ periodKey: d.periodKey });
-        savePrepareContext(refreshed);
+        savePrepareContext(refreshed, "open");
       } else {
-        savePrepareContext(d);
+        savePrepareContext(d, "open");
       }
       onNavigate(dossierKindNav(d.kind));
     } catch (e) {
@@ -92,14 +98,92 @@ export function DeclarationDossiersPanel({
     }
   }
 
+  /**
+   * Envoi HITL depuis Accueil/Agenda :
+   * - CA3 / DSN : confirm + submit API (puis ouvre l’écran pour Accepté/Refusé)
+   * - PDP : ouvre E-facture avec intent=send (file par item)
+   */
+  async function sendDossier(d: DeclarationDossier) {
+    if (!isSendableDossierKind(d.kind) || d.status !== "prepared") return;
+    const channel = organismChannelForDossierKind(d.kind);
+    if (!channel) return;
+
+    setBusyId(d.id);
+    setError(null);
+    setStatus(null);
+    try {
+      let ready = d;
+      if (!PREVIEW && isTauriRuntime()) {
+        ready =
+          d.kind === "ca3"
+            ? await api.prepareCa3Dossier({ periodKey: d.periodKey })
+            : d.kind === "social"
+              ? await api.prepareSocialDossier({ periodKey: d.periodKey })
+              : await api.prepareEinvoiceDossier({ periodKey: d.periodKey });
+      }
+
+      if (d.kind === "einvoice") {
+        savePrepareContext(ready, "send");
+        setStatus(
+          "Ouvrez la file PDP et confirmez chaque envoi HITL (Accepté/Refusé ensuite).",
+        );
+        onNavigate("einvoice");
+        return;
+      }
+
+      let mode = "local_stub";
+      if (!PREVIEW && isTauriRuntime()) {
+        if (channel === "tva") {
+          const profile = await api.getTvaEdiProfile();
+          mode = profile.connectorMode || "local_stub";
+        } else {
+          const profile = await api.getDsnDepositProfile();
+          mode = profile.connectorMode || "local_stub";
+        }
+      }
+
+      if (!confirmOrganismSubmit(channel, mode)) return;
+
+      if (PREVIEW || !isTauriRuntime()) {
+        savePrepareContext(ready, "send");
+        setStatus(
+          channel === "tva"
+            ? "Envoi CA3 (aperçu) — aucun réseau."
+            : "Dépôt DSN (aperçu) — aucun réseau.",
+        );
+        onNavigate(dossierKindNav(d.kind));
+        return;
+      }
+
+      if (channel === "tva") {
+        const run = await api.tvaEdiSubmit({
+          dossierId: ready.id,
+          hitlConfirmed: true,
+        });
+        setStatus(run.summary ?? "Soumission TVA EDI enregistrée");
+      } else {
+        const run = await api.dsnDepositSubmit({
+          dossierId: ready.id,
+          hitlConfirmed: true,
+        });
+        setStatus(run.summary ?? "Dépôt DSN enregistré");
+      }
+      savePrepareContext(ready, "send");
+      await load();
+      onNavigate(dossierKindNav(d.kind));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const active = activeDeclarationDossiers(dossiers);
   const missing = collectMissingPieces(active);
 
   if (loading && active.length === 0) {
     return (
-      <p className="muted">
-        Chargement des dossiers déclaratifs…
-      </p>
+      <p className="muted">Chargement des dossiers déclaratifs…</p>
     );
   }
 
@@ -115,10 +199,13 @@ export function DeclarationDossiersPanel({
   return (
     <div className="decl-dossiers">
       {error && <p className="error-banner">{error}</p>}
+      {status && <p className="ok">{status}</p>}
 
       <ul className="decl-dossiers-list">
         {active.map((d) => {
           const diffLabel = formatDeclarationDiff(d);
+          const canSend =
+            isSendableDossierKind(d.kind) && d.status === "prepared";
           return (
             <li key={`${d.kind}-${d.periodKey}`} className="decl-dossier-card">
               <div className="decl-dossier-top">
@@ -152,14 +239,26 @@ export function DeclarationDossiersPanel({
                     </ul>
                   )}
                 </div>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={busyId === d.id}
-                  onClick={() => void openDossier(d)}
-                >
-                  Ouvrir
-                </button>
+                <div className="btn-row decl-dossier-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busyId === d.id}
+                    onClick={() => void openDossier(d)}
+                  >
+                    Ouvrir
+                  </button>
+                  {canSend && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busyId === d.id}
+                      onClick={() => void sendDossier(d)}
+                    >
+                      {organismSendButtonLabel(d.kind)}
+                    </button>
+                  )}
+                </div>
               </div>
             </li>
           );

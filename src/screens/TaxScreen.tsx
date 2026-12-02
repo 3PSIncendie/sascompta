@@ -2,10 +2,15 @@ import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { LabelWithHelp } from "../components/FieldHelp";
 import { NewThirdPartyModal } from "../components/NewThirdPartyModal";
+import { OrganismSendJournalTable } from "../components/OrganismSendJournalTable";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import { formatDeclarationDiff } from "../lib/declarationDiffs";
 import { formatEuros, formatRateBp } from "../lib/money";
+import {
+  confirmOrganismResult,
+  confirmOrganismSubmit,
+} from "../lib/organismSend";
 import {
   clearPrepareContext,
   loadPrepareContext,
@@ -134,6 +139,11 @@ export function TaxScreen() {
           setFromDate(d.periodFrom);
           setToDate(d.periodTo);
           setTab("ca3");
+          if (ctx.intent === "send") {
+            setStatus(
+              "Envoi depuis Accueil/Agenda — confirmez « Envoyer CA3 (EDI) » ou Accepté/Refusé ci-dessous (HITL).",
+            );
+          }
         } catch (e) {
           if (!cancelled) setError(String(e));
         }
@@ -141,6 +151,11 @@ export function TaxScreen() {
         setFromDate(ctx.periodFrom);
         setToDate(ctx.periodTo);
         setTab("ca3");
+        if (ctx.intent === "send") {
+          setStatus(
+            "Envoi depuis Accueil/Agenda — confirmez « Envoyer CA3 (EDI) » ci-dessous (HITL).",
+          );
+        }
       }
     }
     void boot();
@@ -194,12 +209,7 @@ export function TaxScreen() {
   async function onTvaEdiSubmit() {
     if (!dossier) return;
     const mode = tvaProfile?.connectorMode || "local_stub";
-    const ok = window.confirm(
-      mode === "partner_outbox"
-        ? "Confirmer l’envoi HITL du dossier CA3 vers l’outbox partenaire EDI-TVA ? Aucun appel réseau."
-        : "Confirmer la simulation TVA EDI (local_stub) pour ce dossier CA3 ? Aucun dépôt réel.",
-    );
-    if (!ok) return;
+    if (!confirmOrganismSubmit("tva", mode)) return;
     if (PREVIEW || !isTauriRuntime()) {
       setStatus("Connecteur TVA EDI (aperçu) — aucun réseau.");
       return;
@@ -225,12 +235,7 @@ export function TaxScreen() {
     runId: number,
     outcome: "accepted" | "refused",
   ) {
-    const ok = window.confirm(
-      outcome === "accepted"
-        ? "Enregistrer l’acceptation partenaire TVA EDI (HITL) ?"
-        : "Enregistrer le refus partenaire TVA EDI (HITL) ?",
-    );
-    if (!ok) return;
+    if (!confirmOrganismResult("tva", outcome)) return;
     if (PREVIEW || !isTauriRuntime()) {
       setStatus(`Résultat TVA EDI ${outcome} (aperçu).`);
       return;
@@ -482,42 +487,10 @@ export function TaxScreen() {
           <p className="muted small">
             Audit trail L3 — soumissions / ack / refus HITL (channel tva).
           </p>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Id</th>
-                  <th>Action</th>
-                  <th>Réf.</th>
-                  <th>Statut</th>
-                  <th>HITL</th>
-                  <th>Quand</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tvaJournal.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="muted">
-                      Aucun envoi TVA journalisé.
-                    </td>
-                  </tr>
-                ) : (
-                  tvaJournal.slice(0, 30).map((j) => (
-                    <tr key={j.id}>
-                      <td>#{j.id}</td>
-                      <td>{j.action}</td>
-                      <td>
-                        {j.refKind} #{j.refId}
-                      </td>
-                      <td>{j.status}</td>
-                      <td>{j.hitlConfirmed ? "oui" : "non"}</td>
-                      <td className="small">{j.createdAt}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+          <OrganismSendJournalTable
+            entries={tvaJournal}
+            emptyLabel="Aucun envoi TVA journalisé."
+          />
         </>
       )}
 
