@@ -51,6 +51,7 @@ export function DeclarationDossiersPanel({
         api.ensureCa3Dossiers().catch(() => []),
         api.ensureSocialDossiers().catch(() => []),
         api.ensureClosingDossiers().catch(() => []),
+        api.ensureEinvoiceDossiers().catch(() => []),
       ]);
       const list = await api.listDeclarationDossiers();
       setDossiers(activeDeclarationDossiers(list));
@@ -75,7 +76,9 @@ export function DeclarationDossiersPanel({
             ? await api.prepareCa3Dossier({ periodKey: d.periodKey })
             : d.kind === "social"
               ? await api.prepareSocialDossier({ periodKey: d.periodKey })
-              : await api.prepareClosingDossier({ periodKey: d.periodKey });
+              : d.kind === "einvoice"
+                ? await api.prepareEinvoiceDossier({ periodKey: d.periodKey })
+                : await api.prepareClosingDossier({ periodKey: d.periodKey });
         savePrepareContext(refreshed);
       } else {
         savePrepareContext(d);

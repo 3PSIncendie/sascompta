@@ -484,6 +484,18 @@ export const api = {
     }),
   refreshClosingDossier: (periodKey: string) =>
     invoke<DeclarationDossier>("refresh_closing_dossier", { periodKey }),
+  ensureEinvoiceDossiers: () =>
+    invoke<DeclarationDossier[]>("ensure_einvoice_dossiers"),
+  prepareEinvoiceDossier: (input?: {
+    periodKey?: string | null;
+    dueDate?: string | null;
+  }) =>
+    invoke<DeclarationDossier>("prepare_einvoice_dossier", {
+      periodKey: input?.periodKey ?? null,
+      dueDate: input?.dueDate ?? null,
+    }),
+  refreshEinvoiceDossier: (periodKey: string) =>
+    invoke<DeclarationDossier>("refresh_einvoice_dossier", { periodKey }),
 
   hectorRecheckImports: () =>
     invoke<ProposalInbox>("hector_recheck_imports"),

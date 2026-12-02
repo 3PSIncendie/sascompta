@@ -780,10 +780,11 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
         },
     )?;
     let today = today_ymd();
-    // Phase C : dossiers CA3 / social / clôture générés à J−N (idempotent).
+    // Phase C : dossiers CA3 / social / clôture / e-facture générés à J−N (idempotent).
     let _ = declarations::ensure_ca3_dossiers(conn, &today)?;
     let _ = declarations::ensure_social_dossiers(conn, &today)?;
     let _ = declarations::ensure_closing_dossiers(conn, &today)?;
+    let _ = declarations::ensure_einvoice_dossiers(conn, &today)?;
     for item in build_deadline_seeds(&today, &fy.end_date, &org.vat_regime) {
         // Ne garder que soon / overdue dans la file « à traiter »
         if item.severity == "info" {
@@ -841,6 +842,21 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
                 impact["periodKey"] = json!(period.period_key);
                 if let Ok(Some(dossier)) =
                     declarations::get_dossier_by_key(conn, "closing", &period.period_key)
+                {
+                    payload["dossierId"] = json!(dossier.id);
+                    impact["dossierId"] = json!(dossier.id);
+                    impact["missingCount"] = json!(dossier.missing.len());
+                }
+            }
+        }
+        if item.kind == "einvoice" {
+            if let Ok(period) = declarations::einvoice_period_for_due(&item.due_date) {
+                payload["periodKey"] = json!(period.period_key);
+                payload["periodFrom"] = json!(period.period_from);
+                payload["periodTo"] = json!(period.period_to);
+                impact["periodKey"] = json!(period.period_key);
+                if let Ok(Some(dossier)) =
+                    declarations::get_dossier_by_key(conn, "einvoice", &period.period_key)
                 {
                     payload["dossierId"] = json!(dossier.id);
                     impact["dossierId"] = json!(dossier.id);
@@ -1527,9 +1543,23 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             Ok(())
         }
         "einvoice_queue" => {
-            // Pack e-facture / PDP = C5.
+            // Phase C5 : accepter = préparer dossier e-facture (file local_ready +
+            // brouillons e-reporting). Aucun stub PDP submit / aucun réseau.
             if auto {
                 return Err("Deadline : pas d’auto".into());
+            }
+            if let Some(due) = p
+                .payload
+                .get("dueDate")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                declarations::prepare_einvoice_for_due_date(conn, due)?;
+            } else if let Some(period_key) = p.payload.get("periodKey").and_then(|v| v.as_str()) {
+                let _ = declarations::ensure_einvoice_dossiers(conn, &today_ymd())?;
+                declarations::prepare_einvoice_dossier(conn, period_key)?;
+            } else {
+                let _ = declarations::ensure_einvoice_dossiers(conn, &today_ymd())?;
             }
             Ok(())
         }

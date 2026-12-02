@@ -5,6 +5,7 @@ import {
   ca3PeriodForDue,
   deadlinePrepareLabel,
   deadlinePrepareNav,
+  einvoicePeriodForDue,
   formatDueLabel,
   socialPeriodForDue,
   urgentDeadlines,
@@ -69,6 +70,7 @@ export function DeadlineReminders({
           api.ensureCa3Dossiers().catch(() => []),
           api.ensureSocialDossiers().catch(() => []),
           api.ensureClosingDossiers().catch(() => []),
+          api.ensureEinvoiceDossiers().catch(() => []),
         ]);
         const list = await api.listDeclarationDossiers();
         if (!cancelled) setDossiers(list);
@@ -198,6 +200,33 @@ export function DeadlineReminders({
           createdAt: "",
           updatedAt: "",
         });
+      } else if (item.kind === "einvoice" && !PREVIEW && isTauriRuntime()) {
+        const dossier = await api.prepareEinvoiceDossier({
+          dueDate: item.dueDate,
+        });
+        savePrepareContext(dossier);
+        const missing = dossier.missing.length;
+        setFlash(
+          missing > 0
+            ? `Dossier e-facture ${dossier.periodKey} prêt — ${missing} point(s) à traiter.`
+            : `Dossier e-facture ${dossier.periodKey} prêt (file local_ready + e-reporting brouillon).`,
+        );
+      } else if (item.kind === "einvoice" && (PREVIEW || !isTauriRuntime())) {
+        const period = einvoicePeriodForDue(item.dueDate);
+        savePrepareContext({
+          id: 0,
+          kind: "einvoice",
+          periodKey: period.periodKey,
+          periodFrom: period.periodFrom,
+          periodTo: period.periodTo,
+          dueDate: period.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
       }
       onNavigate(deadlinePrepareNav(item.kind));
     } catch (e) {
@@ -250,8 +279,9 @@ export function DeadlineReminders({
           <h2>Agenda des échéances</h2>
           <p className="hint">
             Calendrier local indicatif (TVA, DSN, clôture, e-facture). «
-            Préparer » génère le dossier période (CA3 / social / clôture) —
-            vérifiez toujours le calendrier officiel. Aucun envoi automatique.
+            Préparer » génère le dossier période (CA3 / social / clôture /
+            e-facture) — vérifiez toujours le calendrier officiel. Aucun envoi
+            automatique.
           </p>
         </div>
       </header>
