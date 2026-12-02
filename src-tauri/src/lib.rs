@@ -189,6 +189,7 @@ pub fn run() {
             commands::ensure_social_dossiers,
             commands::prepare_social_dossier,
             commands::refresh_social_dossier,
+            commands::hector_recheck_imports,
             commands::get_brain_settings,
             commands::set_brain_settings,
             commands::get_brain_context,

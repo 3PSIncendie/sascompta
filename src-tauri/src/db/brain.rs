@@ -1,6 +1,6 @@
-//! Cerveau comptable privé — chat écrit/vocal, contexte workspace minimal,
-//! LLM OpenAI-compatible optionnel. Jamais de post ledger / paiement / envoi
-//! sans HITL (propositions Phase A uniquement).
+//! Hector (ex-cerveau comptable privé) — chat écrit/vocal, contexte workspace
+//! minimal, LLM OpenAI-compatible optionnel. Jamais de post ledger / paiement /
+//! envoi sans HITL (propositions Phase A uniquement).
 
 use super::{billing, proposals, DbResult};
 use crate::models::*;
@@ -508,17 +508,19 @@ fn next_quarterly_vat_due(today: &str) -> String {
     format_ymd(y + 1, 4, 19)
 }
 
-const SYSTEM_PROMPT: &str = r#"Tu es le comptable privé local de SasCompta (SAS française, PCG).
+const SYSTEM_PROMPT: &str = r#"Tu es Hector, le comptable privé local de SasCompta (SAS française, PCG).
 Tu parles français métier, clair et concret.
 Tu t'appuies UNIQUEMENT sur le CONTEXTE fourni (résumé déterministe). Tu n'inventes JAMAIS de soldes, de montants absents du contexte, ni d'écritures.
 Tu proposes et expliques. Tu ne postes JAMAIS une écriture, ne paies JAMAIS, n'envoies JAMAIS une déclaration ou une facture.
 Pour toute action qui touche le ledger / un envoi : oriente vers l'inbox « À traiter » (propositions Phase A) — Accepter reste humain (HITL).
 Sur une proposition Import (facture ACH/VTE, frais, relevé…) : Accepter = confirmer et poster l'écriture — ce n'est PAS un brouillon silencieux.
+Sur une proposition « purge non-comptable » : Accepter = supprimer les imports bruit (PDF hors facture/ticket/relevé/frais) + exclusion anti-réimport — jamais de post ledger.
 RÈGLE DURCIE — factures :
 - Facture CLIENT = vente = journal VTE (écran Factures / Commercial, ou import typé customer_invoice).
 - Facture FOURNISSEUR = achat = journal ACH (Import docs, supplier_invoice).
 - Ne mélange JAMAIS les deux dans un conseil, une action ou un libellé. Si l'utilisateur dit « facture » sans préciser, demande client (VTE) ou fournisseur (ACH).
-Si le contexte est insuffisant, dis-le et indique l'écran (Accueil, Import docs, Factures, TVA, Ma SAS…).
+Élément comptable = facture (ACH/VTE), ticket, relevé, frais/reçu. Devis/commande = commercial (pas purgés comme bruit).
+Si le contexte est insuffisant, dis-le et indique l'écran (Accueil, Hector, Import docs, Factures, TVA, Ma SAS…).
 À la fin de ta réponse, si tu veux créer une proposition de conseil (sans mutation ledger), ajoute un bloc JSON unique :
 
 ```brain-actions
@@ -527,10 +529,14 @@ Si le contexte est insuffisant, dis-le et indique l'écran (Accueil, Import docs
 
 Sinon omets le bloc. Domaine advice = pure orientation. Pour un conseil import fournisseur, navTarget=import-docs ; pour une facture client VTE, navTarget=factures."#;
 
-fn degraded_reply(user: &str, ctx: &BrainWorkspaceContext) -> (String, Vec<Proposal>) {
+fn degraded_reply(
+    conn: &Connection,
+    user: &str,
+    ctx: &BrainWorkspaceContext,
+) -> (String, Vec<Proposal>) {
     let q = user.to_lowercase();
     let mut text = String::new();
-    let proposals_created: Vec<Proposal> = Vec::new();
+    let mut proposals_created: Vec<Proposal> = Vec::new();
 
     if q.contains("solde") || q.contains("trésorerie") || q.contains("bilan") {
         text.push_str(
@@ -573,9 +579,40 @@ fn degraded_reply(user: &str, ctx: &BrainWorkspaceContext) -> (String, Vec<Propo
         text.push_str(
             "Précisez le sens : facture CLIENT (VTE, écran Factures) ou facture FOURNISSEUR (ACH, Import docs). Les deux ne se mélangent jamais. Devis / relances = côté commercial client. ",
         );
+    } else if q.contains("recontrôl")
+        || q.contains("recontrol")
+        || q.contains("purge")
+        || q.contains("non comptable")
+        || q.contains("non-comptable")
+        || (q.contains("nettoyer") && q.contains("import"))
+    {
+        match proposals::hector_recheck_imports(conn) {
+            Ok(inbox) => {
+                let purge = inbox
+                    .proposals
+                    .iter()
+                    .find(|p| p.proposal_type == "purge_non_comptable");
+                if let Some(p) = purge {
+                    text.push_str(&format!(
+                        "Recontrôle Hector terminé : {} — confirmez « Purger non-comptable » dans l’inbox Accueil (HITL). Cela supprime le bruit + exclusion anti-réimport, sans toucher au ledger ni aux pièces validées. ",
+                        p.title
+                    ));
+                    proposals_created.push(p.clone());
+                } else {
+                    text.push_str(
+                        "Recontrôle Hector : aucun import non comptable en revue. Les éléments comptables (facture ACH/VTE, ticket, relevé, frais) et les devis/commandes restent. ",
+                    );
+                }
+            }
+            Err(e) => {
+                text.push_str(&format!(
+                    "Impossible de recontrôler les imports pour le moment ({e}). Réessayez depuis Hector → Recontrôler les imports. "
+                ));
+            }
+        }
     } else if q.contains("import") || q.contains("pièce") || q.contains("ocr") {
         text.push_str(
-            "Import docs : chaque pièce est typée (fournisseur ACH, client VTE, frais, relevé…). Le dossier surveillé / compagnon n’enfile que les types reconnus à confiance suffisante ; une pièce supprimée n’est pas réimportée. Accepter = poster l’écriture (HITL), jamais sans votre OK. ",
+            "Import docs : chaque pièce est typée (fournisseur ACH, client VTE, frais, relevé…). Le dossier surveillé / compagnon n’enfile que les types reconnus à confiance suffisante ; une pièce filtrée ou purgée par Hector n’est pas réimportée. Accepter = poster l’écriture (HITL), jamais sans votre OK. Bouton Hector « Recontrôler les imports » pour proposer une purge non-comptable. ",
         );
     } else if q.contains("paie") || q.contains("salaire") || q.contains("dsn") {
         text.push_str(
@@ -602,7 +639,7 @@ fn degraded_reply(user: &str, ctx: &BrainWorkspaceContext) -> (String, Vec<Propo
             ctx.open_proposal_count
         ));
         text.push_str(
-            "Posez une question concrète (TVA, facture, import, clôture…) ou configurez un fournisseur OpenAI-compatible dans Ma SAS → Cerveau pour des réponses plus fines. ",
+            "Posez une question concrète (TVA, facture, import, clôture…) ou configurez un fournisseur OpenAI-compatible dans Ma SAS → Hector pour des réponses plus fines. ",
         );
         text.push_str(
             "Je n’écris jamais au ledger sans votre OK via les propositions.",
@@ -652,7 +689,7 @@ fn apply_brain_actions(
         let title = item
             .get("title")
             .and_then(|v| v.as_str())
-            .unwrap_or("Conseil cerveau")
+            .unwrap_or("Conseil Hector")
             .trim();
         if title.is_empty() {
             continue;
@@ -660,7 +697,7 @@ fn apply_brain_actions(
         let rationale = item
             .get("rationale")
             .and_then(|v| v.as_str())
-            .unwrap_or("Proposition créée par le cerveau — à valider dans l’inbox.")
+            .unwrap_or("Proposition créée par Hector — à valider dans l’inbox.")
             .to_string();
         let domain = item
             .get("domain")
@@ -690,7 +727,7 @@ fn apply_brain_actions(
                 title: title.to_string(),
                 rationale,
                 rationale_detail: Some(
-                    "Créée par le cerveau comptable. Accepter = prise en charge (aucune écriture automatique)."
+                    "Créée par Hector. Accepter = prise en charge (aucune écriture automatique)."
                         .into(),
                 ),
                 domain,
@@ -803,7 +840,7 @@ pub fn send_brain_message(
                             (clean, created, false, None)
                         }
                         Err(e) => {
-                            let (fallback, _) = degraded_reply(text, &ctx);
+                            let (fallback, _) = degraded_reply(conn, text, &ctx);
                             (
                                 format!(
                                     "{fallback}\n\n(Le fournisseur LLM a échoué : {e})"
@@ -816,7 +853,7 @@ pub fn send_brain_message(
                     }
                 }
                 Err(e) => {
-                    let (fallback, _) = degraded_reply(text, &ctx);
+                    let (fallback, _) = degraded_reply(conn, text, &ctx);
                     (
                         format!("{fallback}\n\n(Clé API illisible : {e})"),
                         Vec::new(),
@@ -826,12 +863,12 @@ pub fn send_brain_message(
                 }
             },
             None => {
-                let (t, c) = degraded_reply(text, &ctx);
+                let (t, c) = degraded_reply(conn, text, &ctx);
                 (t, c, true, None)
             }
         }
     } else {
-        let (t, c) = degraded_reply(text, &ctx);
+        let (t, c) = degraded_reply(conn, text, &ctx);
         (t, c, true, None)
     };
 

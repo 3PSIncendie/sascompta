@@ -107,6 +107,16 @@ describe("proposals helpers", () => {
         stub({ id: 4, domain: "deadline", confidence: "high", type: "prepare_ca3" }),
       ),
     ).toBe("Accepter");
+    expect(
+      acceptActionLabelFr(
+        stub({
+          id: 5,
+          domain: "import",
+          confidence: "high",
+          type: "purge_non_comptable",
+        }),
+      ),
+    ).toBe("Purger non-comptable");
   });
 
   it("preview inbox is ready for browser mode", () => {

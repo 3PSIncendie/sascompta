@@ -269,7 +269,7 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
               className="primary"
               onClick={() => onNavigate("cerveau")}
             >
-              Cerveau
+              Hector
             </button>
             <button type="button" onClick={() => onNavigate("ma-sas")}>
               Ma SAS
@@ -309,8 +309,9 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
             <p className="muted">
               File unifiée : imports en revue, posts VTE, relances, échéances et
               anomalies. Pour un import comptable, Accepter = poster (HITL), pas
-              un brouillon. Confirmer &amp; poster · Modifier · Reporter ·
-              Ignorer (motivé).
+              un brouillon. Proposition Hector « purge non-comptable » =
+              suppression + anti-réimport (zéro ledger). Confirmer &amp; poster
+              · Purger non-comptable · Modifier · Reporter · Ignorer (motivé).
               {autonomy === "L0"
                 ? " Mode Observateur : consultation seule."
                 : ""}

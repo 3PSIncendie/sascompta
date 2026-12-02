@@ -470,6 +470,8 @@ export const api = {
   refreshSocialDossier: (periodKey: string) =>
     invoke<DeclarationDossier>("refresh_social_dossier", { periodKey }),
 
+  hectorRecheckImports: () =>
+    invoke<ProposalInbox>("hector_recheck_imports"),
   getBrainSettings: () => invoke<BrainSettings>("get_brain_settings"),
   setBrainSettings: (input: BrainSettingsInput) =>
     invoke<BrainSettings>("set_brain_settings", { input }),
