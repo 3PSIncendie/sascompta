@@ -14,6 +14,7 @@ pub mod reporting;
 pub mod statements;
 pub mod tax;
 pub mod tva_edi;
+pub mod dsn_deposit;
 
 use crate::models::*;
 use crate::security::{hash_password, verify_password};
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 29;
+pub const SCHEMA_VERSION: i32 = 30;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -200,6 +201,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     brain::migrate_brain(conn)?;
     declarations::migrate_declarations(conn)?;
     tva_edi::migrate_tva_edi(conn)?;
+    dsn_deposit::migrate_dsn_deposit(conn)?;
 
     let version: i32 = conn
         .query_row(
@@ -221,6 +223,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v27 = dossiers période déclaratifs (CA3) — via declarations::migrate_declarations
     // v28 = Phase D2 connecteur PDP (mode/outbox + journal envois organismes)
     // v29 = Phase D3 connecteur TVA EDI (profil + runs CA3 + journal channel tva)
+    // v30 = Phase D4 connecteur DSN dépôt (profil + runs + journal channel dsn)
     // v12 = index unique numéro facture + API numérotation (document_sequence)
     // v13 = import documents (PDF facture fournisseur → brouillon ACH)
     // v14 = empreinte source (idempotence import / dossier surveillé)
