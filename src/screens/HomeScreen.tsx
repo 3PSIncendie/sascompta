@@ -11,6 +11,7 @@ import {
 } from "../lib/homeKpis";
 import { formatEuros } from "../lib/money";
 import {
+  acceptActionLabelFr,
   addDaysYmd,
   autonomyLabel,
   confidenceLabelFr,
@@ -254,7 +255,9 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
             <h2>À traiter</h2>
             <p className="muted">
               File unifiée : imports en revue, posts VTE, relances, échéances et
-              anomalies. Accepter · Modifier · Reporter · Ignorer (motivé).
+              anomalies. Pour un import comptable, Accepter = poster (HITL), pas
+              un brouillon. Confirmer &amp; poster · Modifier · Reporter ·
+              Ignorer (motivé).
               {autonomy === "L0"
                 ? " Mode Observateur : consultation seule."
                 : ""}
@@ -327,7 +330,7 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
                       disabled={!canAccept || busyId === p.id}
                       onClick={() => void onAccept(p)}
                     >
-                      Accepter
+                      {acceptActionLabelFr(p)}
                     </button>
                     <button
                       type="button"

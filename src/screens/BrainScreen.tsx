@@ -111,7 +111,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           id: Date.now() + 1,
           role: "assistant",
           content:
-            "Aperçu navigateur — configurez une clé API dans Ma SAS → Cerveau pour des réponses LLM. En local, le mode dégradé oriente vers l’inbox Accueil sans inventer de soldes. Accepter une proposition reste toujours humain.",
+            "Aperçu navigateur — configurez une clé API dans Ma SAS → Cerveau pour des réponses LLM. En local, le mode dégradé oriente vers l’inbox Accueil sans inventer de soldes. Accepter une proposition reste toujours humain ; pour un import, Accepter poste l’écriture (HITL).",
           mode,
           meta: { degraded: true },
           createdAt: now,
@@ -136,7 +136,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
       setSettings(result.settings);
       if (result.createdProposals.length > 0) {
         setStatus(
-          `${result.createdProposals.length} proposition(s) de conseil ajoutée(s) à l’inbox Accueil — Accepter reste HITL.`,
+          `${result.createdProposals.length} proposition(s) de conseil ajoutée(s) à l’inbox Accueil — Accepter reste HITL (import = poster, pas brouillon).`,
         );
       } else if (result.degraded) {
         setStatus(
