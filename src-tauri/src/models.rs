@@ -1705,3 +1705,19 @@ pub struct L4DelegationOptInInput {
     #[serde(default)]
     pub notes: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct L4AutopilotReport {
+    pub attempted: i32,
+    pub submitted_run_ids: Vec<i64>,
+    pub skipped: Vec<L4AutopilotSkip>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4AutopilotSkip {
+    pub dossier_id: i64,
+    pub period_key: String,
+    pub reason: String,
+}

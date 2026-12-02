@@ -1744,10 +1744,12 @@ export function MaSasScreen({
           <div>
             <h2>Délégation L4 (opt-in)</h2>
             <p className="muted">
-              Phase F1 — configurez une délégation consciente pour CA3 / TVA
-              via <code>partner_outbox</code> après un premier{" "}
-              <code>partner_ack</code> HITL. Aucun envoi automatique (F2). Pas
-              d’autonomie marketing.
+              Phase F — délégation consciente CA3 / TVA via{" "}
+              <code>partner_outbox</code> après un premier{" "}
+              <code>partner_ack</code> HITL. Une fois armée, les CA3 préparés
+              peuvent être renouvelés automatiquement (journal{" "}
+              <code>l4_delegated_submit</code>). Pas d’autonomie marketing ; ack
+              partenaire et paiements restent HITL.
             </p>
           </div>
           <button
@@ -1782,7 +1784,8 @@ export function MaSasScreen({
               <li>
                 Activée :{" "}
                 <strong>{l4Status.enabled ? "oui" : "non"}</strong> · auto-send
-                armé : <strong>non (F1)</strong>
+                armé :{" "}
+                <strong>{l4Status.autoSendArmed ? "oui (F2)" : "non"}</strong>
               </li>
             </ul>
             {!l4Status.eligible && l4Status.blockingReasons.length > 0 && (
@@ -1842,7 +1845,7 @@ export function MaSasScreen({
                       });
                       setL4Hitl(false);
                       setL4Ok(
-                        "Délégation L4 activée (tva/ca3) — aucun envoi auto.",
+                        "Délégation L4 activée (tva/ca3) — renouvellement CA3 armé si éligible.",
                       );
                       await refreshL4();
                     } catch (e) {

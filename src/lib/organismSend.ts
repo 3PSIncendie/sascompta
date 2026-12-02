@@ -75,6 +75,8 @@ export function organismActionLabel(action: string): string {
       return "Accepté partenaire";
     case "partner_refuse":
       return "Refus partenaire";
+    case "l4_delegated_submit":
+      return "Envoi délégué L4";
     default:
       return action;
   }
