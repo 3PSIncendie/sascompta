@@ -1365,6 +1365,10 @@ fn siret_like_positions(text: &str) -> Vec<(usize, String)> {
 }
 
 fn org_appears_as_issuer(text: &str, org: &OrgClassifyHint<'_>) -> bool {
+    // Destinataire / acheteur ≠ émetteur (mono-SAS : on n’est pas les deux).
+    if org_appears_as_buyer(text, org) {
+        return false;
+    }
     let lower = text.to_lowercase();
     let name = org.name.trim().to_lowercase();
     let mut name_hit = false;
@@ -1442,6 +1446,8 @@ pub fn classify_document_with_org(
 
     // « subrogaon » / « aﬀacturage » : artefacts pdf-extract (lettre manquante / ligature).
     // « devis associé » / « numéro du devis » = facture qui référence un devis → vente, pas devis.
+    // NB : « conditions de règlement » / « merci de votre confiance » / « client : » sont trop
+    // génériques (présents sur ACH et VTE) — ne pas les traiter comme signaux vente.
     let invoice_refs_quote = lower.contains("devis associé")
         || lower.contains("devis associe")
         || lower.contains("numéro du devis")
@@ -1450,10 +1456,7 @@ pub fn classify_document_with_org(
         || lower.contains("affacturage")
         || lower.contains("affactur")
         || lower.contains("subrogation")
-        || lower.contains("subroga")
-        || lower.contains("conditions de règlement")
-        || lower.contains("conditions de reglement")
-        || lower.contains("merci de votre confiance");
+        || lower.contains("subroga");
 
     let has_facture_word = lower.contains("facture") || lower.contains("invoice");
     let has_avoir_word = lower.contains("avoir")
@@ -1505,13 +1508,6 @@ pub fn classify_document_with_org(
             || lower.contains("valable jusqu")
             || lower.contains("proposition commerciale"));
 
-    let buyer_block = lower.contains("facturé à")
-        || lower.contains("facture a")
-        || lower.contains("client :")
-        || lower.contains("client:")
-        || lower.contains("à votre attention")
-        || lower.contains("a votre attention");
-
     for (t, s) in scores.iter_mut() {
         *s = match *t {
             "supplier_invoice" => {
@@ -1519,7 +1515,7 @@ pub fn classify_document_with_org(
                 if lower.contains("facture") {
                     v += 0.25;
                 }
-                // Signaux acheteur (nous recevons) — « net à payer » seulement hors vente sortante
+                // Signaux acheteur (nous recevons)
                 if lower.contains("fournisseur") {
                     v += 0.25;
                 }
@@ -1530,9 +1526,7 @@ pub fn classify_document_with_org(
                 if lower.contains("total ht") || lower.contains("total ttc") {
                     v += 0.15;
                 }
-                if !outbound_sale_signals
-                    && (lower.contains("net à payer") || lower.contains("net a payer"))
-                {
+                if lower.contains("net à payer") || lower.contains("net a payer") {
                     v += 0.15;
                 }
                 if detect_reverse_charge(&lower) {
@@ -1541,21 +1535,16 @@ pub fn classify_document_with_org(
                 if lower.contains("sous-traitance") {
                     v += 0.1;
                 }
+                // Signaux vente forts seulement (affacturage / devis associé) — pas « client : »
                 if outbound_sale_signals {
-                    v -= 0.4;
-                }
-                if lower.contains("à votre attention")
-                    || lower.contains("merci de votre confiance")
-                    || (lower.contains("client :") || lower.contains("client:"))
-                {
-                    v -= 0.3;
+                    v -= 0.35;
                 }
                 if let Some(o) = org {
-                    if org_appears_as_issuer(text, &o) && !org_appears_as_buyer(text, &o) {
-                        v -= 0.45;
+                    if org_appears_as_issuer(text, &o) {
+                        v -= 0.55;
                     }
                     if org_appears_as_buyer(text, &o) {
-                        v += 0.4;
+                        v += 0.5;
                     }
                 }
                 v.max(0.0).min(0.98)
@@ -1565,17 +1554,18 @@ pub fn classify_document_with_org(
                 if lower.contains("facture") {
                     v += 0.2;
                 }
-                if buyer_block {
-                    v += 0.35;
+                // « À votre attention » seul : léger biais vente ; « client : » / « facturé à »
+                // ne suffisent pas (présents aussi sur factures fournisseurs).
+                if lower.contains("à votre attention") || lower.contains("a votre attention") {
+                    v += 0.15;
                 }
                 if outbound_sale_signals {
-                    v += 0.35;
+                    v += 0.4;
                 }
                 if lower.contains("total ht") || lower.contains("total ttc") {
                     v += 0.1;
                 }
-                // Ne plus pénaliser « à payer » / « net à payer » (standard aussi en vente)
-                if lower.contains("fournisseur") && !buyer_block {
+                if lower.contains("fournisseur") {
                     v -= 0.25;
                 }
                 if quote_doc_signals {
@@ -1585,11 +1575,11 @@ pub fn classify_document_with_org(
                     v -= 0.45;
                 }
                 if let Some(o) = org {
-                    if org_appears_as_issuer(text, &o) && !org_appears_as_buyer(text, &o) {
-                        v += 0.5;
+                    if org_appears_as_issuer(text, &o) {
+                        v += 0.55;
                     }
                     if org_appears_as_buyer(text, &o) {
-                        v -= 0.4;
+                        v -= 0.55;
                     }
                 }
                 v.max(0.0).min(0.98)
@@ -1618,7 +1608,7 @@ pub fn classify_document_with_org(
                     v -= 0.4;
                 }
                 if let Some(o) = org {
-                    if org_appears_as_issuer(text, &o) && !org_appears_as_buyer(text, &o) {
+                    if org_appears_as_issuer(text, &o) {
                         v += 0.25;
                     }
                     if org_appears_as_buyer(text, &o) {
@@ -1645,7 +1635,7 @@ pub fn classify_document_with_org(
                     v -= 0.5;
                 }
                 if let Some(o) = org {
-                    if org_appears_as_issuer(text, &o) && !org_appears_as_buyer(text, &o) {
+                    if org_appears_as_issuer(text, &o) {
                         v += 0.25;
                     }
                     if org_appears_as_buyer(text, &o) {
@@ -1738,11 +1728,38 @@ pub fn classify_document_with_org(
 
     scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let (best, conf) = scores[0];
-    if conf < 0.45 {
-        ("unknown".into(), conf)
+    let typed = if conf < 0.45 {
+        ("unknown", conf)
     } else {
-        (best.to_string(), conf)
+        (best, conf)
+    };
+
+    // Mono-SAS (Ma SAS) : facture client (VTE) seulement si émetteur = société du workspace ;
+    // sinon facture fournisseur (ACH). Ne pas écraser relevé / ticket / devis / commande / frais.
+    let other_strong = matches!(
+        typed.0,
+        "expense_receipt" | "bank_statement" | "ticket" | "customer_quote" | "customer_order"
+    );
+    let looks_invoice = has_facture_word
+        || has_avoir_word
+        || matches!(typed.0, "supplier_invoice" | "customer_invoice");
+    if !other_strong && looks_invoice {
+        if let Some(o) = org {
+            if org_appears_as_issuer(text, &o) {
+                return ("customer_invoice".into(), typed.1.max(0.75).min(0.98));
+            }
+            return ("supplier_invoice".into(), typed.1.max(0.7).min(0.98));
+        }
+        // Sans org : défaut ACH sauf signaux vente forts (affacturage / devis associé).
+        if typed.0 == "customer_invoice" && !outbound_sale_signals {
+            return ("supplier_invoice".into(), typed.1.max(0.55).min(0.95));
+        }
+        if typed.0 == "unknown" && has_facture_word {
+            return ("supplier_invoice".into(), typed.1.max(0.55).min(0.95));
+        }
     }
+
+    (typed.0.to_string(), typed.1)
 }
 
 fn match_third_party(
@@ -2191,31 +2208,23 @@ fn analyze_text_pipeline(
         siret: o.siret.as_deref(),
     });
     let (mut doc_type, mut confidence) = classify_document_with_org(text, org_hint);
-    // Facture ambiguë : sans signaux vente / org émetteur → privilégier fournisseur.
+    // Filet de sécurité : facture ambiguë → ACH sauf émetteur = société (VTE).
     if doc_type == "unknown" {
         let amounts = parse_amounts(text);
         let lower = text.to_lowercase();
-        let sale_like = lower.contains("à votre attention")
-            || lower.contains("conditions de règlement")
-            || lower.contains("devis associé")
-            || lower.contains("affacturage")
-            || lower.contains("affactur")
-            || lower.contains("subroga")
-            || org_hint
-                .map(|o| org_appears_as_issuer(text, &o) && !org_appears_as_buyer(text, &o))
+        let has_amounts = amounts.ttc_cents.is_some() || amounts.ht_cents.is_some();
+        let has_facture = lower.contains("facture") || lower.contains("invoice");
+        if has_amounts && has_facture {
+            let issued_by_org = org_hint
+                .map(|o| org_appears_as_issuer(text, &o))
                 .unwrap_or(false);
-        if (amounts.ttc_cents.is_some() || amounts.ht_cents.is_some())
-            && lower.contains("facture")
-            && !sale_like
-        {
-            doc_type = "supplier_invoice".into();
-            confidence = confidence.max(0.55);
-        } else if sale_like
-            && (amounts.ttc_cents.is_some() || amounts.ht_cents.is_some())
-            && lower.contains("facture")
-        {
-            doc_type = "customer_invoice".into();
-            confidence = confidence.max(0.55);
+            if issued_by_org {
+                doc_type = "customer_invoice".into();
+                confidence = confidence.max(0.65);
+            } else {
+                doc_type = "supplier_invoice".into();
+                confidence = confidence.max(0.55);
+            }
         }
     }
     if let Some(hint) = type_hint {
@@ -2468,10 +2477,30 @@ pub fn scan_non_comptable_imports(
                 });
                 let (new_type, new_conf) = classify_document_with_org(preview, org_hint);
                 if new_type != doc.doc_type || (new_conf - doc.confidence).abs() > 0.01 {
+                    let reverse = doc
+                        .extraction
+                        .get("reverseCharge")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let mut payload = doc.extraction.clone();
                     if let Some(obj) = payload.as_object_mut() {
                         obj.insert("docType".into(), json!(new_type));
                         obj.insert("confidence".into(), json!(new_conf));
+                        obj.insert(
+                            "journalCode".into(),
+                            json!(default_journal_for(&new_type)),
+                        );
+                        obj.insert(
+                            "htAccount".into(),
+                            json!(default_ht_account_for(
+                                &new_type,
+                                reverse && new_type == "supplier_invoice"
+                            )),
+                        );
+                        obj.insert(
+                            "counterpartAccount".into(),
+                            json!(default_counterpart_for(&new_type)),
+                        );
                         obj.insert("hectorRechecked".into(), json!(true));
                     }
                     conn.execute(
@@ -3547,7 +3576,10 @@ Net à payer               120,00 €
 
     #[test]
     fn classify_customer_invoice() {
+        // VTE seulement si émetteur = société (Ma SAS) — pas sur « client : » générique.
         let text = r#"
+MA SOCIETE SAS
+SIRET 99988877700011
 FACTURE N° FAC-88
 À votre attention
 Client : ACME SAS
@@ -3557,9 +3589,71 @@ TVA 20 % 100,00
 Total TTC 600,00
 Merci de votre confiance
 "#;
-        let (t, c) = classify_document(text);
+        let org = OrgClassifyHint {
+            name: "MA SOCIETE SAS",
+            siret: Some("99988877700011"),
+        };
+        let (t, c) = classify_document_with_org(text, Some(org));
         assert_eq!(t, "customer_invoice");
         assert!(c >= 0.45, "confidence {c}");
+    }
+
+    #[test]
+    fn classify_external_supplier_invoice_as_ach() {
+        // Fournisseur externe + phrases génériques (« client : », conditions) → ACH.
+        let text = r#"
+FOURNISSEUR EXTERNE SA
+12 rue du Commerce
+SIRET 11122233300044
+
+FACTURE N° FA-99
+Date : 01/04/2026
+
+Facturé à : 3PSI
+Client : 3PSI
+Conditions de règlement : 30 jours
+Total HT                  100,00
+TVA 20 %                   20,00
+Total TTC                 120,00
+Merci de votre confiance
+Net à payer               120,00 €
+"#;
+        let org = OrgClassifyHint {
+            name: "3PSI",
+            siret: Some("93362796000018"),
+        };
+        let (t, c) = classify_document_with_org(text, Some(org));
+        assert_eq!(t, "supplier_invoice", "confidence {c}");
+        assert!(c >= 0.45, "confidence {c}");
+        assert_eq!(default_journal_for(&t), "ACH");
+    }
+
+    #[test]
+    fn classify_issued_by_org_as_vte() {
+        // Émis par la société du workspace → facture client (VTE).
+        let text = r#"
+3PSI
+60 rue François 1er
+75008 Paris
+SIRET 93362796000018
+
+FACTURE N° F-2026-1
+Date : 02/04/2026
+Client : ACME CLIENT SAS
+Conditions de règlement : 30 jours
+Total HT                  500,00
+TVA 20 %                  100,00
+Total TTC                 600,00
+Merci de votre confiance
+"#;
+        let org = OrgClassifyHint {
+            name: "3PSI",
+            siret: Some("93362796000018"),
+        };
+        let (t, c) = classify_document_with_org(text, Some(org));
+        assert_eq!(t, "customer_invoice", "confidence {c}");
+        assert!(c >= 0.45, "confidence {c}");
+        assert_eq!(default_journal_for(&t), "VTE");
     }
 
     #[test]
@@ -4036,6 +4130,72 @@ Total TTC                 120,00
         assert!(is_excluded(&conn, Some(&fp), None).unwrap());
         let err = analyze_document_auto(&conn, Path::new(&info.path), &noise, None).unwrap_err();
         assert!(err.to_string().contains("exclu"));
+    }
+
+    #[test]
+    fn hector_recheck_corrects_vte_to_ach_when_org_is_buyer() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) =
+            db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+        conn.execute(
+            "UPDATE organization SET name = '3PSI', siret = '93362796000018', siren = '933627960'",
+            [],
+        )
+        .unwrap();
+
+        let preview = r#"FOURNISSEUR EXTERNE SA
+SIRET 11122233300044
+FACTURE N° FA-HECTOR-1
+Facturé à : 3PSI
+Client : 3PSI
+Conditions de règlement : 30 jours
+Total HT 100,00
+TVA 20 % 20,00
+Total TTC 120,00
+Merci de votre confiance"#;
+        let extraction = json!({
+            "rawTextPreview": preview,
+            "docType": "customer_invoice",
+            "confidence": 0.9,
+            "journalCode": "VTE",
+            "htAccount": "706",
+            "counterpartAccount": "411",
+            "htCents": 10000,
+            "vatCents": 2000,
+            "ttcCents": 12000
+        });
+        conn.execute(
+            "INSERT INTO document_import(
+                doc_type, source_file_name, stored_path, mime_type,
+                extraction_method, extraction_json, confidence, status,
+                entry_id, created_at, confirmed_at, source_fingerprint, source_origin_path
+             ) VALUES (
+                'customer_invoice', 'fa-hector.pdf', '/tmp/fa-hector.pdf', 'application/pdf',
+                'pdf_text', ?1, 0.9, 'pending_review',
+                NULL, '2026-04-01T00:00:00Z', NULL, 'fp-hector-ach', NULL
+             )",
+            params![extraction.to_string()],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+
+        let _ = scan_non_comptable_imports(&conn, true).unwrap();
+        let doc = get_document_import(&conn, id).unwrap();
+        assert_eq!(doc.doc_type, "supplier_invoice");
+        assert_eq!(
+            doc.extraction.get("journalCode").and_then(|v| v.as_str()),
+            Some("ACH")
+        );
+        assert_eq!(
+            doc.extraction.get("counterpartAccount").and_then(|v| v.as_str()),
+            Some("401")
+        );
+        assert_eq!(
+            doc.extraction.get("hectorRechecked").and_then(|v| v.as_bool()),
+            Some(true)
+        );
     }
 
     #[test]
