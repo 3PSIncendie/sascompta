@@ -1502,6 +1502,24 @@ pub struct BrainWorkspaceContext {
     pub health: LedgerHealth,
 }
 
+/// Action UI / préparation exécutable par Hector (hors ledger irréversible).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainUiAction {
+    /// navigate | recheckImports | prepareDossier | startFolderWatch | stopFolderWatch
+    #[serde(rename = "type")]
+    pub action_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dossier_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Déjà appliqué côté serveur (ex. prepareDossier, recheckImports).
+    #[serde(default)]
+    pub done: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrainChatResult {
@@ -1511,5 +1529,7 @@ pub struct BrainChatResult {
     pub context: BrainWorkspaceContext,
     pub created_proposals: Vec<Proposal>,
     pub settings: BrainSettings,
+    #[serde(default)]
+    pub ui_actions: Vec<BrainUiAction>,
 }
 

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AppShell } from "./components/AppShell";
 import { DeadlineReminders } from "./components/DeadlineReminders";
+import { HectorWakeListener } from "./components/HectorWakeListener";
 import { UpdateChecker } from "./components/UpdateChecker";
 import { WelcomeScreen } from "./screens/WelcomeScreen";
 import { HomeScreen } from "./screens/HomeScreen";
@@ -134,6 +135,10 @@ export default function App() {
       onNav={setNav}
       onClose={() => void handleClose()}
     >
+      <HectorWakeListener
+        enabled
+        onActivate={() => setNav("cerveau")}
+      />
       <UpdateChecker checkOnStartup variant="banner" />
       {nav !== "guide" && (
         <DeadlineReminders
