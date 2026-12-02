@@ -39,6 +39,9 @@ import type {
   CreateWorkspaceInput,
   DocumentSequenceInfo,
   KnownWorkspace,
+  L4Delegation,
+  L4DelegationOptInInput,
+  L4DelegationStatus,
   EinvoicePartyProfile,
   SetDocumentSequenceInput,
   EinvoiceQueueItem,
@@ -608,6 +611,18 @@ export const api = {
     invoke<Record<string, unknown>[]>("list_sepa_payables_hint"),
   exportSepaCreditTransfer: (input: SepaExportInput) =>
     invoke<SepaOutboundRun>("export_sepa_credit_transfer", { input }),
+
+  listL4Delegations: () => invoke<L4Delegation[]>("list_l4_delegations"),
+  l4DelegationStatus: (channel: string, kind: string) =>
+    invoke<L4DelegationStatus>("l4_delegation_status", { channel, kind }),
+  enableL4Delegation: (input: L4DelegationOptInInput) =>
+    invoke<L4Delegation>("enable_l4_delegation", { input }),
+  disableL4Delegation: (channel: string, kind: string) =>
+    invoke<L4DelegationStatus>("disable_l4_delegation", { channel, kind }),
+  listL4ValidatingJournal: (channel?: string | null) =>
+    invoke<OrganismSendJournalEntry[]>("list_l4_validating_journal", {
+      channel: channel ?? null,
+    }),
 
   hectorRecheckImports: () =>
     invoke<ProposalInbox>("hector_recheck_imports"),

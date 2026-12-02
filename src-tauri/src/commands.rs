@@ -1857,6 +1857,52 @@ pub fn export_sepa_credit_transfer(
     .map_err(map_err)
 }
 
+// —— Phase F1 délégation L4 (gate only) ————————————————————————————————
+
+#[tauri::command]
+pub fn list_l4_delegations(state: State<'_, AppState>) -> Result<Vec<L4Delegation>, String> {
+    db::with_conn(&state, db::l4::list_l4_delegations).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn l4_delegation_status(
+    state: State<'_, AppState>,
+    channel: String,
+    kind: String,
+) -> Result<L4DelegationStatus, String> {
+    db::with_conn(&state, |c| db::l4::l4_delegation_status(c, &channel, &kind))
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn enable_l4_delegation(
+    state: State<'_, AppState>,
+    input: L4DelegationOptInInput,
+) -> Result<L4Delegation, String> {
+    db::with_conn(&state, |c| db::l4::enable_l4_delegation(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn disable_l4_delegation(
+    state: State<'_, AppState>,
+    channel: String,
+    kind: String,
+) -> Result<L4DelegationStatus, String> {
+    db::with_conn(&state, |c| db::l4::disable_l4_delegation(c, &channel, &kind))
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_l4_validating_journal(
+    state: State<'_, AppState>,
+    channel: Option<String>,
+) -> Result<Vec<OrganismSendJournalEntry>, String> {
+    db::with_conn(&state, |c| {
+        db::l4::list_l4_validating_journal(c, channel.as_deref())
+    })
+    .map_err(map_err)
+}
+
 #[tauri::command]
 pub fn list_proposals(
     state: State<'_, AppState>,

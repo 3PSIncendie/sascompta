@@ -8,6 +8,7 @@ pub mod declarations;
 pub mod documents;
 pub mod einvoice;
 pub mod hr;
+pub mod l4;
 pub mod ledger;
 pub mod pcg;
 pub mod proposals;
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 32;
+pub const SCHEMA_VERSION: i32 = 33;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -205,6 +206,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     tva_edi::migrate_tva_edi(conn)?;
     dsn_deposit::migrate_dsn_deposit(conn)?;
     bank::migrate_bank(conn)?;
+    l4::migrate_l4(conn)?;
 
     let version: i32 = conn
         .query_row(
@@ -236,6 +238,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v18 = note permanente conditions de facturation (organization.invoice_billing_notes)
     // v31 = organization.cfe_enabled / cvae_enabled (Phase E3 calendrier fiscal)
     // v32 = sepa_outbound_run + match_bank (Phase E4 banque avancée)
+    // v33 = l4_delegation (Phase F1 délégation L4 opt-in, gate only)
     // v19 = devis client importé → fiche Commercial / Devis + liens import↔quote
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
     // v21 = (historique) stance temporaire « tous ouverts » — retirée en v31

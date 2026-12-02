@@ -1193,3 +1193,42 @@ export interface SepaOutboundRun {
   invoiceId?: number | null;
   endToEndId: string;
 }
+
+/** Phase F1 — délégation L4 opt-in (gate, pas d’auto-envoi). */
+export interface L4Delegation {
+  id: number;
+  channel: string;
+  kind: string;
+  periodType: string;
+  enabled: boolean;
+  optedInAt?: string | null;
+  optInHitl: boolean;
+  requiresConnectorMode: string;
+  lastValidatedJournalId?: number | null;
+  maxNetCents?: number | null;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface L4DelegationStatus {
+  channel: string;
+  kind: string;
+  periodType: string;
+  eligible: boolean;
+  enabled: boolean;
+  blockingReasons: string[];
+  connectorMode?: string | null;
+  validatingJournalId?: number | null;
+  delegation?: L4Delegation | null;
+  autoSendArmed: boolean;
+  notes: string;
+}
+
+export interface L4DelegationOptInInput {
+  channel: string;
+  kind: string;
+  hitlConfirmed: boolean;
+  maxNetCents?: number | null;
+  notes?: string | null;
+}
