@@ -3,6 +3,7 @@ pub mod billing;
 pub mod brain;
 pub mod chart;
 pub mod closing;
+pub mod declarations;
 pub mod documents;
 pub mod einvoice;
 pub mod hr;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 26;
+pub const SCHEMA_VERSION: i32 = 27;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -196,6 +197,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     documents::migrate_documents(conn)?;
     proposals::migrate_proposals(conn)?;
     brain::migrate_brain(conn)?;
+    declarations::migrate_declarations(conn)?;
 
     let version: i32 = conn
         .query_row(
@@ -214,6 +216,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v9 = commercial (devis/factures) + tiers enrichis — via billing::migrate_billing
     // v10 = RH (salariés / contrats / congés / bulletins) — via hr::migrate_hr
     // v11 = e-facture (profil, queue, e-reporting) — via einvoice::migrate_einvoice
+    // v27 = dossiers période déclaratifs (CA3) — via declarations::migrate_declarations
     // v12 = index unique numéro facture + API numérotation (document_sequence)
     // v13 = import documents (PDF facture fournisseur → brouillon ACH)
     // v14 = empreinte source (idempotence import / dossier surveillé)

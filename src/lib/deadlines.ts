@@ -126,6 +126,67 @@ export function deadlinePrepareLabel(kind: DeadlineKind): string {
   }
 }
 
+export type Ca3PeriodInfo = {
+  periodKey: string;
+  periodFrom: string;
+  periodTo: string;
+  dueDate: string;
+};
+
+function lastDayOfMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate();
+}
+
+/**
+ * Période CA3 couverte par une échéance (mois / trimestre civil précédent).
+ * Aligné sur `declarations::ca3_period_for_due` (Rust).
+ */
+export function ca3PeriodForDue(
+  dueDate: string,
+  vatRegime: string,
+): Ca3PeriodInfo {
+  const [ys, ms] = dueDate.split("-");
+  const y = Number(ys);
+  const m = Number(ms);
+  const regime = vatRegime.toLowerCase();
+  if (regime.includes("trimest")) {
+    let qy = y;
+    let qStartM: number;
+    let qNum: number;
+    if (m >= 1 && m <= 3) {
+      qy = y - 1;
+      qStartM = 10;
+      qNum = 4;
+    } else if (m >= 4 && m <= 6) {
+      qStartM = 1;
+      qNum = 1;
+    } else if (m >= 7 && m <= 9) {
+      qStartM = 4;
+      qNum = 2;
+    } else {
+      qStartM = 7;
+      qNum = 3;
+    }
+    const qEndM = qStartM + 2;
+    const last = lastDayOfMonth(qy, qEndM);
+    return {
+      periodKey: `${qy}-Q${qNum}`,
+      periodFrom: `${qy}-${String(qStartM).padStart(2, "0")}-01`,
+      periodTo: `${qy}-${String(qEndM).padStart(2, "0")}-${String(last).padStart(2, "0")}`,
+      dueDate,
+    };
+  }
+  const py = m === 1 ? y - 1 : y;
+  const pm = m === 1 ? 12 : m - 1;
+  const last = lastDayOfMonth(py, pm);
+  return {
+    periodKey: `${py}-${String(pm).padStart(2, "0")}`,
+    periodFrom: `${py}-${String(pm).padStart(2, "0")}-01`,
+    periodTo: `${py}-${String(pm).padStart(2, "0")}-${String(last).padStart(2, "0")}`,
+    dueDate,
+  };
+}
+
 /**
  * Construit la liste d’échéances à afficher.
  * Les dates sont indicatives (pas de calendrier fiscal officiel ni jours fériés).

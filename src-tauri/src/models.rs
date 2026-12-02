@@ -309,6 +309,47 @@ pub struct VatReport {
     pub to_date: String,
 }
 
+/// Période CA3 dérivée d’une échéance (Phase C).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ca3Period {
+    pub period_key: String,
+    pub period_from: String,
+    pub period_to: String,
+    pub due_date: String,
+}
+
+/// Pièce / prérequis manquant pour un dossier déclaratif.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingPiece {
+    pub code: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub nav_target: Option<String>,
+}
+
+/// Dossier période déclaratif (CA3, plus tard social / clôture / greffe).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarationDossier {
+    pub id: i64,
+    pub kind: String,
+    pub period_key: String,
+    pub period_from: String,
+    pub period_to: String,
+    pub due_date: String,
+    pub status: String,
+    pub checklist: Vec<ChecklistItem>,
+    pub summary: serde_json::Value,
+    pub missing: Vec<MissingPiece>,
+    pub diff: Option<serde_json::Value>,
+    pub baseline: Option<serde_json::Value>,
+    pub prepared_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuxBalanceRow {

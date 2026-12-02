@@ -2,17 +2,27 @@ import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { LabelWithHelp } from "../components/FieldHelp";
 import { NewThirdPartyModal } from "../components/NewThirdPartyModal";
+import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import { formatEuros, formatRateBp } from "../lib/money";
+import {
+  clearPrepareContext,
+  loadPrepareContext,
+} from "../lib/prepareContext";
+import { isTauriRuntime } from "../lib/updater";
 import type {
   AuxBalanceReport,
+  DeclarationDossier,
   ThirdParty,
   VatCode,
   VatReport,
 } from "../lib/types";
-import { PageChrome } from "../components/PageChrome";
 
 type Tab = "ca3" | "aux" | "codes" | "tiers";
+
+const PREVIEW =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).has("preview");
 
 function directionLabel(direction: string): string {
   switch (direction) {
@@ -29,14 +39,24 @@ function directionLabel(direction: string): string {
   }
 }
 
+function defaultYearRange(): { from: string; to: string } {
+  const y = new Date().getFullYear();
+  return { from: `${y}-01-01`, to: `${y}-12-31` };
+}
+
 export function TaxScreen() {
+  const prepared = loadPrepareContext("ca3");
+  const defaults = defaultYearRange();
   const [tab, setTab] = useState<Tab>("ca3");
-  const [fromDate, setFromDate] = useState("2026-01-01");
-  const [toDate, setToDate] = useState("2026-12-31");
+  const [fromDate, setFromDate] = useState(
+    prepared?.periodFrom ?? defaults.from,
+  );
+  const [toDate, setToDate] = useState(prepared?.periodTo ?? defaults.to);
   const [vat, setVat] = useState<VatReport | null>(null);
   const [aux, setAux] = useState<AuxBalanceReport | null>(null);
   const [codes, setCodes] = useState<VatCode[]>([]);
   const [tiers, setTiers] = useState<ThirdParty[]>([]);
+  const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -59,13 +79,46 @@ export function TaxScreen() {
   }
 
   useEffect(() => {
+    let cancelled = false;
+    async function boot() {
+      const ctx = loadPrepareContext("ca3");
+      if (ctx && !PREVIEW && isTauriRuntime()) {
+        try {
+          const d =
+            ctx.dossierId > 0
+              ? await api.getDeclarationDossier(ctx.dossierId)
+              : await api.prepareCa3Dossier({
+                  periodKey: ctx.periodKey,
+                  dueDate: ctx.dueDate,
+                });
+          if (cancelled) return;
+          setDossier(d);
+          setFromDate(d.periodFrom);
+          setToDate(d.periodTo);
+          setTab("ca3");
+        } catch (e) {
+          if (!cancelled) setError(String(e));
+        }
+      } else if (ctx) {
+        setFromDate(ctx.periodFrom);
+        setToDate(ctx.periodTo);
+        setTab("ca3");
+      }
+    }
+    void boot();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [fromDate, toDate]);
 
   async function exportVat() {
     const path = await save({
-      defaultPath: "tva-ca3-demo.csv",
+      defaultPath: `tva-ca3-${fromDate}_${toDate}.csv`,
       filters: [{ name: "CSV", extensions: ["csv"] }],
     });
     if (!path) return;
@@ -88,6 +141,26 @@ export function TaxScreen() {
       setError(String(e));
     }
   }
+
+  async function refreshDossier() {
+    if (!dossier || PREVIEW || !isTauriRuntime()) return;
+    try {
+      const d = await api.refreshCa3Dossier(dossier.periodKey);
+      setDossier(d);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  const diff = dossier?.diff as
+    | {
+        deltaNetCents?: number;
+        previousNetCents?: number;
+        currentNetCents?: number;
+        previousPeriodKey?: string;
+      }
+    | null
+    | undefined;
 
   return (
     <PageChrome
@@ -115,6 +188,64 @@ export function TaxScreen() {
           Surveillez les échéances dans le parcours guidé.
         </p>
       </aside>
+
+      {dossier && (
+        <section className="help-callout" aria-label="Dossier CA3 période">
+          <strong>
+            Dossier CA3 {dossier.periodKey}{" "}
+            <span className="muted">
+              ({dossier.periodFrom} → {dossier.periodTo}) · échéance{" "}
+              {dossier.dueDate} · {dossier.status}
+            </span>
+          </strong>
+          <p className="hint">
+            Préparé localement — aucun envoi automatique. Checklist et pièces
+            manquantes ci-dessous.
+          </p>
+          <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
+            {dossier.checklist.map((it) => (
+              <li key={it.code} className={it.ok ? "ok" : "error"}>
+                {it.ok ? "✓" : "✗"} {it.label}
+                {it.detail ? ` — ${it.detail}` : ""}
+              </li>
+            ))}
+          </ul>
+          {dossier.missing.length > 0 && (
+            <p className="error" style={{ marginTop: "0.5rem" }}>
+              Pièces / points manquants :{" "}
+              {dossier.missing.map((m) => m.label).join(" · ")}
+            </p>
+          )}
+          {diff && typeof diff.deltaNetCents === "number" && (
+            <p className="hint" style={{ marginTop: "0.5rem" }}>
+              Diff vs dernière déclaration préparée
+              {diff.previousPeriodKey ? ` (${String(diff.previousPeriodKey)})` : ""}
+              : net {formatEuros(diff.previousNetCents ?? 0)} →{" "}
+              {formatEuros(diff.currentNetCents ?? 0)} (Δ{" "}
+              {formatEuros(diff.deltaNetCents)})
+            </p>
+          )}
+          <div className="btn-row" style={{ marginTop: "0.5rem" }}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void refreshDossier()}
+            >
+              Rafraîchir le dossier
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                clearPrepareContext();
+                setDossier(null);
+              }}
+            >
+              Masquer le dossier
+            </button>
+          </div>
+        </section>
+      )}
 
       <div className="tabs">
         {(

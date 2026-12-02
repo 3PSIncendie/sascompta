@@ -23,6 +23,7 @@ import {
   type Proposal,
   type ProposalInbox,
 } from "../lib/proposals";
+import { savePrepareContext } from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
 import type { NavId, WorkspaceInfo } from "../lib/types";
 
@@ -121,7 +122,26 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
         return;
       }
       await api.acceptProposal(p.id);
-      setStatus(`Accepté : ${p.title}`);
+      if (p.type === "prepare_ca3") {
+        const due =
+          (p.payload?.dueDate as string | undefined) ??
+          (p.impact?.dueDate as string | undefined);
+        const periodKey = p.payload?.periodKey as string | undefined;
+        try {
+          const dossier = await api.prepareCa3Dossier({
+            dueDate: due ?? null,
+            periodKey: periodKey ?? null,
+          });
+          savePrepareContext(dossier);
+          setStatus(
+            `Dossier CA3 ${dossier.periodKey} préparé — ouvrez TVA pour relire.`,
+          );
+        } catch {
+          setStatus(`Accepté : ${p.title}`);
+        }
+      } else {
+        setStatus(`Accepté : ${p.title}`);
+      }
       await refreshInbox();
     } catch (e) {
       setActionError(String(e));
@@ -178,7 +198,22 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
     }
   }
 
-  function onModify(p: Proposal) {
+  async function onModify(p: Proposal) {
+    if (p.type === "prepare_ca3" && !PREVIEW && isTauriRuntime()) {
+      try {
+        const due =
+          (p.payload?.dueDate as string | undefined) ??
+          (p.impact?.dueDate as string | undefined);
+        const periodKey = p.payload?.periodKey as string | undefined;
+        const dossier = await api.prepareCa3Dossier({
+          dueDate: due ?? null,
+          periodKey: periodKey ?? null,
+        });
+        savePrepareContext(dossier);
+      } catch {
+        /* navigation fallback below */
+      }
+    }
     const nav = p.navTarget as NavId | null;
     if (nav) onNavigate(nav);
   }
@@ -336,7 +371,7 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
                       type="button"
                       className="ghost"
                       disabled={!p.navTarget || busyId === p.id}
-                      onClick={() => onModify(p)}
+                      onClick={() => void onModify(p)}
                     >
                       Modifier
                     </button>

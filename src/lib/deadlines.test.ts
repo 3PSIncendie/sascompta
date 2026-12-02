@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDeadlines,
+  ca3PeriodForDue,
   deadlinePrepareLabel,
   deadlinePrepareNav,
   formatDueLabel,
@@ -88,5 +89,21 @@ describe("formatDueLabel", () => {
     expect(formatDueLabel("2026-05-01", "2026-05-01")).toBe("aujourd’hui");
     expect(formatDueLabel("2026-05-01", "2026-05-02")).toBe("demain");
     expect(formatDueLabel("2026-05-10", "2026-05-01")).toContain("retard");
+  });
+});
+
+describe("ca3PeriodForDue", () => {
+  it("mensuel = mois civil précédent", () => {
+    const p = ca3PeriodForDue("2026-05-19", "reel_mensuel");
+    expect(p.periodKey).toBe("2026-04");
+    expect(p.periodFrom).toBe("2026-04-01");
+    expect(p.periodTo).toBe("2026-04-30");
+  });
+
+  it("trimestriel = trimestre civil précédent", () => {
+    const p = ca3PeriodForDue("2026-04-19", "reel_trimestriel");
+    expect(p.periodKey).toBe("2026-Q1");
+    expect(p.periodFrom).toBe("2026-01-01");
+    expect(p.periodTo).toBe("2026-03-31");
   });
 });

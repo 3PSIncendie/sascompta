@@ -1264,6 +1264,72 @@ pub fn sync_proposals(state: State<'_, AppState>) -> Result<ProposalInbox, Strin
     db::with_conn(&state, db::proposals::sync_proposals).map_err(map_err)
 }
 
+// —— Dossiers période déclaratifs (Phase C) ——————————————————————————————
+
+#[tauri::command]
+pub fn list_declaration_dossiers(
+    state: State<'_, AppState>,
+    kind: Option<String>,
+) -> Result<Vec<DeclarationDossier>, String> {
+    db::with_conn(&state, |c| {
+        db::declarations::list_dossiers(c, kind.as_deref())
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_declaration_dossier(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<DeclarationDossier, String> {
+    db::with_conn(&state, |c| db::declarations::get_dossier(c, id)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ensure_ca3_dossiers(state: State<'_, AppState>) -> Result<Vec<DeclarationDossier>, String> {
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    db::with_conn(&state, |c| db::declarations::ensure_ca3_dossiers(c, &today)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn prepare_ca3_dossier(
+    state: State<'_, AppState>,
+    period_key: Option<String>,
+    due_date: Option<String>,
+) -> Result<DeclarationDossier, String> {
+    db::with_conn(&state, |c| {
+        if let Some(due) = due_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return db::declarations::prepare_ca3_for_due_date(c, due);
+        }
+        if let Some(key) = period_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let _ = db::declarations::ensure_ca3_dossiers(c, &today)?;
+            return db::declarations::prepare_ca3_dossier(c, key);
+        }
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let ensured = db::declarations::ensure_ca3_dossiers(c, &today)?;
+        let key = ensured
+            .first()
+            .map(|d| d.period_key.clone())
+            .ok_or_else(|| {
+                "Aucun dossier CA3 dans la fenêtre J−N — précisez periodKey ou dueDate".to_string()
+            })?;
+        db::declarations::prepare_ca3_dossier(c, &key)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn refresh_ca3_dossier(
+    state: State<'_, AppState>,
+    period_key: String,
+) -> Result<DeclarationDossier, String> {
+    db::with_conn(&state, |c| {
+        db::declarations::refresh_ca3_dossier(c, &period_key)
+    })
+    .map_err(map_err)
+}
+
 #[tauri::command]
 pub fn list_proposals(
     state: State<'_, AppState>,
