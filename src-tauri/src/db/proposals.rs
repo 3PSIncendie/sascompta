@@ -1627,12 +1627,18 @@ fn confirm_import_from_extraction(conn: &Connection, import_id: i64) -> DbResult
             "Montant HT manquant ou ambigu — ouvrez Modifier (Import) pour corriger"
                 .to_string()
         })?;
+    // Date de comptabilisation = date sur la pièce. Jamais la date du jour /
+    // d’acceptation proposition (sinon l’import « force » la date d’import).
     let entry_date = ext
         .get("issueDate")
         .and_then(|v| v.as_str())
-        .filter(|s| parse_ymd(s).is_some())
-        .unwrap_or(&today_ymd())
-        .to_string();
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && parse_ymd(s).is_some())
+        .map(|s| s.to_string())
+        .ok_or_else(|| {
+            "Date facture / pièce manquante — ouvrez Modifier (Import) et saisissez la date figurant sur le document"
+                .to_string()
+        })?;
     let piece = ext
         .get("invoiceNumber")
         .and_then(|v| v.as_str())
@@ -1885,6 +1891,65 @@ mod tests {
         let still = list_proposals(&conn, Some("open")).unwrap();
         assert_eq!(still.len(), 1);
         assert_eq!(still[0].status, "open");
+    }
+
+    #[test]
+    fn confirm_import_rejects_missing_piece_date() {
+        let (_dir, conn) = open_ws();
+        let now = now_iso();
+        conn.execute(
+            "INSERT INTO document_import(
+                doc_type, source_file_name, stored_path, mime_type, extraction_method,
+                extraction_json, confidence, status, entry_id, created_at, confirmed_at
+             ) VALUES (
+                'supplier_invoice', 'fa.pdf', '/tmp/fa.pdf', 'application/pdf', 'manual',
+                ?1, 0.95, 'pending_review', NULL, ?2, NULL
+             )",
+            params![
+                json!({
+                    "docType": "supplier_invoice",
+                    "htCents": 10_000,
+                    "vatCents": 2_000,
+                    "rateBp": 2000,
+                    "vatMode": "normale",
+                    "vatCode": "T20D",
+                    "htAccount": "606",
+                    "counterpartAccount": "401",
+                    "journalCode": "ACH",
+                    "supplierName": "Fournisseur X",
+                    "matchedThirdPartyId": null
+                })
+                .to_string(),
+                now
+            ],
+        )
+        .unwrap();
+        let import_id = conn.last_insert_rowid();
+        upsert_open_proposal(
+            &conn,
+            &ProposalSeed {
+                proposal_type: "create_entry_draft".into(),
+                title: "Import sans date".into(),
+                rationale: "r".into(),
+                rationale_detail: None,
+                impact: json!({}),
+                confidence: "high".into(),
+                provenance: "import".into(),
+                provenance_key: format!("import:{import_id}"),
+                domain: "import".into(),
+                payload: json!({ "documentImportId": import_id }),
+                nav_target: Some("import-docs".into()),
+                risk_if_ignored: None,
+            },
+        )
+        .unwrap();
+        let id = list_proposals(&conn, Some("open")).unwrap()[0].id;
+        let err = accept_proposal(&conn, id).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Date facture") || msg.contains("pièce") || msg.contains("Modifier"),
+            "attendu rejet date pièce, got: {msg}"
+        );
     }
 
     #[test]

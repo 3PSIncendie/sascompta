@@ -2413,6 +2413,45 @@ label {
   min-height: 0;
 }
 
+/* Factures → Pièce / Date : même split aperçu + panneau que la revue Import */
+.invoice-piece-screen .invoice-piece-review {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: min(72vh, 100%);
+  overflow: hidden;
+}
+
+.invoice-piece-screen .document-import-review-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.invoice-piece-screen .document-import-review-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.invoice-piece-screen .document-import-review-fields {
+  overflow: auto;
+  min-height: 0;
+  padding-right: 0.15rem;
+}
+
+.invoice-piece-screen .import-doc-preview {
+  min-height: 0;
+  height: 100%;
+}
+
+.invoice-piece-screen .import-doc-preview-embed {
+  min-height: 0;
+}
+
 @media (max-width: 1100px) {
   .document-import-review-split {
     grid-template-columns: 1fr;

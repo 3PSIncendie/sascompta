@@ -106,6 +106,7 @@ pub fn run() {
             commands::get_invoice,
             commands::create_invoice,
             commands::update_invoice,
+            commands::update_invoice_issue_date,
             commands::delete_invoice,
             commands::issue_invoice,
             commands::unvalidate_invoice,

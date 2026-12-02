@@ -56,6 +56,14 @@ export function isImportedInvoice(inv: Pick<Invoice, "source">): boolean {
   return inv.source === "import";
 }
 
+/** Facture liée à une pièce importée : aperçu document + date seule éditable. */
+export function canEditInvoicePieceDate(
+  inv: Pick<Invoice, "source" | "documentImportId" | "status">,
+): boolean {
+  if (inv.status === "cancelled") return false;
+  return isImportedInvoice(inv) || inv.documentImportId != null;
+}
+
 /**
  * Visibilité Factures pour un exercice :
  * - non payées : toujours visibles (recouvrement multi-exercices)

@@ -267,6 +267,9 @@ export const api = {
     invoke<Invoice>("create_invoice", { input }),
   updateInvoice: (id: number, input: CreateInvoiceInput) =>
     invoke<Invoice>("update_invoice", { id, input }),
+  /** Corrige uniquement la date facture / compta (et l’écriture liée). */
+  updateInvoiceIssueDate: (id: number, issueDate: string) =>
+    invoke<Invoice>("update_invoice_issue_date", { id, issueDate }),
   deleteInvoice: (id: number) => invoke<void>("delete_invoice", { id }),
   issueInvoice: (id: number) => invoke<Invoice>("issue_invoice", { id }),
   unvalidateInvoice: (id: number) =>

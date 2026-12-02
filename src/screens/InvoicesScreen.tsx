@@ -2,8 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { BillingDocumentPreview } from "../components/BillingDocumentPreview";
 import { BillingLinesEditor } from "../components/BillingLinesEditor";
+import { ImportDocumentPreview } from "../components/ImportDocumentPreview";
 import { ThirdPartySelect } from "../components/ThirdPartySelect";
 import { api } from "../lib/api";
+import {
+  previewDocumentImports,
+  type DocumentImport,
+} from "../lib/documentImport";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
 import {
@@ -22,6 +27,7 @@ import {
 } from "../modules/billing/quotes";
 import {
   buildInvoiceCreateInput,
+  canEditInvoicePieceDate,
   canUnvalidateInvoice,
   defaultAccountForKind,
   defaultInvoiceDueDate,
@@ -62,7 +68,7 @@ import type {
 } from "../lib/types";
 import { PageChrome } from "../components/PageChrome";
 
-type Mode = "list" | "edit";
+type Mode = "list" | "edit" | "piece";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -90,6 +96,7 @@ export function InvoicesScreen({
   const [selectedFyId, setSelectedFyId] = useState(fiscalYear.id);
   const [mode, setMode] = useState<Mode>(PREVIEW_EDIT ? "edit" : "list");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [pieceDoc, setPieceDoc] = useState<DocumentImport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -303,7 +310,73 @@ export function InvoicesScreen({
     setError(null);
   }
 
+  function previewPieceDoc(inv: Invoice): DocumentImport {
+    const fromPreview = previewDocumentImports().find(
+      (d) => d.id === inv.documentImportId,
+    );
+    if (fromPreview) return { ...fromPreview, status: "confirmed" };
+    return {
+      id: inv.documentImportId ?? inv.id,
+      docType: "customer_invoice",
+      sourceFileName: inv.number
+        ? `${inv.number}.pdf`
+        : `import-${inv.id}.pdf`,
+      storedPath: `/preview/imports/invoice-${inv.id}.pdf`,
+      mimeType: "application/pdf",
+      extractionMethod: "preview",
+      extraction: {
+        issueDate: inv.issueDate,
+        invoiceNumber: inv.number,
+        notes: "Aperçu navigateur — pièce réelle dans l’app desktop.",
+      },
+      confidence: 1,
+      status: "confirmed",
+      entryId: inv.entryId,
+      invoiceId: inv.id,
+      createdAt: inv.createdAt,
+      confirmedAt: inv.updatedAt,
+    };
+  }
+
+  async function startPiece(inv: Invoice) {
+    if (!canEditInvoicePieceDate(inv)) {
+      setError("Cette facture n’a pas de pièce importée modifiable.");
+      return;
+    }
+    setEditingId(inv.id);
+    setKind((inv.kind as InvoiceKind) || "standard");
+    setThirdPartyId(inv.thirdPartyId);
+    setIssueDate(inv.issueDate);
+    setDueDate(inv.dueDate ?? "");
+    setMode("piece");
+    setStatus(null);
+    setError(null);
+    setPieceDoc(null);
+    if (PREVIEW || !isTauriRuntime()) {
+      setPieceDoc(previewPieceDoc(inv));
+      return;
+    }
+    if (inv.documentImportId == null) {
+      setError("Aucune pièce liée à cette facture.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const doc = await api.getDocumentImport(inv.documentImportId);
+      setPieceDoc(doc);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function startEdit(inv: Invoice) {
+    // Imports : même layout que la revue Import — aperçu pièce + date seule.
+    if (canEditInvoicePieceDate(inv)) {
+      void startPiece(inv);
+      return;
+    }
     if (inv.status !== "draft") {
       setError("Seuls les brouillons sont éditables.");
       return;
@@ -324,6 +397,7 @@ export function InvoicesScreen({
     setNotes(editorNotes);
     setNotesMode(initialInvoiceNotesMode(editorNotes, permanent));
     setPurchaseOrderNumber(inv.purchaseOrderNumber ?? "");
+    setPieceDoc(null);
     setLines(
       draft.length
         ? syncDraftLinesToVatMode(draft, mode, vatCodes)
@@ -338,6 +412,56 @@ export function InvoicesScreen({
     setMode("edit");
     setStatus(null);
     setError(null);
+  }
+
+  async function onSavePieceDate(e: React.FormEvent) {
+    e.preventDefault();
+    if (editingId == null) return;
+    const next = issueDate.trim();
+    if (!next) {
+      setError(
+        "Indiquez la date figurant sur la facture / pièce (pas la date d’import).",
+      );
+      return;
+    }
+    if (PREVIEW || !isTauriRuntime()) {
+      setInvoices((prev) =>
+        prev.map((x) =>
+          x.id === editingId
+            ? {
+                ...x,
+                issueDate: next,
+                dueDate:
+                  !x.dueDate || x.dueDate === defaultInvoiceDueDate(x.issueDate)
+                    ? defaultInvoiceDueDate(next)
+                    : x.dueDate,
+                updatedAt: new Date().toISOString(),
+              }
+            : x,
+        ),
+      );
+      setStatus("Date facture / compta mise à jour (aperçu).");
+      setMode("list");
+      setPieceDoc(null);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await api.updateInvoiceIssueDate(editingId, next);
+      setStatus(
+        `Date mise à jour → ${saved.issueDate}${
+          saved.entryId ? ` (écriture #${saved.entryId} synchronisée)` : ""
+        }.`,
+      );
+      setMode("list");
+      setPieceDoc(null);
+      await refresh();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   function onVatModeChange(mode: BillingVatMode) {
@@ -872,6 +996,172 @@ export function InvoicesScreen({
     }
   }
 
+  const pieceInvoice =
+    mode === "piece" && editingId != null
+      ? invoices.find((i) => i.id === editingId) ?? null
+      : null;
+
+  if (mode === "piece" && pieceInvoice) {
+    return (
+      <PageChrome
+        className="panel invoice-piece-screen"
+        header={
+          <header className="panel-head">
+            <div>
+              <h1>
+                Pièce — {pieceInvoice.number ?? `brouillon #${pieceInvoice.id}`}
+              </h1>
+              <p className="muted">
+                Même mise en page que l’Import : aperçu du document à gauche,
+                date facture / compta seule éditable à droite.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                setMode("list");
+                setPieceDoc(null);
+              }}
+            >
+              Retour liste
+            </button>
+          </header>
+        }
+      >
+        {error ? <p className="error">{error}</p> : null}
+
+        <section
+          className="document-import-review invoice-piece-review"
+          aria-label="Aperçu pièce et date"
+        >
+          <header className="document-import-review-head">
+            <h2>Facture importée</h2>
+            <p className="muted">
+              {kindLabel(pieceInvoice.kind)} · {statusLabel(pieceInvoice.status)}{" "}
+              · {pieceInvoice.thirdPartyCode} — {pieceInvoice.thirdPartyName}
+              {pieceInvoice.entryId ? (
+                <>
+                  {" "}
+                  · VTE #{pieceInvoice.entryId}
+                </>
+              ) : null}
+            </p>
+            <p className="hint-banner">
+              Corrigez la date si l’import a pris la date d’importation au lieu
+              de celle figurant sur la pièce — le reste de la facture n’est pas
+              modifié.
+            </p>
+          </header>
+
+          <div className="document-import-review-body">
+            <div className="document-import-review-split">
+              {pieceDoc ? (
+                <ImportDocumentPreview
+                  doc={pieceDoc}
+                  previewMode={PREVIEW || !isTauriRuntime()}
+                />
+              ) : (
+                <aside
+                  className="import-doc-preview"
+                  aria-label="Aperçu du document importé"
+                >
+                  <header className="import-doc-preview-head">
+                    <strong>Document</strong>
+                  </header>
+                  <div className="import-doc-preview-frame">
+                    <p className="muted import-doc-preview-placeholder">
+                      {busy
+                        ? "Chargement de l’aperçu…"
+                        : "Aucune pièce liée ou fichier introuvable."}
+                    </p>
+                  </div>
+                </aside>
+              )}
+
+              <div className="document-import-review-fields">
+                <form
+                  className="form-grid"
+                  onSubmit={(e) => {
+                    void onSavePieceDate(e);
+                  }}
+                >
+                  <label>
+                    N° pièce
+                    <input
+                      value={pieceInvoice.number ?? ""}
+                      disabled
+                      readOnly
+                    />
+                  </label>
+                  <label>
+                    Date facture / pièce
+                    <input
+                      type="date"
+                      value={issueDate}
+                      onChange={(e) => setIssueDate(e.target.value)}
+                      required
+                    />
+                    <span className="field-hint">
+                      Date de comptabilisation = date sur la pièce (pas la date
+                      d’import). L’écriture VTE liée est synchronisée.
+                    </span>
+                  </label>
+                  <label>
+                    Client
+                    <input
+                      value={`${pieceInvoice.thirdPartyCode} — ${pieceInvoice.thirdPartyName}`}
+                      disabled
+                      readOnly
+                    />
+                  </label>
+                  <label>
+                    Montant TTC
+                    <input
+                      value={formatEuros(pieceInvoice.ttcCents)}
+                      disabled
+                      readOnly
+                    />
+                  </label>
+                  <label className="span-2">
+                    Libellé / notes
+                    <input
+                      value={pieceInvoice.notes ?? pieceInvoice.lines[0]?.label ?? ""}
+                      disabled
+                      readOnly
+                    />
+                  </label>
+
+                  <footer className="document-import-review-actions span-2">
+                    <div className="btn-row">
+                      <button
+                        type="submit"
+                        className="primary"
+                        disabled={busy || !issueDate.trim()}
+                      >
+                        Enregistrer la date
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => {
+                          setMode("list");
+                          setPieceDoc(null);
+                        }}
+                      >
+                        Annuler
+                      </button>
+                    </div>
+                  </footer>
+                </form>
+              </div>
+            </div>
+          </div>
+        </section>
+      </PageChrome>
+    );
+  }
+
   if (mode === "edit") {
     return (
       <PageChrome
@@ -1115,8 +1405,10 @@ export function InvoicesScreen({
           <div>
             <h1>Factures</h1>
             <p className="muted">
-              Émettre → valider VTE → encaisser. Dévalider remet une facture
-              émise (sans paiement) en brouillon — numéro conservé.
+              Émettre → valider VTE → encaisser. Imports : Pièce / Date pour
+              l’aperçu du document et corriger la date de comptabilisation.
+              Dévalider remet une facture émise (sans paiement) en brouillon —
+              numéro conservé.
             </p>
           </div>
           <div className="btn-row" style={{ marginTop: 0 }}>
@@ -1415,15 +1707,28 @@ export function InvoicesScreen({
                   </td>
                   <td>
                     <div className="btn-row tight">
+                      {canEditInvoicePieceDate(inv) ? (
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => void startPiece(inv)}
+                          title="Aperçu de la pièce importée et correction de la date"
+                        >
+                          Pièce / Date
+                        </button>
+                      ) : null}
                       {inv.status === "draft" && (
                         <>
-                          <button
-                            type="button"
-                            className="ghost"
-                            onClick={() => startEdit(inv)}
-                          >
-                            Éditer
-                          </button>
+                          {!canEditInvoicePieceDate(inv) ? (
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => startEdit(inv)}
+                            >
+                              Éditer
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className="primary"
