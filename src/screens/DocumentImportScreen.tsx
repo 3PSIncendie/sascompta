@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CompanionBridgePanel } from "../components/CompanionBridgePanel";
 import { FolderWatchPanel } from "../components/FolderWatchPanel";
@@ -47,11 +47,26 @@ export function DocumentImportScreen({ onNavigate }: Props) {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   const selected = useMemo(
     () => imports.find((d) => d.id === selectedId) ?? null,
     [imports, selectedId],
   );
+
+  /** Conserve le scroll de la file (évite le jump top après validate/supprimer). */
+  const preserveListScroll = useCallback(() => {
+    const el = listScrollRef.current;
+    if (!el) return () => {};
+    const top = el.scrollTop;
+    return () => {
+      requestAnimationFrame(() => {
+        if (listScrollRef.current) {
+          listScrollRef.current.scrollTop = top;
+        }
+      });
+    };
+  }, []);
 
   const openNextOrClear = useCallback((list: DocumentImport[]) => {
     const pending = activeImportQueue(list);
@@ -69,6 +84,7 @@ export function DocumentImportScreen({ onNavigate }: Props) {
 
   const applyQueueAfterRemoval = useCallback(
     (removedId: number, list: DocumentImport[]) => {
+      const restoreScroll = preserveListScroll();
       const { remaining, next } = removeFromImportQueue(list, removedId);
       setImports(remaining);
       if (next) {
@@ -78,12 +94,14 @@ export function DocumentImportScreen({ onNavigate }: Props) {
         setSelectedId(null);
         setForm(null);
       }
+      restoreScroll();
     },
-    [],
+    [preserveListScroll],
   );
 
   const reload = useCallback(async () => {
     setError(null);
+    const restoreScroll = preserveListScroll();
     if (PREVIEW || !isTauriRuntime()) {
       const list = activeImportQueue(previewDocumentImports());
       setImports(list);
@@ -158,6 +176,7 @@ export function DocumentImportScreen({ onNavigate }: Props) {
         },
       ]);
       openNextOrClear(list);
+      restoreScroll();
       return;
     }
     // File active seulement : pending_review (confirmés / discarded hors liste).
@@ -171,8 +190,11 @@ export function DocumentImportScreen({ onNavigate }: Props) {
     setVatCodes(v);
     // Auto-ouvrir la revue : sans sélection, le panneau restait vide alors
     // que des imports étaient déjà en file (pas de visu / champs).
+    // Si une sélection voisin est déjà en place (après validate/supprimer),
+    // openNextOrClear la conserve — pas de renvoi en tête de file.
     openNextOrClear(list);
-  }, [openNextOrClear]);
+    restoreScroll();
+  }, [openNextOrClear, preserveListScroll]);
 
   useEffect(() => {
     void reload().catch((e) => setError(String(e)));
@@ -542,11 +564,14 @@ export function DocumentImportScreen({ onNavigate }: Props) {
           <div className="document-import-list-head">
             <h2>En revue ({pending.length})</h2>
             <p className="muted tiny">
-              Confirmer ou Supprimer retire la pièce de la file tout de suite ;
-              la prochaine en attente s’ouvre à droite.
+              Confirmer ou Supprimer retire la pièce tout de suite ; le voisin
+              suivant s’ouvre à droite — sans remonter en haut de la file.
             </p>
           </div>
-          <div className="document-import-list-scroll">
+          <div
+            className="document-import-list-scroll"
+            ref={listScrollRef}
+          >
             {pending.length === 0 && (
               <p className="muted">Aucun document en attente.</p>
             )}

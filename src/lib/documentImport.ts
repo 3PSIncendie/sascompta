@@ -106,14 +106,23 @@ export function activeImportQueue(docs: DocumentImport[]): DocumentImport[] {
 
 /**
  * Après validation ou suppression d’un id : reste de la file + prochain à ouvrir.
- * Utilisé pour reload et mise à jour optimiste (aperçu / desktop).
+ * Le « prochain » est le voisin **au même index** (item suivant dans la liste),
+ * sinon le précédent si on était en bas — jamais un jump vers le haut de file
+ * (remaining[0]) sauf si l’item retiré était déjà en tête.
  */
 export function removeFromImportQueue(
   docs: DocumentImport[],
   removedId: number,
 ): { remaining: DocumentImport[]; next: DocumentImport | null } {
-  const remaining = activeImportQueue(docs).filter((d) => d.id !== removedId);
-  return { remaining, next: remaining[0] ?? null };
+  const queue = activeImportQueue(docs);
+  const idx = queue.findIndex((d) => d.id === removedId);
+  const remaining = queue.filter((d) => d.id !== removedId);
+  if (idx < 0) {
+    return { remaining, next: remaining[0] ?? null };
+  }
+  // Après filtre, l’ancien idx+1 glisse à `idx` ; si dernier, prendre idx-1.
+  const next = remaining[idx] ?? remaining[idx - 1] ?? null;
+  return { remaining, next };
 }
 
 /** Contenu binaire renvoyé par `read_document_import_file` (aperçu revue). */
