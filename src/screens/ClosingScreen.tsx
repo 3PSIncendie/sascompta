@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
+import { formatDeclarationDiff } from "../lib/declarationDiffs";
 import { formatEuros } from "../lib/money";
 import {
   clearPrepareContext,
@@ -192,6 +193,8 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
     }
   }
 
+  const diffLabel = dossier ? formatDeclarationDiff(dossier) : null;
+
   return (
     <PageChrome
       className="panel"
@@ -246,17 +249,11 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
               {dossier.missing.map((m) => m.label).join(" · ")}
             </p>
           )}
-          {dossier.diff &&
-            typeof (dossier.diff as { deltaResultatCents?: number })
-              .deltaResultatCents === "number" && (
-              <p className="hint" style={{ marginTop: "0.5rem" }}>
-                Diff résultat vs dernière préparation : Δ{" "}
-                {formatEuros(
-                  (dossier.diff as { deltaResultatCents: number })
-                    .deltaResultatCents,
-                )}
-              </p>
-            )}
+          {diffLabel && (
+            <p className="hint" style={{ marginTop: "0.5rem" }}>
+              {diffLabel}
+            </p>
+          )}
           <div className="btn-row" style={{ marginTop: "0.5rem" }}>
             <button
               type="button"

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import logo3psi from "../assets/brand/3psi-logo.png";
+import { DeclarationDossiersPanel } from "../components/DeclarationDossiersPanel";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import {
@@ -474,6 +475,22 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
             })}
           </ul>
         )}
+      </section>
+
+      <section
+        className="panel"
+        aria-label="Diffs et pièces manquantes déclaratives"
+      >
+        <header className="page-head">
+          <div>
+            <h2>Diffs &amp; pièces manquantes</h2>
+            <p className="muted">
+              Depuis la dernière déclaration préparée (CA3, social, clôture) —
+              lecture locale, aucun envoi.
+            </p>
+          </div>
+        </header>
+        <DeclarationDossiersPanel onNavigate={onNavigate} variant="home" />
       </section>
 
       <div className="home-split">

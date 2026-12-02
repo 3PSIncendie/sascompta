@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DeclarationDossiersPanel } from "./DeclarationDossiersPanel";
 import {
   buildDeadlines,
   ca3PeriodForDue,
@@ -10,13 +11,18 @@ import {
   type DeadlineItem,
 } from "../lib/deadlines";
 import {
+  formatDeclarationDiff,
+  matchDossierForDeadline,
+  previewDeclarationDossiers,
+} from "../lib/declarationDiffs";
+import {
   dismissReminder,
   loadGuideProgress,
 } from "../lib/guideProgress";
 import { api } from "../lib/api";
 import { savePrepareContext } from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
-import type { NavId, WorkspaceInfo } from "../lib/types";
+import type { DeclarationDossier, NavId, WorkspaceInfo } from "../lib/types";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -49,6 +55,31 @@ export function DeadlineReminders({
   );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  const [dossiers, setDossiers] = useState<DeclarationDossier[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (PREVIEW || !isTauriRuntime()) {
+        if (!cancelled) setDossiers(previewDeclarationDossiers());
+        return;
+      }
+      try {
+        await Promise.all([
+          api.ensureCa3Dossiers().catch(() => []),
+          api.ensureSocialDossiers().catch(() => []),
+          api.ensureClosingDossiers().catch(() => []),
+        ]);
+        const list = await api.listDeclarationDossiers();
+        if (!cancelled) setDossiers(list);
+      } catch {
+        if (!cancelled) setDossiers([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.path]);
 
   const all = useMemo(
     () =>
@@ -226,19 +257,39 @@ export function DeadlineReminders({
       </header>
       {flash && <p className="ok">{flash}</p>}
       <ol className="deadline-list">
-        {visible.map((item) => (
-          <DeadlineRow
-            key={item.id}
-            item={item}
-            today={today}
-            busy={busyId === item.id}
-            onDismiss={() => onDismiss(item.id)}
-            onPrepare={onNavigate ? () => void onPrepare(item) : undefined}
-          />
-        ))}
+        {visible.map((item) => {
+          const dossier = matchDossierForDeadline(
+            dossiers,
+            item.kind,
+            item.dueDate,
+          );
+          return (
+            <DeadlineRow
+              key={item.id}
+              item={item}
+              today={today}
+              busy={busyId === item.id}
+              dossier={dossier}
+              onDismiss={() => onDismiss(item.id)}
+              onPrepare={onNavigate ? () => void onPrepare(item) : undefined}
+            />
+          );
+        })}
       </ol>
       {visible.length === 0 && (
         <p className="ok">Aucune échéance active — bravo.</p>
+      )}
+      {onNavigate && (
+        <div className="decl-agenda-block">
+          <h3>Diffs &amp; pièces manquantes</h3>
+          <p className="hint">
+            Vue consolidée des dossiers période J−N — aucun envoi automatique.
+          </p>
+          <DeclarationDossiersPanel
+            onNavigate={onNavigate}
+            variant="agenda"
+          />
+        </div>
       )}
     </section>
   );
@@ -248,15 +299,19 @@ function DeadlineRow({
   item,
   today,
   busy,
+  dossier,
   onDismiss,
   onPrepare,
 }: {
   item: DeadlineItem;
   today: string;
   busy?: boolean;
+  dossier?: DeclarationDossier | null;
   onDismiss: () => void;
   onPrepare?: () => void;
 }) {
+  const diffLabel = dossier ? formatDeclarationDiff(dossier) : null;
+  const missingCount = dossier?.missing.length ?? 0;
   return (
     <li className={`deadline-item severity-${item.severity}`}>
       <div>
@@ -265,6 +320,14 @@ function DeadlineRow({
         </span>
         <strong>{item.title}</strong>
         <p>{item.detail}</p>
+        {dossier && (
+          <p className="decl-row-teaser">
+            {missingCount > 0
+              ? `${missingCount} point(s) manquant(s)`
+              : "Checklist OK"}
+            {diffLabel ? ` · ${diffLabel}` : ""}
+          </p>
+        )}
       </div>
       <div className="deadline-meta">
         <time dateTime={item.dueDate}>{item.dueDate}</time>

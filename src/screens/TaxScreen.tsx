@@ -4,6 +4,7 @@ import { LabelWithHelp } from "../components/FieldHelp";
 import { NewThirdPartyModal } from "../components/NewThirdPartyModal";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
+import { formatDeclarationDiff } from "../lib/declarationDiffs";
 import { formatEuros, formatRateBp } from "../lib/money";
 import {
   clearPrepareContext,
@@ -152,15 +153,7 @@ export function TaxScreen() {
     }
   }
 
-  const diff = dossier?.diff as
-    | {
-        deltaNetCents?: number;
-        previousNetCents?: number;
-        currentNetCents?: number;
-        previousPeriodKey?: string;
-      }
-    | null
-    | undefined;
+  const diffLabel = dossier ? formatDeclarationDiff(dossier) : null;
 
   return (
     <PageChrome
@@ -216,13 +209,9 @@ export function TaxScreen() {
               {dossier.missing.map((m) => m.label).join(" · ")}
             </p>
           )}
-          {diff && typeof diff.deltaNetCents === "number" && (
+          {diffLabel && (
             <p className="hint" style={{ marginTop: "0.5rem" }}>
-              Diff vs dernière déclaration préparée
-              {diff.previousPeriodKey ? ` (${String(diff.previousPeriodKey)})` : ""}
-              : net {formatEuros(diff.previousNetCents ?? 0)} →{" "}
-              {formatEuros(diff.currentNetCents ?? 0)} (Δ{" "}
-              {formatEuros(diff.deltaNetCents)})
+              {diffLabel}
             </p>
           )}
           <div className="btn-row" style={{ marginTop: "0.5rem" }}>
