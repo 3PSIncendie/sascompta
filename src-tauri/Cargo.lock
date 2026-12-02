@@ -3696,7 +3696,7 @@ dependencies = [
 
 [[package]]
 name = "sascompta"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "aes-gcm",
  "argon2",
