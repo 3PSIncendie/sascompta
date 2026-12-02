@@ -95,6 +95,36 @@ export type DocumentImport = {
   sourceOriginPath?: string | null;
 };
 
+/**
+ * File Import affichée : uniquement `pending_review`.
+ * Une pièce validée (confirmed) ou supprimée (discarded / purge Hector)
+ * doit disparaître immédiatement — pas de section « Traités ».
+ */
+export function activeImportQueue(docs: DocumentImport[]): DocumentImport[] {
+  return docs.filter((d) => d.status === "pending_review");
+}
+
+/**
+ * Après validation ou suppression d’un id : reste de la file + prochain à ouvrir.
+ * Le « prochain » est le voisin **au même index** (item suivant dans la liste),
+ * sinon le précédent si on était en bas — jamais un jump vers le haut de file
+ * (remaining[0]) sauf si l’item retiré était déjà en tête.
+ */
+export function removeFromImportQueue(
+  docs: DocumentImport[],
+  removedId: number,
+): { remaining: DocumentImport[]; next: DocumentImport | null } {
+  const queue = activeImportQueue(docs);
+  const idx = queue.findIndex((d) => d.id === removedId);
+  const remaining = queue.filter((d) => d.id !== removedId);
+  if (idx < 0) {
+    return { remaining, next: remaining[0] ?? null };
+  }
+  // Après filtre, l’ancien idx+1 glisse à `idx` ; si dernier, prendre idx-1.
+  const next = remaining[idx] ?? remaining[idx - 1] ?? null;
+  return { remaining, next };
+}
+
 /** Contenu binaire renvoyé par `read_document_import_file` (aperçu revue). */
 export type DocumentImportFileData = {
   fileName: string;
@@ -931,25 +961,6 @@ export function previewDocumentImports(): DocumentImport[] {
       createdAt: "2024-06-01T10:00:00Z",
       confirmedAt: null,
     },
-    {
-      id: 11,
-      docType: "supplier_invoice",
-      sourceFileName: "FA-2026-0001-confirmee.pdf",
-      storedPath: "/preview/imports/FA-2026-0001-confirmee.pdf",
-      mimeType: "application/pdf",
-      extractionMethod: "pdf_text",
-      extraction: {
-        issueDate: "2026-02-10",
-        invoiceNumber: "FA-2026-0001",
-        htCents: 5_000,
-        vatCents: 1_000,
-        confirmedEntryId: 42,
-      },
-      confidence: 0.9,
-      status: "confirmed",
-      entryId: 42,
-      createdAt: "2026-02-10T10:00:00Z",
-      confirmedAt: "2026-02-10T11:00:00Z",
-    },
+    // Pas d’entrée `confirmed` : la file Import n’affiche que pending_review.
   ];
 }
