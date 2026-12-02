@@ -631,7 +631,8 @@ pub fn export_facturx(
         .ok_or_else(|| "File e-facture introuvable".into())
 }
 
-fn insert_organism_journal(
+/// Journal d’audit envois organismes (PDP / TVA / DSN) — HITL tracé.
+pub(crate) fn insert_organism_journal(
     conn: &Connection,
     channel: &str,
     action: &str,

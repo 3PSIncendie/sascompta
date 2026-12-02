@@ -14,7 +14,10 @@ import { isTauriRuntime } from "../lib/updater";
 import type {
   AuxBalanceReport,
   DeclarationDossier,
+  OrganismSendJournalEntry,
   ThirdParty,
+  TvaEdiProfile,
+  TvaEdiRun,
   VatCode,
   VatReport,
 } from "../lib/types";
@@ -58,8 +61,41 @@ export function TaxScreen() {
   const [codes, setCodes] = useState<VatCode[]>([]);
   const [tiers, setTiers] = useState<ThirdParty[]>([]);
   const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
+  const [tvaProfile, setTvaProfile] = useState<TvaEdiProfile | null>(null);
+  const [tvaRuns, setTvaRuns] = useState<TvaEdiRun[]>([]);
+  const [tvaJournal, setTvaJournal] = useState<OrganismSendJournalEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+
+  async function refreshConnector() {
+    if (PREVIEW || !isTauriRuntime()) {
+      setTvaProfile({
+        organizationId: 1,
+        provider: "StubEDI (aperçu)",
+        connectorMode: "local_stub",
+        outboxDir: null,
+        techId: "EDI-DEMO",
+        partnerRef: null,
+      });
+      setTvaRuns([]);
+      setTvaJournal([]);
+      return;
+    }
+    try {
+      const [p, runs, journal] = await Promise.all([
+        api.getTvaEdiProfile(),
+        api.listTvaEdiRuns(),
+        api.listOrganismSendJournal("tva"),
+      ]);
+      setTvaProfile(p);
+      setTvaRuns(runs);
+      setTvaJournal(journal);
+    } catch {
+      /* connecteur optionnel */
+    }
+  }
 
   async function refresh() {
     setError(null);
@@ -74,6 +110,7 @@ export function TaxScreen() {
       setAux(a);
       setCodes(c);
       setTiers(t);
+      await refreshConnector();
     } catch (e) {
       setError(String(e));
     }
@@ -148,12 +185,77 @@ export function TaxScreen() {
     try {
       const d = await api.refreshCa3Dossier(dossier.periodKey);
       setDossier(d);
+      await refreshConnector();
     } catch (e) {
       setError(String(e));
     }
   }
 
+  async function onTvaEdiSubmit() {
+    if (!dossier) return;
+    const mode = tvaProfile?.connectorMode || "local_stub";
+    const ok = window.confirm(
+      mode === "partner_outbox"
+        ? "Confirmer l’envoi HITL du dossier CA3 vers l’outbox partenaire EDI-TVA ? Aucun appel réseau."
+        : "Confirmer la simulation TVA EDI (local_stub) pour ce dossier CA3 ? Aucun dépôt réel.",
+    );
+    if (!ok) return;
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus("Connecteur TVA EDI (aperçu) — aucun réseau.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const run = await api.tvaEdiSubmit({
+        dossierId: dossier.id,
+        hitlConfirmed: true,
+      });
+      setStatus(run.summary ?? "Soumission TVA EDI enregistrée");
+      await refreshConnector();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onTvaEdiResult(
+    runId: number,
+    outcome: "accepted" | "refused",
+  ) {
+    const ok = window.confirm(
+      outcome === "accepted"
+        ? "Enregistrer l’acceptation partenaire TVA EDI (HITL) ?"
+        : "Enregistrer le refus partenaire TVA EDI (HITL) ?",
+    );
+    if (!ok) return;
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(`Résultat TVA EDI ${outcome} (aperçu).`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const run = await api.tvaEdiRecordResult({
+        runId,
+        outcome,
+        hitlConfirmed: true,
+      });
+      setStatus(run.summary ?? "Résultat TVA EDI enregistré");
+      await refreshConnector();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const diffLabel = dossier ? formatDeclarationDiff(dossier) : null;
+  const dossierRun = dossier
+    ? tvaRuns.find((r) => r.dossierId === dossier.id)
+    : undefined;
 
   return (
     <PageChrome
@@ -177,10 +279,12 @@ export function TaxScreen() {
           <LabelWithHelp topic="autoliquidationBtp">
             autoliquidation BTP
           </LabelWithHelp>
-          ). La déclaration officielle se fait sur le site des impôts.
-          Surveillez les échéances dans le parcours guidé.
+          ). Le dépôt officiel passe par un connecteur EDI/partenaire HITL (ou
+          impôts.gouv). Aucun envoi réseau automatique.
         </p>
       </aside>
+
+      {status && <div className="ok-banner">{status}</div>}
 
       {dossier && (
         <section className="help-callout" aria-label="Dossier CA3 période">
@@ -192,8 +296,12 @@ export function TaxScreen() {
             </span>
           </strong>
           <p className="hint">
-            Préparé localement — aucun envoi automatique. Checklist et pièces
-            manquantes ci-dessous.
+            Préparé localement — envoi connecteur = confirmation HITL.
+            {tvaProfile
+              ? ` Mode ${tvaProfile.connectorMode}${
+                  tvaProfile.provider ? ` · ${tvaProfile.provider}` : ""
+                }.`
+              : " Configurez le connecteur TVA EDI dans Ma SAS."}
           </p>
           <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
             {dossier.checklist.map((it) => (
@@ -214,6 +322,12 @@ export function TaxScreen() {
               {diffLabel}
             </p>
           )}
+          {dossierRun && (
+            <p className="hint" style={{ marginTop: "0.5rem" }}>
+              Envoi TVA EDI #{dossierRun.id} · {dossierRun.status}
+              {dossierRun.summary ? ` — ${dossierRun.summary}` : ""}
+            </p>
+          )}
           <div className="btn-row" style={{ marginTop: "0.5rem" }}>
             <button
               type="button"
@@ -222,6 +336,39 @@ export function TaxScreen() {
             >
               Rafraîchir le dossier
             </button>
+            {dossier.status === "prepared" &&
+              (!dossierRun ||
+                dossierRun.status === "refused" ||
+                dossierRun.status === "error") && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => void onTvaEdiSubmit()}
+                >
+                  Envoyer CA3 (EDI)
+                </button>
+              )}
+            {dossierRun?.status === "sent" && (
+              <>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy}
+                  onClick={() => void onTvaEdiResult(dossierRun.id, "accepted")}
+                >
+                  Accepté
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy}
+                  onClick={() => void onTvaEdiResult(dossierRun.id, "refused")}
+                >
+                  Refusé
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="ghost"
@@ -327,6 +474,47 @@ export function TaxScreen() {
                     <td className="num">{formatEuros(l.vatCents)}</td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+
+          <h2 className="section-title">Journal envois TVA EDI</h2>
+          <p className="muted small">
+            Audit trail L3 — soumissions / ack / refus HITL (channel tva).
+          </p>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Id</th>
+                  <th>Action</th>
+                  <th>Réf.</th>
+                  <th>Statut</th>
+                  <th>HITL</th>
+                  <th>Quand</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tvaJournal.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="muted">
+                      Aucun envoi TVA journalisé.
+                    </td>
+                  </tr>
+                ) : (
+                  tvaJournal.slice(0, 30).map((j) => (
+                    <tr key={j.id}>
+                      <td>#{j.id}</td>
+                      <td>{j.action}</td>
+                      <td>
+                        {j.refKind} #{j.refId}
+                      </td>
+                      <td>{j.status}</td>
+                      <td>{j.hitlConfirmed ? "oui" : "non"}</td>
+                      <td className="small">{j.createdAt}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

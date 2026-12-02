@@ -18,6 +18,11 @@ import type {
   OrganismSendJournalEntry,
   PdpRecordResultInput,
   PdpSubmitInput,
+  TvaEdiProfile,
+  TvaEdiRecordResultInput,
+  TvaEdiRun,
+  TvaEdiSubmitInput,
+  UpdateTvaEdiProfileInput,
   CreateLeaveRequestInput,
   CreateFactoringInput,
   CreatePaymentInput,
@@ -360,6 +365,14 @@ export const api = {
     invoke<OrganismSendJournalEntry[]>("list_organism_send_journal", {
       channel: channel ?? null,
     }),
+  getTvaEdiProfile: () => invoke<TvaEdiProfile>("get_tva_edi_profile"),
+  updateTvaEdiProfile: (input: UpdateTvaEdiProfileInput) =>
+    invoke<TvaEdiProfile>("update_tva_edi_profile", { input }),
+  listTvaEdiRuns: () => invoke<TvaEdiRun[]>("list_tva_edi_runs"),
+  tvaEdiSubmit: (input: TvaEdiSubmitInput) =>
+    invoke<TvaEdiRun>("tva_edi_submit", { input }),
+  tvaEdiRecordResult: (input: TvaEdiRecordResultInput) =>
+    invoke<TvaEdiRun>("tva_edi_record_result", { input }),
   listEreportingBatches: () =>
     invoke<EreportingBatch[]>("list_ereporting_batches"),
   buildEreportingBatch: (input: CreateEreportingBatchInput) =>

@@ -550,6 +550,49 @@ export interface OrganismSendJournalEntry {
   createdAt: string;
 }
 
+export interface TvaEdiProfile {
+  organizationId: number;
+  provider: string | null;
+  /** `local_stub` | `partner_outbox` */
+  connectorMode: string;
+  outboxDir: string | null;
+  techId: string | null;
+  partnerRef: string | null;
+}
+
+export interface UpdateTvaEdiProfileInput {
+  provider?: string | null;
+  connectorMode?: string | null;
+  outboxDir?: string | null;
+  techId?: string | null;
+  partnerRef?: string | null;
+}
+
+export interface TvaEdiRun {
+  id: number;
+  dossierId: number;
+  periodKey: string;
+  status: string;
+  mode: string;
+  payloadPath: string | null;
+  summary: string | null;
+  hitlConfirmed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TvaEdiSubmitInput {
+  dossierId: number;
+  hitlConfirmed: boolean;
+}
+
+export interface TvaEdiRecordResultInput {
+  runId: number;
+  outcome: "accepted" | "refused" | string;
+  hitlConfirmed: boolean;
+  note?: string | null;
+}
+
 export interface DocumentSequenceInfo {
   kind: string;
   label: string;

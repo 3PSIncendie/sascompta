@@ -31,6 +31,7 @@ import {
 import type {
   DocumentSequenceInfo,
   EinvoicePartyProfile,
+  TvaEdiProfile,
   UpdateOrganizationInput,
   WorkspaceInfo,
 } from "../lib/types";
@@ -181,6 +182,15 @@ export function MaSasScreen({
   const [pdpConnectorMode, setPdpConnectorMode] = useState("local_stub");
   const [pdpOutboxDir, setPdpOutboxDir] = useState("");
   const [eiStatus, setEiStatus] = useState<string | null>(null);
+  const [tvaEdiProfile, setTvaEdiProfile] = useState<TvaEdiProfile | null>(
+    null,
+  );
+  const [tvaEdiProvider, setTvaEdiProvider] = useState("");
+  const [tvaEdiMode, setTvaEdiMode] = useState("local_stub");
+  const [tvaEdiOutbox, setTvaEdiOutbox] = useState("");
+  const [tvaEdiTechId, setTvaEdiTechId] = useState("");
+  const [tvaEdiPartnerRef, setTvaEdiPartnerRef] = useState("");
+  const [tvaEdiStatus, setTvaEdiStatus] = useState<string | null>(null);
   const [sequences, setSequences] = useState<DocumentSequenceInfo[]>([]);
   const [seqDrafts, setSeqDrafts] = useState<Record<string, string>>({});
   const [seqStatus, setSeqStatus] = useState<string | null>(null);
@@ -361,6 +371,19 @@ export function MaSasScreen({
         setPdpTechId(p.pdpTechId ?? "");
         setPdpConnectorMode(p.pdpConnectorMode || "local_stub");
         setPdpOutboxDir(p.pdpOutboxDir ?? "");
+        setTvaEdiProfile({
+          organizationId: 1,
+          provider: "StubEDI (aperçu)",
+          connectorMode: "local_stub",
+          outboxDir: null,
+          techId: "EDI-DEMO",
+          partnerRef: null,
+        });
+        setTvaEdiProvider("StubEDI (aperçu)");
+        setTvaEdiMode("local_stub");
+        setTvaEdiOutbox("");
+        setTvaEdiTechId("EDI-DEMO");
+        setTvaEdiPartnerRef("");
         applySequences(previewDocumentSequences(fy.label));
         return;
       }
@@ -379,6 +402,17 @@ export function MaSasScreen({
         setPdpOutboxDir(p.pdpOutboxDir ?? "");
       } catch {
         /* profil optionnel */
+      }
+      try {
+        const tp = await api.getTvaEdiProfile();
+        setTvaEdiProfile(tp);
+        setTvaEdiProvider(tp.provider ?? "");
+        setTvaEdiMode(tp.connectorMode || "local_stub");
+        setTvaEdiOutbox(tp.outboxDir ?? "");
+        setTvaEdiTechId(tp.techId ?? "");
+        setTvaEdiPartnerRef(tp.partnerRef ?? "");
+      } catch {
+        /* profil TVA EDI optionnel */
       }
       try {
         applySequences(await api.listDocumentSequences());
@@ -486,6 +520,42 @@ export function MaSasScreen({
       });
       setEiProfile(p);
       setEiStatus("Profil e-facture / connecteur PDP enregistré.");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveTvaEdiProfile() {
+    setTvaEdiStatus(null);
+    if (isPreview || !isTauriRuntime()) {
+      setTvaEdiStatus("Profil TVA EDI mis à jour (aperçu).");
+      setTvaEdiProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              provider: tvaEdiProvider.trim() || null,
+              connectorMode: tvaEdiMode,
+              outboxDir: tvaEdiOutbox.trim() || null,
+              techId: tvaEdiTechId.trim() || null,
+              partnerRef: tvaEdiPartnerRef.trim() || null,
+            }
+          : prev,
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      const p = await api.updateTvaEdiProfile({
+        provider: tvaEdiProvider.trim() || null,
+        connectorMode: tvaEdiMode,
+        outboxDir: tvaEdiOutbox.trim() || null,
+        techId: tvaEdiTechId.trim() || null,
+        partnerRef: tvaEdiPartnerRef.trim() || null,
+      });
+      setTvaEdiProfile(p);
+      setTvaEdiStatus("Profil connecteur TVA EDI enregistré.");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1246,6 +1316,77 @@ export function MaSasScreen({
             onClick={() => void saveEinvoiceProfile()}
           >
             Enregistrer profil e-facture
+          </button>
+        </div>
+      </div>
+
+      <div className="panel" aria-label="Connecteur TVA EDI">
+        <header className="page-head">
+          <div>
+            <h2>Connecteur TVA EDI</h2>
+            <p className="muted">
+              Phase D3 — dépôt CA3 via partenaire borné (
+              {tvaEdiProfile?.connectorMode || "local_stub"}). Aucun HTTP vers
+              impôts.gouv ; envoi = confirmation HITL depuis TVA &amp; tiers.
+            </p>
+          </div>
+        </header>
+        {tvaEdiStatus && <div className="ok-banner">{tvaEdiStatus}</div>}
+        <div className="form-grid">
+          <label>
+            Opérateur / partenaire EDI
+            <input
+              value={tvaEdiProvider}
+              onChange={(e) => setTvaEdiProvider(e.target.value)}
+              placeholder="Nom commercial / partenaire"
+            />
+          </label>
+          <label>
+            Mode connecteur
+            <select
+              value={tvaEdiMode}
+              onChange={(e) => setTvaEdiMode(e.target.value)}
+            >
+              <option value="local_stub">local_stub (ack simulé)</option>
+              <option value="partner_outbox">
+                partner_outbox (paquet JSON+CSV)
+              </option>
+            </select>
+          </label>
+          <label>
+            Dossier outbox partenaire
+            <input
+              value={tvaEdiOutbox}
+              onChange={(e) => setTvaEdiOutbox(e.target.value)}
+              placeholder="/chemin/local/outbox-tva"
+              disabled={tvaEdiMode !== "partner_outbox"}
+            />
+          </label>
+          <label>
+            Identifiant technique EDI
+            <input
+              value={tvaEdiTechId}
+              onChange={(e) => setTvaEdiTechId(e.target.value)}
+              placeholder="Réf. technique déclarant"
+            />
+          </label>
+          <label>
+            Référence partenaire
+            <input
+              value={tvaEdiPartnerRef}
+              onChange={(e) => setTvaEdiPartnerRef(e.target.value)}
+              placeholder="Optionnel"
+            />
+          </label>
+        </div>
+        <div className="btn-row" style={{ marginTop: "0.75rem" }}>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy}
+            onClick={() => void saveTvaEdiProfile()}
+          >
+            Enregistrer connecteur TVA EDI
           </button>
         </div>
       </div>
