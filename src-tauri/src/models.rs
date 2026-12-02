@@ -1129,6 +1129,60 @@ pub struct UpdateEinvoiceProfileInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TvaEdiProfile {
+    pub organization_id: i64,
+    pub provider: Option<String>,
+    /// `local_stub` | `partner_outbox`
+    pub connector_mode: String,
+    pub outbox_dir: Option<String>,
+    pub tech_id: Option<String>,
+    pub partner_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTvaEdiProfileInput {
+    pub provider: Option<String>,
+    pub connector_mode: Option<String>,
+    pub outbox_dir: Option<String>,
+    pub tech_id: Option<String>,
+    pub partner_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TvaEdiRun {
+    pub id: i64,
+    pub dossier_id: i64,
+    pub period_key: String,
+    pub status: String,
+    pub mode: String,
+    pub payload_path: Option<String>,
+    pub summary: Option<String>,
+    pub hitl_confirmed: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TvaEdiSubmitInput {
+    pub dossier_id: i64,
+    pub hitl_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TvaEdiRecordResultInput {
+    pub run_id: i64,
+    /// `accepted` | `refused`
+    pub outcome: String,
+    pub hitl_confirmed: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PdpSubmitInput {
     pub queue_id: i64,
     pub hitl_confirmed: bool,

@@ -1131,6 +1131,40 @@ pub fn list_organism_send_journal(
 }
 
 #[tauri::command]
+pub fn get_tva_edi_profile(state: State<'_, AppState>) -> Result<TvaEdiProfile, String> {
+    db::with_conn(&state, db::tva_edi::get_tva_edi_profile).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_tva_edi_profile(
+    state: State<'_, AppState>,
+    input: UpdateTvaEdiProfileInput,
+) -> Result<TvaEdiProfile, String> {
+    db::with_conn(&state, |c| db::tva_edi::upsert_tva_edi_profile(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_tva_edi_runs(state: State<'_, AppState>) -> Result<Vec<TvaEdiRun>, String> {
+    db::with_conn(&state, db::tva_edi::list_tva_edi_runs).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn tva_edi_submit(
+    state: State<'_, AppState>,
+    input: TvaEdiSubmitInput,
+) -> Result<TvaEdiRun, String> {
+    db::with_conn(&state, |c| db::tva_edi::tva_edi_submit(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn tva_edi_record_result(
+    state: State<'_, AppState>,
+    input: TvaEdiRecordResultInput,
+) -> Result<TvaEdiRun, String> {
+    db::with_conn(&state, |c| db::tva_edi::tva_edi_record_result(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_ereporting_batches(
     state: State<'_, AppState>,
 ) -> Result<Vec<EreportingBatch>, String> {
