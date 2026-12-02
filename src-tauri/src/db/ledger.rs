@@ -113,6 +113,22 @@ fn open_fy_id_for_entry_date(conn: &Connection, entry_date: &str) -> DbResult<i6
     if let Some(fy) = super::closing::open_fy_covering_date(conn, entry_date)? {
         return Ok(fy.id);
     }
+    // Si un exercice clôturé couvre la date → pointer vers la réouverture HITL.
+    let closed: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT label, start_date, end_date FROM fiscal_year
+             WHERE status != 'open' AND start_date <= ?1 AND end_date >= ?1
+             ORDER BY start_date DESC, id DESC LIMIT 1",
+            params![entry_date],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((label, start, end)) = closed {
+        return Err(format!(
+            "Exercice {label} clôturé ({start} → {end}) — rouvrez-le dans Clôture & FEC avant d'importer ou de saisir"
+        )
+        .into());
+    }
     // Message de repli : citer l’exercice courant (dates les plus récentes).
     let hint = super::closing::current_fiscal_year(conn)
         .map(|fy| format!("{} → {}", fy.start_date, fy.end_date))

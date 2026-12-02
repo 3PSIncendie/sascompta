@@ -190,7 +190,7 @@ export const HELP: Record<string, HelpTopic> = {
   cloture: {
     term: "Clôture",
     plain:
-      "Fin officielle de l’exercice : on vérifie, on reporte les soldes, on prépare le dépôt des comptes. Irreversible une fois faite.",
+      "Fin officielle de l’exercice : on vérifie, on reporte les soldes, on prépare le dépôt des comptes. Un exercice clôturé peut être rouvert temporairement (Clôture & FEC) pour rattraper des imports, puis refermé.",
   },
   fec: {
     term: "FEC",

@@ -146,6 +146,33 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
     }
   }
 
+  async function onReopenYear(y: FiscalYear) {
+    if (
+      !window.confirm(
+        `Rouvrir l’exercice ${y.label} (${y.startDate} → ${y.endDate}) ?\n\n` +
+          "Les écritures et imports redeviennent possibles sur cette période. " +
+          "Les à-nouveaux déjà générés restent en place. " +
+          "Refermez l’exercice manuellement une fois tous les imports rentrés.",
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const opened = await api.reopenFiscalYear(y.id);
+      setStatus(
+        `Exercice ${opened.label} rouvert — imports et saisie possibles sur cette période.`,
+      );
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onExportPack() {
     const y = years.find((x) => x.id === packYearId);
     const path = await save({
@@ -203,8 +230,8 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
           <div>
             <h1>Clôture &amp; publication</h1>
             <p className="muted">
-              Checklist, à-nouveaux, verrouillage exercice, pack greffe (ZIP) et
-              FEC brouillon (non certifié DGFiP).
+              Checklist, réouverture d&apos;exercices, à-nouveaux, pack greffe
+              (ZIP) et FEC brouillon (non certifié DGFiP).
             </p>
           </div>
           <div className="row-actions">
@@ -287,6 +314,65 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
               <> · résultat {formatEuros(checklist.resultatCents)}</>
             ) : null}
           </p>
+        </div>
+
+        <div>
+          <h2>Exercices</h2>
+          <p className="muted small">
+            Un exercice clôturé peut être rouvert temporairement pour rattraper
+            des imports de factures, puis refermé une fois tout rentré.
+          </p>
+          {years.length === 0 && <p className="muted">Chargement…</p>}
+          {years.length > 0 && (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Exercice</th>
+                    <th>Période</th>
+                    <th>Statut</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...years]
+                    .sort((a, b) => b.startDate.localeCompare(a.startDate))
+                    .map((y) => {
+                      const canReopen =
+                        y.status === "closed" || y.status === "closing";
+                      return (
+                        <tr key={y.id}>
+                          <td>
+                            <strong>{y.label}</strong>
+                            {y.id === workspace.fiscalYear.id ? (
+                              <span className="muted"> (courant)</span>
+                            ) : null}
+                          </td>
+                          <td className="muted">
+                            {y.startDate} → {y.endDate}
+                          </td>
+                          <td>{y.status}</td>
+                          <td>
+                            {canReopen ? (
+                              <button
+                                type="button"
+                                className="secondary"
+                                disabled={busy}
+                                onClick={() => void onReopenYear(y)}
+                              >
+                                Rouvrir
+                              </button>
+                            ) : (
+                              <span className="muted small">Ouvert</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         <div>
@@ -400,6 +486,10 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
             <li>Saisir l&apos;exercice (journaux, TVA, immos).</li>
             <li>Contrôler balance / grand livre / états annuels.</li>
             <li>Clôturer → à-nouveaux N+1, N en lecture seule.</li>
+            <li>
+              Si besoin de rattraper des imports : Rouvrir l&apos;exercice
+              ci-dessus, importer, puis reclôturer.
+            </li>
             <li>Enregistrer le pack ZIP + FEC brouillon sur le disque.</li>
             <li>Déposer auprès du greffe (hors outil).</li>
           </ol>

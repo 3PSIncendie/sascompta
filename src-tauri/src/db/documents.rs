@@ -3174,6 +3174,10 @@ pub fn confirm_document_import(
             "Précisez le type de document (inconnu ne crée pas d’écriture).".into(),
         );
     }
+    // Avant toute création de tiers / brouillon : l’exercice couvrant la date
+    // doit être ouvert (HITL via Clôture & FEC si clôturé). Crée aussi les
+    // exercices civils manquants depuis 2024 si besoin — sans réouverture auto.
+    closing::ensure_open_fiscal_years_for_import(conn, entry_date)?;
     let ht = input.ht_cents;
     if ht <= 0 {
         return Err("Montant invalide (HT ou montant du mouvement)".into());
@@ -3425,10 +3429,6 @@ pub fn confirm_document_import(
     } else {
         input.label.trim().to_string()
     };
-
-    // Exercices civils manquants depuis 2024 (ouverts, non clôturés) pour
-    // débloquer ACH/VTE datés sur des années antérieures à l’exercice courant.
-    closing::ensure_open_fiscal_years_for_import(conn, &input.entry_date)?;
 
     // Transaction atomique : post + passage confirmed. Sinon un crash après
     // `post_entry` laisse l'import en `pending_review` → double confirmation = double post.
@@ -5600,7 +5600,7 @@ Merci de votre confiance"#;
     }
 
     #[test]
-    fn confirm_import_2026_reopens_closed_exercice_and_posts() {
+    fn confirm_import_2026_refuses_closed_until_reopened() {
         let dir = tempdir().unwrap();
         let ws = dir.path().join("demo.sascompta");
         let info = db::create_demo_workspace(&ws).unwrap();
@@ -5618,38 +5618,40 @@ Merci de votre confiance"#;
         write_simple_pdf(&pdf, sample_invoice_text());
         let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
 
-        let confirmed = confirm_document_import(
-            &conn,
-            doc.id,
-            &ConfirmDocumentImportInput {
-                doc_type: "supplier_invoice".into(),
-                entry_date: "2026-04-10".into(),
-                piece_ref: "FA-2026-1".into(),
-                label: "Import FA-2026-1".into(),
-                journal_code: "ACH".into(),
-                ht_cents: 10_000,
-                vat_cents: Some(2_000),
-                rate_bp: 2000,
-                vat_mode: "normale".into(),
-                vat_code: "T20D".into(),
-                ht_account: "606".into(),
-                counterpart_account: Some("401".into()),
-                bank_direction: None,
-                third_party_id: None,
-                create_supplier_name: Some("Fournisseur 2026".into()),
-                create_supplier_code: Some("F926".into()),
-                create_supplier_siret: None,
-                is_credit_note: false,
-            },
-        )
-        .unwrap();
+        let input = ConfirmDocumentImportInput {
+            doc_type: "supplier_invoice".into(),
+            entry_date: "2026-04-10".into(),
+            piece_ref: "FA-2026-1".into(),
+            label: "Import FA-2026-1".into(),
+            journal_code: "ACH".into(),
+            ht_cents: 10_000,
+            vat_cents: Some(2_000),
+            rate_bp: 2000,
+            vat_mode: "normale".into(),
+            vat_code: "T20D".into(),
+            ht_account: "606".into(),
+            counterpart_account: Some("401".into()),
+            bank_direction: None,
+            third_party_id: None,
+            create_supplier_name: Some("Fournisseur 2026".into()),
+            create_supplier_code: Some("F926".into()),
+            create_supplier_siret: None,
+            is_credit_note: false,
+        };
+
+        let err = confirm_document_import(&conn, doc.id, &input).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("clôturé"), "{msg}");
+        assert!(msg.contains("Clôture & FEC"), "{msg}");
+
+        let opened = closing::reopen_fiscal_year(&conn, cur.id).unwrap();
+        assert_eq!(opened.status, "open");
+
+        let confirmed = confirm_document_import(&conn, doc.id, &input).unwrap();
         assert_eq!(confirmed.status, "confirmed");
         let entry_id = confirmed.entry_id.expect("écriture postée");
         let entry = ledger::get_entry(&conn, entry_id).unwrap();
         assert_eq!(entry.status, "posted");
         assert_eq!(entry.fiscal_year_id, cur.id);
-
-        let fy = closing::fiscal_year_by_id(&conn, cur.id).unwrap();
-        assert_eq!(fy.status, "open");
     }
 }
