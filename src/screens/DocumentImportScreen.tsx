@@ -8,6 +8,7 @@ import { PageChrome } from "../components/PageChrome";
 import { ThirdPartySelect } from "../components/ThirdPartySelect";
 import { api } from "../lib/api";
 import {
+  activeImportQueue,
   applyDocTypeDefaults,
   buildProposedLines,
   confidenceLabel,
@@ -17,6 +18,7 @@ import {
   docTypeMeta,
   formFromImport,
   previewDocumentImports,
+  removeFromImportQueue,
   suggestedJournal,
   toConfirmInput,
   type DocumentImport,
@@ -51,10 +53,39 @@ export function DocumentImportScreen({ onNavigate }: Props) {
     [imports, selectedId],
   );
 
+  const openNextOrClear = useCallback((list: DocumentImport[]) => {
+    const pending = activeImportQueue(list);
+    setSelectedId((prev) => {
+      if (prev != null && pending.some((d) => d.id === prev)) return prev;
+      const first = pending[0];
+      if (first) {
+        setForm(formFromImport(first));
+        return first.id;
+      }
+      setForm(null);
+      return null;
+    });
+  }, []);
+
+  const applyQueueAfterRemoval = useCallback(
+    (removedId: number, list: DocumentImport[]) => {
+      const { remaining, next } = removeFromImportQueue(list, removedId);
+      setImports(remaining);
+      if (next) {
+        setSelectedId(next.id);
+        setForm(formFromImport(next));
+      } else {
+        setSelectedId(null);
+        setForm(null);
+      }
+    },
+    [],
+  );
+
   const reload = useCallback(async () => {
     setError(null);
     if (PREVIEW || !isTauriRuntime()) {
-      const list = previewDocumentImports();
+      const list = activeImportQueue(previewDocumentImports());
       setImports(list);
       setTiers([
         {
@@ -126,14 +157,12 @@ export function DocumentImportScreen({ onNavigate }: Props) {
           active: true,
         },
       ]);
-      if (list[0]) {
-        setSelectedId(list[0].id);
-        setForm(formFromImport(list[0]));
-      }
+      openNextOrClear(list);
       return;
     }
+    // File active seulement : pending_review (confirmés / discarded hors liste).
     const [list, t, v] = await Promise.all([
-      api.listDocumentImports(),
+      api.listDocumentImports("pending_review"),
       api.listThirdParties(),
       api.listVatCodes(),
     ]);
@@ -142,17 +171,8 @@ export function DocumentImportScreen({ onNavigate }: Props) {
     setVatCodes(v);
     // Auto-ouvrir la revue : sans sélection, le panneau restait vide alors
     // que des imports étaient déjà en file (pas de visu / champs).
-    setSelectedId((prev) => {
-      if (prev != null && list.some((d) => d.id === prev)) return prev;
-      const firstPending = list.find((d) => d.status === "pending_review");
-      if (firstPending) {
-        setForm(formFromImport(firstPending));
-        return firstPending.id;
-      }
-      setForm(null);
-      return null;
-    });
-  }, []);
+    openNextOrClear(list);
+  }, [openNextOrClear]);
 
   useEffect(() => {
     void reload().catch((e) => setError(String(e)));
@@ -358,10 +378,13 @@ export function DocumentImportScreen({ onNavigate }: Props) {
               ? "Aperçu : un devis aurait été créé dans Commercial → Devis. Passez par le desktop pour persister."
               : `Aperçu : écriture ${journal} aurait été postée après confirmation. Passez par le desktop pour persister.`,
         );
+        // Même UX que le desktop : la pièce quitte la file immédiatement.
+        applyQueueAfterRemoval(selected.id, imports);
         return;
       }
+      const removedId = selected.id;
       const confirmed = await api.confirmDocumentImport(
-        selected.id,
+        removedId,
         toConfirmInput({ ...form, journalCode: journal }, htCents, vatCents),
       );
       if (confirmed.docType === "customer_order" && confirmed.orderId) {
@@ -394,9 +417,9 @@ export function DocumentImportScreen({ onNavigate }: Props) {
             : `Écriture #${confirmed.entryId} postée (${journal}) — visible au Grand livre, TVA et FEC.${invoiceBit} La revue Import était le filet de validation.`,
         );
       }
+      // Optimistic : retire tout de suite, puis sync file pending_review.
+      applyQueueAfterRemoval(removedId, imports);
       await reload();
-      setSelectedId(confirmed.id);
-      setForm(formFromImport(confirmed));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -408,17 +431,16 @@ export function DocumentImportScreen({ onNavigate }: Props) {
     if (!selected || selected.status !== "pending_review") return;
     setBusy(true);
     try {
+      const removedId = selected.id;
       if (PREVIEW || !isTauriRuntime()) {
-        setImports((prev) => prev.filter((d) => d.id !== selected.id));
-        setSelectedId(null);
-        setForm(null);
+        applyQueueAfterRemoval(removedId, imports);
         setStatus("Import supprimé (aperçu).");
         return;
       }
-      await api.discardDocumentImport(selected.id);
+      await api.discardDocumentImport(removedId);
+      // Optimistic + reload : pas de ligne fantôme, prochain pending ouvert.
+      applyQueueAfterRemoval(removedId, imports);
       await reload();
-      setSelectedId(null);
-      setForm(null);
       setStatus("Import supprimé.");
     } catch (e) {
       setError(String(e));
@@ -427,9 +449,7 @@ export function DocumentImportScreen({ onNavigate }: Props) {
     }
   }
 
-  const pending = imports.filter((d) => d.status === "pending_review");
-  // « Traités » = confirmés uniquement — les suppressions ne doivent pas y apparaître.
-  const others = imports.filter((d) => d.status === "confirmed");
+  const pending = activeImportQueue(imports);
   const journalLabel = form?.journalCode || meta?.defaultJournal || "…";
 
   const isReviewing = Boolean(form && selected);
@@ -522,8 +542,8 @@ export function DocumentImportScreen({ onNavigate }: Props) {
           <div className="document-import-list-head">
             <h2>En revue ({pending.length})</h2>
             <p className="muted tiny">
-              La revue reste visible à droite — Confirmer / Supprimer restent
-              accessibles sans quitter l’écran.
+              Confirmer ou Supprimer retire la pièce de la file tout de suite ;
+              la prochaine en attente s’ouvre à droite.
             </p>
           </div>
           <div className="document-import-list-scroll">
@@ -549,29 +569,6 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                 </li>
               ))}
             </ul>
-            {others.length > 0 && (
-              <>
-                <h2>Traités</h2>
-                <ul>
-                  {others.map((d) => (
-                    <li key={d.id}>
-                      <button
-                        type="button"
-                        className={d.id === selectedId ? "is-active" : ""}
-                        onClick={() => selectDoc(d)}
-                      >
-                        <span className="doc-name">{d.sourceFileName}</span>
-                        <span className="doc-meta">
-                          {d.status}
-                          {d.extraction.confirmedIsCreditNote ? " · avoir" : ""}
-                          {d.entryId ? ` · écriture #${d.entryId}` : ""}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
           </div>
         </aside>
 
@@ -600,9 +597,6 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                     <strong>{confidenceLabel(selected.confidence)}</strong> (
                     {Math.round(selected.confidence * 100)} %) · statut{" "}
                     <strong>{selected.status}</strong>
-                    {selected.status === "confirmed" && selected.quoteId
-                      ? " · déjà importé en devis"
-                      : ""}
                   </p>
                   {selected.extraction.notes && (
                     <p className="hint-banner">{selected.extraction.notes}</p>
@@ -1092,107 +1086,30 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                   </div>
                 </div>
 
-                {(selected.status === "pending_review" ||
-                  (selected.status === "confirmed" &&
-                    (selected.quoteId ||
-                      selected.orderId ||
-                      selected.entryId))) && (
+                {selected.status === "pending_review" && (
                   <footer className="document-import-review-actions">
-                    {selected.status === "pending_review" && (
-                      <div className="btn-row">
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={busy || !canConfirm}
-                          onClick={() => void onConfirm()}
-                        >
-                          {createsOrder
-                            ? "Confirmer → créer la commande"
-                            : createsQuote
-                              ? "Confirmer → créer le devis"
-                              : `Confirmer → poster ${journalLabel}`}
-                        </button>
-                        <button
-                          type="button"
-                          className="ghost"
-                          disabled={busy}
-                          onClick={() => void onDiscard()}
-                        >
-                          Supprimer
-                        </button>
-                      </div>
-                    )}
-
-                    {selected.status === "confirmed" && selected.quoteId && (
-                      <p className="ok">
-                        Lié au devis #{selected.quoteId}
-                        {selected.extraction.confirmedQuoteNumber
-                          ? ` (${selected.extraction.confirmedQuoteNumber})`
-                          : ""}
-                        {onNavigate && (
-                          <>
-                            {" "}
-                            —{" "}
-                            <button
-                              type="button"
-                              className="linkish"
-                              onClick={() => onNavigate("devis")}
-                            >
-                              Ouvrir Devis
-                            </button>
-                          </>
-                        )}
-                      </p>
-                    )}
-
-                    {selected.status === "confirmed" && selected.orderId && (
-                      <p className="ok">
-                        Liée à la commande #{selected.orderId}
-                        {selected.extraction.confirmedOrderNumber
-                          ? ` (${selected.extraction.confirmedOrderNumber})`
-                          : ""}
-                        {onNavigate && (
-                          <>
-                            {" "}
-                            —{" "}
-                            <button
-                              type="button"
-                              className="linkish"
-                              onClick={() => onNavigate("commandes")}
-                            >
-                              Ouvrir Commandes
-                            </button>
-                          </>
-                        )}
-                      </p>
-                    )}
-
-                    {selected.status === "confirmed" && selected.entryId && (
-                      <p className="ok">
-                        Lié à l’écriture postée #{selected.entryId}
-                        {onNavigate && (
-                          <>
-                            {" "}
-                            —{" "}
-                            <button
-                              type="button"
-                              className="linkish"
-                              onClick={() => onNavigate("ecritures")}
-                            >
-                              Ouvrir Écritures
-                            </button>
-                            {" · "}
-                            <button
-                              type="button"
-                              className="linkish"
-                              onClick={() => onNavigate("grand-livre")}
-                            >
-                              Grand livre
-                            </button>
-                          </>
-                        )}
-                      </p>
-                    )}
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={busy || !canConfirm}
+                        onClick={() => void onConfirm()}
+                      >
+                        {createsOrder
+                          ? "Confirmer → créer la commande"
+                          : createsQuote
+                            ? "Confirmer → créer le devis"
+                            : `Confirmer → poster ${journalLabel}`}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={busy}
+                        onClick={() => void onDiscard()}
+                      >
+                        Supprimer
+                      </button>
+                    </div>
                   </footer>
                 )}
               </>

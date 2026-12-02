@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeImportQueue,
   applyDocTypeDefaults,
   buildProposedLines,
   confidenceLabel,
@@ -7,6 +8,8 @@ import {
   DOC_TYPE_REGISTRY,
   docTypeMeta,
   formFromImport,
+  previewDocumentImports,
+  removeFromImportQueue,
   toConfirmInput,
   type DocumentImport,
 } from "./documentImport";
@@ -325,5 +328,30 @@ describe("documentImport registry", () => {
     expect(confidenceLabel(0.9)).toMatch(/Élevée/);
     expect(confidenceLabel(0.5)).toMatch(/Moyenne/);
     expect(confidenceLabel(0.2)).toMatch(/Faible/);
+  });
+
+  it("keeps only pending_review in the Import queue (validated/deleted leave)", () => {
+    const mixed: DocumentImport[] = [
+      sample,
+      { ...sample, id: 8, status: "confirmed", entryId: 1 },
+      { ...sample, id: 9, status: "discarded" },
+      { ...sample, id: 10, status: "pending_review", sourceFileName: "b.pdf" },
+    ];
+    const pending = activeImportQueue(mixed);
+    expect(pending.map((d) => d.id)).toEqual([7, 10]);
+
+    const afterConfirm = removeFromImportQueue(mixed, 7);
+    expect(afterConfirm.remaining.map((d) => d.id)).toEqual([10]);
+    expect(afterConfirm.next?.id).toBe(10);
+
+    const afterLast = removeFromImportQueue(afterConfirm.remaining, 10);
+    expect(afterLast.remaining).toEqual([]);
+    expect(afterLast.next).toBeNull();
+  });
+
+  it("preview queue has no confirmed ghost rows", () => {
+    const list = previewDocumentImports();
+    expect(activeImportQueue(list).length).toBe(list.length);
+    expect(list.every((d) => d.status === "pending_review")).toBe(true);
   });
 });
