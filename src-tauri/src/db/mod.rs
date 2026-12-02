@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 27;
+pub const SCHEMA_VERSION: i32 = 28;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -217,6 +217,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v10 = RH (salariés / contrats / congés / bulletins) — via hr::migrate_hr
     // v11 = e-facture (profil, queue, e-reporting) — via einvoice::migrate_einvoice
     // v27 = dossiers période déclaratifs (CA3) — via declarations::migrate_declarations
+    // v28 = Phase D2 connecteur PDP (mode/outbox + journal envois organismes)
     // v12 = index unique numéro facture + API numérotation (document_sequence)
     // v13 = import documents (PDF facture fournisseur → brouillon ACH)
     // v14 = empreinte source (idempotence import / dossier surveillé)

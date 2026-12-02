@@ -15,6 +15,9 @@ import type {
   CreateEreportingBatchInput,
   DeclarationDossier,
   CreateInvoiceInput,
+  OrganismSendJournalEntry,
+  PdpRecordResultInput,
+  PdpSubmitInput,
   CreateLeaveRequestInput,
   CreateFactoringInput,
   CreatePaymentInput,
@@ -349,6 +352,14 @@ export const api = {
 
   pdpStubSubmit: (queueId: number) =>
     invoke<EinvoiceQueueItem>("pdp_stub_submit", { queueId }),
+  pdpSubmit: (input: PdpSubmitInput) =>
+    invoke<EinvoiceQueueItem>("pdp_submit", { input }),
+  pdpRecordResult: (input: PdpRecordResultInput) =>
+    invoke<EinvoiceQueueItem>("pdp_record_result", { input }),
+  listOrganismSendJournal: (channel?: string | null) =>
+    invoke<OrganismSendJournalEntry[]>("list_organism_send_journal", {
+      channel: channel ?? null,
+    }),
   listEreportingBatches: () =>
     invoke<EreportingBatch[]>("list_ereporting_batches"),
   buildEreportingBatch: (input: CreateEreportingBatchInput) =>

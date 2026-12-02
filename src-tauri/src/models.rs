@@ -1101,6 +1101,9 @@ pub struct EinvoicePartyProfile {
     pub pdp_api_base: Option<String>,
     pub pdp_tech_id: Option<String>,
     pub certificate_ref: Option<String>,
+    /// `local_stub` | `partner_outbox`
+    pub pdp_connector_mode: String,
+    pub pdp_outbox_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1120,6 +1123,40 @@ pub struct UpdateEinvoiceProfileInput {
     pub pdp_api_base: Option<String>,
     pub pdp_tech_id: Option<String>,
     pub certificate_ref: Option<String>,
+    pub pdp_connector_mode: Option<String>,
+    pub pdp_outbox_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdpSubmitInput {
+    pub queue_id: i64,
+    pub hitl_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdpRecordResultInput {
+    pub queue_id: i64,
+    /// `accepted` | `refused`
+    pub outcome: String,
+    pub hitl_confirmed: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganismSendJournalEntry {
+    pub id: i64,
+    pub channel: String,
+    pub action: String,
+    pub ref_kind: String,
+    pub ref_id: i64,
+    pub status: String,
+    pub hitl_confirmed: bool,
+    pub provider: Option<String>,
+    pub detail_json: Option<String>,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
