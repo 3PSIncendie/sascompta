@@ -27,6 +27,27 @@ export interface BrainSettingsInput {
   ttsEnabled?: boolean | null;
 }
 
+/** Détection locale CLI Anthropic (`ant`) / Claude Code — jamais de secret en clair. */
+export interface AnthropicCliDetectResult {
+  found: boolean;
+  source: string | null;
+  sourceLabel: string | null;
+  /** `api_key` | `oauth` */
+  authKind: string | null;
+  /** Masque type `sk-ant-…abcd`. */
+  hint: string | null;
+  cliAntPresent: boolean;
+  cliClaudePresent: boolean;
+  message: string;
+}
+
+export interface AnthropicCliImportResult {
+  settings: BrainSettings;
+  sourceLabel: string;
+  authKind: string;
+  hint: string;
+}
+
 export interface BrainWorkspaceContext {
   organizationName: string;
   siren: string;

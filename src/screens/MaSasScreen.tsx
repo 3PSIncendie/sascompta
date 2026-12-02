@@ -11,6 +11,7 @@ import {
 } from "../lib/proposals";
 import {
   DEFAULT_BRAIN_SETTINGS,
+  type AnthropicCliDetectResult,
   type BrainSettings,
 } from "../lib/brain";
 import { api } from "../lib/api";
@@ -236,6 +237,10 @@ export function MaSasScreen({
   const [brainStatus, setBrainStatus] = useState<string | null>(null);
   const [brainError, setBrainError] = useState<string | null>(null);
   const [brainBusy, setBrainBusy] = useState(false);
+  const [cliDetect, setCliDetect] = useState<AnthropicCliDetectResult | null>(
+    null,
+  );
+  const [cliBusy, setCliBusy] = useState(false);
 
   useEffect(() => {
     if (editing) return;
@@ -296,6 +301,87 @@ export function MaSasScreen({
       }
     })();
   }, [workspace.path, isPreview]);
+
+  async function detectCliCredentials() {
+    setCliBusy(true);
+    setBrainError(null);
+    setBrainStatus(null);
+    try {
+      if (isPreview || !isTauriRuntime()) {
+        const preview: AnthropicCliDetectResult = {
+          found: false,
+          source: null,
+          sourceLabel: null,
+          authKind: null,
+          hint: null,
+          cliAntPresent: false,
+          cliClaudePresent: false,
+          message:
+            "Aperçu navigateur : détection CLI Anthropic indisponible. En desktop, SasCompta lit ant / claude / ANTHROPIC_API_KEY.",
+        };
+        setCliDetect(preview);
+        setBrainStatus(preview.message);
+        return;
+      }
+      const result = await api.detectAnthropicCliCredentials();
+      setCliDetect(result);
+      setBrainStatus(result.message);
+    } catch (e) {
+      setBrainError(String(e));
+    } finally {
+      setCliBusy(false);
+    }
+  }
+
+  async function importCliCredentials() {
+    setCliBusy(true);
+    setBrainError(null);
+    setBrainStatus(null);
+    try {
+      if (isPreview || !isTauriRuntime()) {
+        setBrainStatus(
+          "Aperçu : import CLI non persisté. Utilisez l’app desktop.",
+        );
+        return;
+      }
+      const source =
+        cliDetect?.sourceLabel ??
+        "la CLI Anthropic / Claude Code (credentials locaux)";
+      const hint = cliDetect?.hint ? ` (${cliDetect.hint})` : "";
+      const ok = window.confirm(
+        `Importer le credential Claude détecté depuis ${source}${hint} dans le vault chiffré de ce workspace ?\n\nLa clé ne sera jamais réaffichée en clair. Remplace une clé déjà enregistrée.`,
+      );
+      if (!ok) {
+        setBrainStatus("Import CLI annulé — rien n’a été écrit dans le vault.");
+        return;
+      }
+      const imported = await api.importAnthropicCliCredentials(true);
+      setBrainSettings(imported.settings);
+      setBrainApiBase(imported.settings.apiBase);
+      setBrainApiModel(imported.settings.apiModel);
+      setBrainTts(imported.settings.ttsEnabled);
+      setBrainApiKey("");
+      setCliDetect((prev) =>
+        prev
+          ? {
+              ...prev,
+              found: true,
+              hint: imported.hint,
+              sourceLabel: imported.sourceLabel,
+              authKind: imported.authKind,
+              message: `Importé depuis ${imported.sourceLabel} — ${imported.hint}.`,
+            }
+          : prev,
+      );
+      setBrainStatus(
+        `Hector : credential importé depuis ${imported.sourceLabel} (${imported.hint}), chiffré dans le workspace.`,
+      );
+    } catch (e) {
+      setBrainError(String(e));
+    } finally {
+      setCliBusy(false);
+    }
+  }
 
   async function saveBrainSettings(opts?: { clearKey?: boolean }) {
     setBrainBusy(true);
@@ -1618,9 +1704,11 @@ export function MaSasScreen({
             <p className="muted">
               Dialogue ouvert : réponses fines, actions UI (navigation,
               dossiers, imports), wake word « bonjour Hector », TTS voix
-              homme. Collez votre clé API Claude (Anthropic) ci-dessous —
-              elle est chiffrée dans le workspace (dérivée du mot de passe
-              local) et n’est jamais réaffichée. Une clé{" "}
+              homme. Branchez Claude via la CLI Anthropic locale (
+              <code>ant auth login</code> / <code>claude</code> /{" "}
+              <code>ANTHROPIC_API_KEY</code>) — détection puis confirmation
+              avant écriture chiffrée dans le vault — ou collez une clé
+              manuellement. Jamais réaffichée. Une clé{" "}
               <code>sk-ant-…</code> bascule automatiquement vers l’API
               Anthropic. Sans clé : mode local qui oriente vers l’inbox —
               jamais d’écriture / paiement / envoi auto. Base URL / modèle
@@ -1631,6 +1719,61 @@ export function MaSasScreen({
         </header>
         {brainStatus && <div className="ok-banner">{brainStatus}</div>}
         {brainError && <div className="error">{brainError}</div>}
+        <div className="cli-import-box" style={{ marginBottom: "0.85rem" }}>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Import depuis CLI Anthropic — lit{" "}
+            <code>ANTHROPIC_API_KEY</code>, le profil{" "}
+            <code>ant</code> (
+            <code>%APPDATA%\Anthropic</code> /{" "}
+            <code>~/.config/anthropic</code>), ou Claude Code (
+            <code>.credentials.json</code>). Confirmation HITL avant vault.
+          </p>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="ghost"
+              disabled={brainBusy || cliBusy}
+              onClick={() => void detectCliCredentials()}
+            >
+              Détecter CLI Anthropic
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={
+                brainBusy || cliBusy || !cliDetect?.found || isPreview
+              }
+              onClick={() => void importCliCredentials()}
+              title={
+                cliDetect?.found
+                  ? `Importer ${cliDetect.hint ?? ""} depuis ${cliDetect.sourceLabel ?? "CLI"}`
+                  : "Lancez d’abord « Détecter CLI Anthropic »"
+              }
+            >
+              Importer dans le vault…
+            </button>
+          </div>
+          {cliDetect && (
+            <p className="muted" style={{ marginBottom: 0 }}>
+              {cliDetect.found ? (
+                <>
+                  Trouvé : {cliDetect.sourceLabel} —{" "}
+                  <code>{cliDetect.hint}</code>
+                  {cliDetect.authKind === "oauth"
+                    ? " (token OAuth → Bearer)"
+                    : " (clé API)"}
+                </>
+              ) : (
+                <>
+                  {cliDetect.cliAntPresent || cliDetect.cliClaudePresent
+                    ? "CLI présente, credential manquant — "
+                    : "CLI absente — "}
+                  le champ manuel ci-dessous reste disponible.
+                </>
+              )}
+            </p>
+          )}
+        </div>
         <div className="form-grid">
           <label>
             Clé API Claude (Anthropic){" "}
@@ -1647,9 +1790,9 @@ export function MaSasScreen({
               placeholder={
                 brainSettings.hasApiKey
                   ? "•••••••• (inchangée — laisser vide pour conserver)"
-                  : "sk-ant-…"
+                  : "sk-ant-… (saisie manuelle si pas de CLI)"
               }
-              disabled={brainBusy}
+              disabled={brainBusy || cliBusy}
             />
           </label>
           <label>

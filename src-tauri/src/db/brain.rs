@@ -28,6 +28,11 @@ fn looks_like_anthropic_key(key: &str) -> bool {
     key.trim().starts_with("sk-ant-")
 }
 
+/// Clé API Console (`sk-ant-api…`) → `x-api-key` ; token OAuth CLI → Bearer.
+fn anthropic_uses_bearer(secret: &str) -> bool {
+    !secret.trim().starts_with("sk-ant-api")
+}
+
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
@@ -1378,11 +1383,17 @@ fn call_anthropic_messages(
     });
 
     let url = format!("{}/messages", settings.api_base.trim_end_matches('/'));
-    let resp = ureq::post(&url)
-        .set("x-api-key", api_key)
+    // Clé API Console → x-api-key ; token OAuth CLI (ant / claude) → Bearer.
+    let mut req = ureq::post(&url)
         .set("anthropic-version", ANTHROPIC_VERSION)
         .set("Content-Type", "application/json")
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_secs(60));
+    if anthropic_uses_bearer(api_key) {
+        req = req.set("Authorization", &format!("Bearer {api_key}"));
+    } else {
+        req = req.set("x-api-key", api_key);
+    }
+    let resp = req
         .send_json(body)
         .map_err(|e| format!("Appel Claude échoué : {e}"))?;
 

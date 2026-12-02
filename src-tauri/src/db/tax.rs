@@ -685,6 +685,8 @@ mod tests {
                 iban: None,
                 bic: None,
                 invoice_billing_notes: None,
+                cfe_enabled: false,
+                cvae_enabled: false,
             },
             Some("3PSI SAS"),
             None,
