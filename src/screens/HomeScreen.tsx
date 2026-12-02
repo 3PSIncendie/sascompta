@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import logo3psi from "../assets/brand/3psi-logo.png";
 import { DeclarationDossiersPanel } from "../components/DeclarationDossiersPanel";
+import { L4MonthlyReviewPanel } from "../components/L4MonthlyReviewPanel";
 import { OrganismSendJournalPanel } from "../components/OrganismSendJournalPanel";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
@@ -566,6 +567,10 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
             </ul>
           </section>
         )}
+
+      <section className="panel" aria-label="Revue L4 mensuelle">
+        <L4MonthlyReviewPanel />
+      </section>
 
       <section
         className="panel"

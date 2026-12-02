@@ -233,6 +233,10 @@ export function MaSasScreen({
   const [l4Error, setL4Error] = useState<string | null>(null);
   const [l4Ok, setL4Ok] = useState<string | null>(null);
   const [l4Journal, setL4Journal] = useState<OrganismSendJournalEntry[]>([]);
+  const [l4MaxNet, setL4MaxNet] = useState("");
+  const [l4MaxDelta, setL4MaxDelta] = useState("");
+  const [l4BlockTiers, setL4BlockTiers] = useState(false);
+  const [l4PolicyHitl, setL4PolicyHitl] = useState(false);
   const [brainSettings, setBrainSettings] = useState<BrainSettings>(
     DEFAULT_BRAIN_SETTINGS,
   );
@@ -307,6 +311,14 @@ export function MaSasScreen({
       ]);
       setL4Status(st);
       setL4Journal(j);
+      const d = st.delegation;
+      setL4MaxNet(
+        d?.maxNetCents != null ? centsToEuroInput(d.maxNetCents) : "",
+      );
+      setL4MaxDelta(
+        d?.maxDeltaCents != null ? centsToEuroInput(d.maxDeltaCents) : "",
+      );
+      setL4BlockTiers(!!d?.blockNewTiers);
     } catch (e) {
       setL4Error(String(e));
     }
@@ -1807,6 +1819,35 @@ export function MaSasScreen({
                   .join(" · ")}
               </p>
             )}
+            <div className="form-grid" style={{ marginTop: "0.75rem" }}>
+              <label>
+                Plafond net CA3 (€)
+                <input
+                  value={l4MaxNet}
+                  onChange={(e) => setL4MaxNet(e.target.value)}
+                  placeholder="ex. 5000"
+                  inputMode="decimal"
+                />
+              </label>
+              <label>
+                Plafond |Δ net| vs période préc. (€)
+                <input
+                  value={l4MaxDelta}
+                  onChange={(e) => setL4MaxDelta(e.target.value)}
+                  placeholder="ex. 500"
+                  inputMode="decimal"
+                />
+              </label>
+            </div>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={l4BlockTiers}
+                onChange={(e) => setL4BlockTiers(e.target.checked)}
+              />
+              Bloquer nouveau tiers (préparatif — L4 ne crée pas de tiers
+              aujourd’hui)
+            </label>
             <label className="check-row">
               <input
                 type="checkbox"
@@ -1814,8 +1855,7 @@ export function MaSasScreen({
                 onChange={(e) => setL4Hitl(e.target.checked)}
                 disabled={!l4Status.eligible || l4Status.enabled}
               />
-              Je confirme l’opt-in L4 (HITL) — configuration seulement, aucun
-              envoi
+              Je confirme l’opt-in L4 (HITL)
             </label>
             <div className="btn-row">
               <button
@@ -1833,6 +1873,12 @@ export function MaSasScreen({
                     setL4Error(null);
                     setL4Ok(null);
                     try {
+                      const maxNet = l4MaxNet.trim()
+                        ? parseEurosToCents(l4MaxNet)
+                        : null;
+                      const maxDelta = l4MaxDelta.trim()
+                        ? parseEurosToCents(l4MaxDelta)
+                        : null;
                       if (isPreview || !isTauriRuntime()) {
                         setL4Ok("Aperçu : délégation L4 serait activée.");
                         return;
@@ -1841,11 +1887,14 @@ export function MaSasScreen({
                         channel: "tva",
                         kind: "ca3",
                         hitlConfirmed: true,
+                        maxNetCents: maxNet,
+                        maxDeltaCents: maxDelta,
+                        blockNewTiers: l4BlockTiers,
                         notes: "Opt-in Ma SAS",
                       });
                       setL4Hitl(false);
                       setL4Ok(
-                        "Délégation L4 activée (tva/ca3) — renouvellement CA3 armé si éligible.",
+                        "Délégation L4 activée (tva/ca3) — politiques + auto CA3 armés.",
                       );
                       await refreshL4();
                     } catch (e) {
@@ -1886,6 +1935,59 @@ export function MaSasScreen({
                 Désactiver
               </button>
             </div>
+            {l4Status.enabled && (
+              <>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={l4PolicyHitl}
+                    onChange={(e) => setL4PolicyHitl(e.target.checked)}
+                  />
+                  Confirmer la mise à jour des politiques (HITL)
+                </label>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={l4Busy || !l4PolicyHitl}
+                  onClick={() => {
+                    void (async () => {
+                      setL4Busy(true);
+                      setL4Error(null);
+                      setL4Ok(null);
+                      try {
+                        const maxNet = l4MaxNet.trim()
+                          ? parseEurosToCents(l4MaxNet)
+                          : null;
+                        const maxDelta = l4MaxDelta.trim()
+                          ? parseEurosToCents(l4MaxDelta)
+                          : null;
+                        if (isPreview || !isTauriRuntime()) {
+                          setL4Ok("Aperçu : politiques L4 enregistrées.");
+                          return;
+                        }
+                        await api.updateL4Policies({
+                          channel: "tva",
+                          kind: "ca3",
+                          hitlConfirmed: true,
+                          maxNetCents: maxNet,
+                          maxDeltaCents: maxDelta,
+                          blockNewTiers: l4BlockTiers,
+                        });
+                        setL4PolicyHitl(false);
+                        setL4Ok("Politiques L4 enregistrées.");
+                        await refreshL4();
+                      } catch (e) {
+                        setL4Error(String(e));
+                      } finally {
+                        setL4Busy(false);
+                      }
+                    })();
+                  }}
+                >
+                  Enregistrer politiques
+                </button>
+              </>
+            )}
           </>
         )}
       </div>

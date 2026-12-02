@@ -1904,6 +1904,37 @@ pub fn list_l4_validating_journal(
 }
 
 #[tauri::command]
+pub fn update_l4_policies(
+    state: State<'_, AppState>,
+    input: L4PolicyUpdateInput,
+) -> Result<L4Delegation, String> {
+    db::with_conn(&state, |c| db::l4::update_l4_policies(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_l4_monthly_review(
+    state: State<'_, AppState>,
+    year_month: Option<String>,
+) -> Result<L4MonthlyReview, String> {
+    db::with_conn(&state, |c| {
+        db::l4::list_l4_monthly_review(c, year_month.as_deref())
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ack_l4_monthly_review(
+    state: State<'_, AppState>,
+    year_month: String,
+    hitl_confirmed: bool,
+) -> Result<L4MonthlyReview, String> {
+    db::with_conn(&state, |c| {
+        db::l4::ack_l4_monthly_review(c, &year_month, hitl_confirmed)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_proposals(
     state: State<'_, AppState>,
     status: Option<String>,
