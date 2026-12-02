@@ -122,7 +122,11 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
         return;
       }
       await api.acceptProposal(p.id);
-      if (p.type === "prepare_ca3" || p.type === "prepare_dsn") {
+      if (
+        p.type === "prepare_ca3" ||
+        p.type === "prepare_dsn" ||
+        p.type === "close_checklist"
+      ) {
         const due =
           (p.payload?.dueDate as string | undefined) ??
           (p.impact?.dueDate as string | undefined);
@@ -134,15 +138,22 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
                   dueDate: due ?? null,
                   periodKey: periodKey ?? null,
                 })
-              : await api.prepareSocialDossier({
-                  dueDate: due ?? null,
-                  periodKey: periodKey ?? null,
-                });
+              : p.type === "prepare_dsn"
+                ? await api.prepareSocialDossier({
+                    dueDate: due ?? null,
+                    periodKey: periodKey ?? null,
+                  })
+                : await api.prepareClosingDossier({
+                    dueDate: due ?? null,
+                    periodKey: periodKey ?? null,
+                  });
           savePrepareContext(dossier);
           setStatus(
             p.type === "prepare_ca3"
               ? `Dossier CA3 ${dossier.periodKey} préparé — ouvrez TVA pour relire.`
-              : `Dossier social ${dossier.periodKey} préparé — ouvrez Paie pour relire.`,
+              : p.type === "prepare_dsn"
+                ? `Dossier social ${dossier.periodKey} préparé — ouvrez Paie pour relire.`
+                : `Dossier clôture ${dossier.periodKey} préparé — ouvrez Clôture pour relire.`,
           );
         } catch {
           setStatus(`Accepté : ${p.title}`);
@@ -208,7 +219,9 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
 
   async function onModify(p: Proposal) {
     if (
-      (p.type === "prepare_ca3" || p.type === "prepare_dsn") &&
+      (p.type === "prepare_ca3" ||
+        p.type === "prepare_dsn" ||
+        p.type === "close_checklist") &&
       !PREVIEW &&
       isTauriRuntime()
     ) {
@@ -223,10 +236,15 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
                 dueDate: due ?? null,
                 periodKey: periodKey ?? null,
               })
-            : await api.prepareSocialDossier({
-                dueDate: due ?? null,
-                periodKey: periodKey ?? null,
-              });
+            : p.type === "prepare_dsn"
+              ? await api.prepareSocialDossier({
+                  dueDate: due ?? null,
+                  periodKey: periodKey ?? null,
+                })
+              : await api.prepareClosingDossier({
+                  dueDate: due ?? null,
+                  periodKey: periodKey ?? null,
+                });
         savePrepareContext(dossier);
       } catch {
         /* navigation fallback below */

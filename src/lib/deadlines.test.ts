@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildDeadlines,
   ca3PeriodForDue,
+  closingPeriodForFy,
   deadlinePrepareLabel,
   deadlinePrepareNav,
   formatDueLabel,
@@ -115,5 +116,19 @@ describe("socialPeriodForDue", () => {
     expect(p.periodKey).toBe("2026-04");
     expect(p.periodFrom).toBe("2026-04-01");
     expect(p.periodTo).toBe("2026-04-30");
+  });
+});
+
+describe("closingPeriodForFy", () => {
+  it("reprend le label et les bornes d’exercice", () => {
+    const p = closingPeriodForFy({
+      label: "2026",
+      startDate: "2026-01-01",
+      endDate: "2026-12-31",
+      dueDate: "2026-12-31",
+    });
+    expect(p.periodKey).toBe("2026");
+    expect(p.periodFrom).toBe("2026-01-01");
+    expect(p.periodTo).toBe("2026-12-31");
   });
 });

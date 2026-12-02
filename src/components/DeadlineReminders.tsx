@@ -129,6 +129,44 @@ export function DeadlineReminders({
           createdAt: "",
           updatedAt: "",
         });
+      } else if (
+        (item.kind === "cloture" ||
+          item.kind === "ag" ||
+          item.kind === "depot") &&
+        !PREVIEW &&
+        isTauriRuntime()
+      ) {
+        const dossier = await api.prepareClosingDossier({
+          dueDate: item.dueDate,
+        });
+        savePrepareContext(dossier);
+        const missing = dossier.missing.length;
+        setFlash(
+          missing > 0
+            ? `Dossier clôture ${dossier.periodKey} prêt — ${missing} point(s) à traiter.`
+            : `Dossier clôture ${dossier.periodKey} prêt.`,
+        );
+      } else if (
+        (item.kind === "cloture" ||
+          item.kind === "ag" ||
+          item.kind === "depot") &&
+        (PREVIEW || !isTauriRuntime())
+      ) {
+        const fy = workspace.fiscalYear;
+        savePrepareContext({
+          id: 0,
+          kind: "closing",
+          periodKey: fy.label,
+          periodFrom: fy.startDate,
+          periodTo: fy.endDate,
+          dueDate: item.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
       }
       onNavigate(deadlinePrepareNav(item.kind));
     } catch (e) {
@@ -181,8 +219,8 @@ export function DeadlineReminders({
           <h2>Agenda des échéances</h2>
           <p className="hint">
             Calendrier local indicatif (TVA, DSN, clôture, e-facture). «
-            Préparer » génère le dossier période (CA3 / social) — vérifiez
-            toujours le calendrier officiel. Aucun envoi automatique.
+            Préparer » génère le dossier période (CA3 / social / clôture) —
+            vérifiez toujours le calendrier officiel. Aucun envoi automatique.
           </p>
         </div>
       </header>

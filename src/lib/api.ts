@@ -469,6 +469,18 @@ export const api = {
     }),
   refreshSocialDossier: (periodKey: string) =>
     invoke<DeclarationDossier>("refresh_social_dossier", { periodKey }),
+  ensureClosingDossiers: () =>
+    invoke<DeclarationDossier[]>("ensure_closing_dossiers"),
+  prepareClosingDossier: (input?: {
+    periodKey?: string | null;
+    dueDate?: string | null;
+  }) =>
+    invoke<DeclarationDossier>("prepare_closing_dossier", {
+      periodKey: input?.periodKey ?? null,
+      dueDate: input?.dueDate ?? null,
+    }),
+  refreshClosingDossier: (periodKey: string) =>
+    invoke<DeclarationDossier>("refresh_closing_dossier", { periodKey }),
 
   hectorRecheckImports: () =>
     invoke<ProposalInbox>("hector_recheck_imports"),
