@@ -1721,12 +1721,13 @@ export function MaSasScreen({
         {brainError && <div className="error">{brainError}</div>}
         <div className="cli-import-box" style={{ marginBottom: "0.85rem" }}>
           <p className="muted" style={{ marginTop: 0 }}>
-            Import depuis CLI Anthropic — lit{" "}
-            <code>ANTHROPIC_API_KEY</code>, le profil{" "}
-            <code>ant</code> (
+            Import depuis CLI Anthropic — priorise le token OAuth de{" "}
+            <code>ant auth login</code> (même auth que{" "}
+            <code>ant messages create</code>) : profil sous{" "}
             <code>%APPDATA%\Anthropic</code> /{" "}
-            <code>~/.config/anthropic</code>), ou Claude Code (
-            <code>.credentials.json</code>). Confirmation HITL avant vault.
+            <code>~/.config/anthropic</code> (y compris WSL), puis env / Claude
+            Code. Hector enverra le token en Bearer. Confirmation HITL avant
+            vault.
           </p>
           <div className="btn-row">
             <button
@@ -1766,9 +1767,10 @@ export function MaSasScreen({
               ) : (
                 <>
                   {cliDetect.cliAntPresent || cliDetect.cliClaudePresent
-                    ? "CLI présente, credential manquant — "
-                    : "CLI absente — "}
-                  le champ manuel ci-dessous reste disponible.
+                    ? "CLI présente, credential manquant. "
+                    : "CLI absente pour ce process GUI. "}
+                  {cliDetect.message} Le champ manuel ci-dessous reste
+                  disponible.
                 </>
               )}
             </p>
