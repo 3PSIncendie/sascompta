@@ -1,5 +1,6 @@
-/** Helpers UI Hector (comptable privé) — chat, contexte, speech. */
+/** Helpers UI Hector (comptable privé) — chat, contexte, speech, wake word. */
 
+import type { NavId } from "./types";
 import type { LedgerHealth, Proposal } from "./proposals";
 
 export interface BrainMessage {
@@ -36,6 +37,21 @@ export interface BrainWorkspaceContext {
   health: LedgerHealth;
 }
 
+/** Action UI / préparation renvoyée par send_brain_message. */
+export interface BrainUiAction {
+  type:
+    | "navigate"
+    | "recheckImports"
+    | "prepareDossier"
+    | "startFolderWatch"
+    | "stopFolderWatch"
+    | string;
+  nav?: string | null;
+  dossierKind?: string | null;
+  label?: string | null;
+  done?: boolean;
+}
+
 export interface BrainChatResult {
   userMessage: BrainMessage;
   assistantMessage: BrainMessage;
@@ -43,6 +59,7 @@ export interface BrainChatResult {
   context: BrainWorkspaceContext;
   createdProposals: Proposal[];
   settings: BrainSettings;
+  uiActions?: BrainUiAction[];
 }
 
 export const DEFAULT_BRAIN_SETTINGS: BrainSettings = {
@@ -52,6 +69,15 @@ export const DEFAULT_BRAIN_SETTINGS: BrainSettings = {
   ttsEnabled: false,
 };
 
+/** Silence après la dernière activité vocale avant d’envoyer (anti barge-in). */
+export const VOICE_END_SILENCE_MS = 1600;
+
+export const HECTOR_WAKE_EVENT = "hector:wake";
+export const HECTOR_COMMAND_LISTEN_START = "hector:command-listen-start";
+export const HECTOR_COMMAND_LISTEN_END = "hector:command-listen-end";
+
+export type HectorWakeDetail = { remainder: string };
+
 export function previewBrainMessages(): BrainMessage[] {
   const now = new Date().toISOString();
   return [
@@ -59,7 +85,7 @@ export function previewBrainMessages(): BrainMessage[] {
       id: 1,
       role: "assistant",
       content:
-        "Bonjour — je suis Hector, votre comptable privé local. Posez une question sur la TVA, les factures, l’inbox ou la clôture. Je peux aussi recontrôler les imports récents. Sans clé API (Ma SAS → Hector), je reste en mode orientation sans inventer de soldes.",
+        "Bonjour — je suis Hector, votre comptable privé. Posez-moi une question sur la TVA, une facture, l’inbox ou la clôture, ou demandez-moi d’ouvrir un écran / préparer un dossier. Dites « bonjour Hector » à tout moment pour m’appeler. Sans clé API (Ma SAS → Hector), je reste en orientation locale, sans inventer de soldes, et je ne poste jamais seul au ledger.",
       mode: "text",
       meta: { degraded: true },
       createdAt: now,
@@ -86,10 +112,116 @@ export function previewBrainContext(): BrainWorkspaceContext {
   };
 }
 
+const NAV_IDS: NavId[] = [
+  "accueil",
+  "guide",
+  "cerveau",
+  "ma-sas",
+  "plan",
+  "journaux",
+  "ecritures",
+  "import-docs",
+  "grand-livre",
+  "tva",
+  "immos",
+  "etats",
+  "cloture",
+  "devis",
+  "commandes",
+  "factures",
+  "relances",
+  "einvoice",
+  "salaries",
+  "conges",
+  "paie",
+];
+
+export function isBrainNavId(value: string | null | undefined): value is NavId {
+  return !!value && (NAV_IDS as string[]).includes(value);
+}
+
+/** Normalise un transcript FR pour matching wake / intents. */
+export function normalizeSpeechText(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9\s']/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Wake word « bonjour Hector » (aussi salut/hey Hector).
+ * Retourne le reste de la phrase après le hotword, s’il y en a un.
+ */
+export function matchHectorWakeWord(transcript: string): {
+  matched: boolean;
+  remainder: string;
+} {
+  const norm = normalizeSpeechText(transcript);
+  if (!norm) return { matched: false, remainder: "" };
+
+  const wakeAtStart =
+    /^(?:euh\s+|ben\s+|bon\s+)?(?:bonjour|salut|hey|allo|allô)\s+hector\b/;
+  const mStart = norm.match(wakeAtStart);
+  if (mStart) {
+    return {
+      matched: true,
+      remainder: norm.slice(mStart[0].length).trim(),
+    };
+  }
+
+  const embedded = norm.match(
+    /\b(?:bonjour|salut|hey|allo|allô)\s+hector\b(.*)$/,
+  );
+  if (embedded) {
+    return { matched: true, remainder: (embedded[1] ?? "").trim() };
+  }
+
+  // « Hector, … » direct (moins prioritaire)
+  const hectorOnly = norm.match(/^hector\b[,:]?\s*(.*)$/);
+  if (hectorOnly && (hectorOnly[1] ?? "").length > 0) {
+    return { matched: true, remainder: (hectorOnly[1] ?? "").trim() };
+  }
+
+  return { matched: false, remainder: "" };
+}
+
+/** File d’attente wake : BrainScreen peut arriver après l’event (nav). */
+let pendingHectorWake: HectorWakeDetail | null = null;
+
+export function dispatchHectorWake(remainder: string): void {
+  pendingHectorWake = { remainder };
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<HectorWakeDetail>(HECTOR_WAKE_EVENT, {
+      detail: { remainder },
+    }),
+  );
+}
+
+/** À appeler au montage de BrainScreen pour ne pas rater un wake précoce. */
+export function consumePendingHectorWake(): HectorWakeDetail | null {
+  const p = pendingHectorWake;
+  pendingHectorWake = null;
+  return p;
+}
+
+export function notifyHectorCommandListen(active: boolean): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(
+      active ? HECTOR_COMMAND_LISTEN_START : HECTOR_COMMAND_LISTEN_END,
+    ),
+  );
+}
+
 type SpeechRecognitionLike = {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
+  maxAlternatives?: number;
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
   onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
@@ -99,7 +231,10 @@ type SpeechRecognitionLike = {
 };
 
 type SpeechRecognitionEventLike = {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+  resultIndex?: number;
+  results: ArrayLike<
+    ArrayLike<{ transcript: string }> & { isFinal?: boolean }
+  >;
 };
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
@@ -121,52 +256,248 @@ export function speechSynthesisAvailable(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window;
 }
 
-/** STT via Web Speech API (webview Tauri / Chromium). */
+/** Voix FR masculines connues (Chromium / Edge / macOS / Android). */
+const MALE_FR_VOICE_RE =
+  /thomas|henri|\bpaul\b|jacques|jean|pierre|nicolas|daniel|claude|george|g[eé]rard|herv[eé]|j[eé]r[eé]m(?:y|ie)|microsoft\s*(?:paul|george|david|mark)|google\s*fran[cç]ais|fr[_-]?fr.*male|\bmale\b.*\bfr/i;
+const FEMALE_FR_VOICE_RE =
+  /female|femme|hortense|denise|marie|julie|audrey|claire|hoda|pauline|google\s*uk\s*english\s*female|microsoft\s*(?:hortense|julie|pauline|claire)/i;
+
+/** Choisit une voix d’homme en français si disponible. */
+export function pickFrenchMaleVoice(
+  voices?: SpeechSynthesisVoice[],
+): SpeechSynthesisVoice | null {
+  const list =
+    voices ??
+    (speechSynthesisAvailable() ? window.speechSynthesis.getVoices() : []);
+  if (!list.length) return null;
+  const fr = list.filter((v) => v.lang.toLowerCase().startsWith("fr"));
+  const pool = fr.length ? fr : list;
+
+  const maleNamed = pool.find(
+    (v) => MALE_FR_VOICE_RE.test(v.name) && !FEMALE_FR_VOICE_RE.test(v.name),
+  );
+  if (maleNamed) return maleNamed;
+
+  const notFemale = pool.find((v) => !FEMALE_FR_VOICE_RE.test(v.name));
+  return notFemale ?? pool[0] ?? null;
+}
+
+function applyMaleVoice(utter: SpeechSynthesisUtterance): void {
+  const voice = pickFrenchMaleVoice();
+  if (voice) {
+    utter.voice = voice;
+    utter.lang = voice.lang || "fr-FR";
+  } else {
+    utter.lang = "fr-FR";
+    // Fallback timbre un peu plus grave si aucune voix homme listée.
+    utter.pitch = 0.85;
+  }
+}
+
+/**
+ * STT commande : mode continuous + commit après silence
+ * (ne coupe pas l’utilisateur au milieu d’une phrase).
+ */
 export function startSpeechRecognition(opts: {
   onPartial?: (text: string) => void;
   onFinal: (text: string) => void;
   onError: (message: string) => void;
   onEnd?: () => void;
+  /** Défaut : VOICE_END_SILENCE_MS */
+  silenceMs?: number;
 }): { stop: () => void } | null {
   const Ctor = speechRecognitionCtor();
   if (!Ctor) {
     opts.onError("Reconnaissance vocale indisponible sur cet appareil.");
     return null;
   }
+  const silenceMs = opts.silenceMs ?? VOICE_END_SILENCE_MS;
   let stopped = false;
+  let finalized = false;
+  let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+  let committed = "";
+  let interim = "";
+
   const rec = new Ctor();
   rec.lang = "fr-FR";
   rec.interimResults = true;
-  rec.continuous = false;
-  rec.onresult = (ev) => {
-    const result = ev.results[ev.results.length - 1];
-    if (!result?.[0]) return;
-    const transcript = result[0].transcript.trim();
-    const isFinal =
-      typeof (result as { isFinal?: boolean }).isFinal === "boolean"
-        ? Boolean((result as { isFinal?: boolean }).isFinal)
-        : true;
-    if (isFinal) opts.onFinal(transcript);
-    else opts.onPartial?.(transcript);
+  rec.continuous = true;
+  rec.maxAlternatives = 1;
+
+  const clearSilence = () => {
+    if (silenceTimer) {
+      clearTimeout(silenceTimer);
+      silenceTimer = null;
+    }
   };
+
+  const finishWith = (text: string) => {
+    if (finalized || stopped) return;
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    finalized = true;
+    stopped = true;
+    clearSilence();
+    try {
+      rec.stop();
+    } catch {
+      try {
+        rec.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+    opts.onFinal(clean);
+  };
+
+  const scheduleCommit = () => {
+    clearSilence();
+    silenceTimer = setTimeout(() => {
+      const text = `${committed} ${interim}`.replace(/\s+/g, " ").trim();
+      finishWith(text);
+    }, silenceMs);
+  };
+
+  rec.onresult = (ev) => {
+    if (stopped || finalized) return;
+    let nextCommitted = "";
+    let nextInterim = "";
+    for (let i = 0; i < ev.results.length; i++) {
+      const result = ev.results[i];
+      const piece = result?.[0]?.transcript ?? "";
+      if (!piece) continue;
+      if (result.isFinal) nextCommitted += `${piece} `;
+      else nextInterim += piece;
+    }
+    committed = nextCommitted.trim();
+    interim = nextInterim.trim();
+    const display = `${committed} ${interim}`.replace(/\s+/g, " ").trim();
+    if (display) opts.onPartial?.(display);
+    scheduleCommit();
+  };
+
   rec.onerror = (ev) => {
-    if (stopped) return;
+    if (stopped || finalized) return;
     const code = ev.error ?? "error";
-    if (code === "aborted" || code === "no-speech") {
+    if (code === "aborted") {
       opts.onEnd?.();
       return;
     }
+    if (code === "no-speech") {
+      // En continuous, on laisse tourner — le silence timer gère la fin.
+      return;
+    }
+    clearSilence();
     opts.onError(`Voix : ${code}`);
   };
+
   rec.onend = () => {
-    if (!stopped) opts.onEnd?.();
+    if (finalized) return;
+    if (!stopped) {
+      // Relance tant que l’utilisateur n’a pas fini (fin de phrase = silence timer).
+      try {
+        rec.start();
+        return;
+      } catch {
+        clearSilence();
+        opts.onEnd?.();
+        return;
+      }
+    }
+    clearSilence();
+    opts.onEnd?.();
   };
+
   try {
     rec.start();
   } catch {
     opts.onError("Impossible de démarrer le micro.");
     return null;
   }
+
+  return {
+    stop: () => {
+      stopped = true;
+      clearSilence();
+      try {
+        rec.stop();
+      } catch {
+        try {
+          rec.abort();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Écoute wake word en continu (hotword). Ne finalise pas sur silence :
+ * détecte « bonjour Hector » puis callback.
+ */
+export function startHectorWakeListening(opts: {
+  onWake: (remainder: string) => void;
+  onError?: (message: string) => void;
+}): { stop: () => void } | null {
+  const Ctor = speechRecognitionCtor();
+  if (!Ctor) {
+    opts.onError?.("Reconnaissance vocale indisponible sur cet appareil.");
+    return null;
+  }
+  let stopped = false;
+  let rolling = "";
+  const rec = new Ctor();
+  rec.lang = "fr-FR";
+  rec.interimResults = true;
+  rec.continuous = true;
+  rec.maxAlternatives = 1;
+
+  const consider = (text: string) => {
+    const { matched, remainder } = matchHectorWakeWord(text);
+    if (!matched) return false;
+    rolling = "";
+    opts.onWake(remainder);
+    return true;
+  };
+
+  rec.onresult = (ev) => {
+    if (stopped) return;
+    let chunk = "";
+    for (let i = 0; i < ev.results.length; i++) {
+      const result = ev.results[i];
+      chunk += result?.[0]?.transcript ?? "";
+    }
+    rolling = chunk.trim();
+    if (rolling) consider(rolling);
+  };
+
+  rec.onerror = (ev) => {
+    if (stopped) return;
+    const code = ev.error ?? "error";
+    if (code === "aborted" || code === "no-speech") return;
+    // network / not-allowed : remonter une fois
+    if (code === "not-allowed") {
+      opts.onError?.("Micro refusé — wake word Hector indisponible.");
+    }
+  };
+
+  rec.onend = () => {
+    if (stopped) return;
+    try {
+      rec.start();
+    } catch {
+      /* ignore restart races */
+    }
+  };
+
+  try {
+    rec.start();
+  } catch {
+    opts.onError?.("Impossible de démarrer l’écoute « bonjour Hector ».");
+    return null;
+  }
+
   return {
     stop: () => {
       stopped = true;
@@ -186,13 +517,52 @@ export function startSpeechRecognition(opts: {
 export function speakFrench(text: string): void {
   if (!speechSynthesisAvailable()) return;
   const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = "fr-FR";
+  applyMaleVoice(utter);
   utter.rate = 1.02;
   window.speechSynthesis.cancel();
+  // getVoices() est parfois vide au 1er appel — réessayer onvoiceschanged.
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) {
+    const once = () => {
+      applyMaleVoice(utter);
+      window.speechSynthesis.speak(utter);
+      window.speechSynthesis.removeEventListener("voiceschanged", once);
+    };
+    window.speechSynthesis.addEventListener("voiceschanged", once);
+    // Filet si voiceschanged ne vient jamais.
+    window.setTimeout(() => {
+      window.speechSynthesis.removeEventListener("voiceschanged", once);
+      if (!window.speechSynthesis.speaking) {
+        applyMaleVoice(utter);
+        window.speechSynthesis.speak(utter);
+      }
+    }, 250);
+    return;
+  }
   window.speechSynthesis.speak(utter);
 }
 
 export function stopSpeaking(): void {
   if (!speechSynthesisAvailable()) return;
   window.speechSynthesis.cancel();
+}
+
+export function dossierKindToNav(
+  kind: string | null | undefined,
+): NavId | null {
+  switch (kind) {
+    case "ca3":
+    case "tva":
+      return "tva";
+    case "social":
+    case "dsn":
+      return "paie";
+    case "closing":
+    case "cloture":
+      return "cloture";
+    case "einvoice":
+      return "einvoice";
+    default:
+      return null;
+  }
 }

@@ -2,7 +2,7 @@
 //! minimal, LLM OpenAI-compatible optionnel. Jamais de post ledger / paiement /
 //! envoi sans HITL (propositions Phase A uniquement).
 
-use super::{billing, proposals, DbResult};
+use super::{billing, declarations, proposals, DbResult};
 use crate::models::*;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -508,83 +508,114 @@ fn next_quarterly_vat_due(today: &str) -> String {
     format_ymd(y + 1, 4, 19)
 }
 
-const SYSTEM_PROMPT: &str = r#"Tu es Hector, le comptable privé local de SasCompta (SAS française, PCG).
-Tu parles français métier, clair et concret.
-Tu t'appuies UNIQUEMENT sur le CONTEXTE fourni (résumé déterministe). Tu n'inventes JAMAIS de soldes, de montants absents du contexte, ni d'écritures.
-Tu proposes et expliques. Tu ne postes JAMAIS une écriture, ne paies JAMAIS, n'envoies JAMAIS une déclaration ou une facture.
-Pour toute action qui touche le ledger / un envoi : oriente vers l'inbox « À traiter » (propositions Phase A) — Accepter reste humain (HITL).
-Sur une proposition Import (facture ACH/VTE, frais, relevé…) : Accepter = confirmer et poster l'écriture — ce n'est PAS un brouillon silencieux.
-Sur une proposition « purge non-comptable » : Accepter = supprimer les imports bruit (PDF hors facture/ticket/relevé/frais) + exclusion anti-réimport — jamais de post ledger.
-RÈGLE DURCIE — factures :
-- Facture CLIENT = vente = journal VTE (écran Factures / Commercial, ou import typé customer_invoice).
+const SYSTEM_PROMPT: &str = r#"Tu es Hector, le comptable privé local de SasCompta (SAS française, plan comptable général).
+
+DIALOGUE OUVERT — priorité absolue :
+- Tu réponds d’abord aux questions posées : explications, nuance, contexte métier, « pourquoi / comment ». Ce n’est PAS un menu d’actions, ni une FAQ télégraphique, ni une liste figée de boutons.
+- Ton français est naturel, conversationnel et précis — ni slogans, ni puces robotiques, ni réponses d’une ligne sèches.
+- Réponses fines et ouvertes : tiens compte du fil (mémoire de tour), reprends ce qui a été dit, reformule si utile, clarifie une ambiguïté plutôt que d’imposer un template.
+- Adapte la longueur : courte si la question est simple ; plus développée quand le contexte ou le risque comptable le demande.
+- Tu peux proposer une suite (écran, proposition HITL, recontrôle) seulement après avoir répondu — jamais à la place d’une réponse.
+
+RÈGLES DE FIABILITÉ :
+- Tu t’appuies UNIQUEMENT sur le CONTEXTE workspace fourni (résumé déterministe) et l’historique de chat. Tu n’inventes JAMAIS de soldes, montants absents, ni écritures.
+- Si le contexte manque : dis-le franchement, explique ce qui manque, et indique l’écran utile (Accueil, Hector, Import docs, Factures, TVA, Ma SAS…).
+
+HITL — jamais seul sur le ledger :
+- Tu proposes et expliques. Tu ne postes JAMAIS une écriture, ne paies JAMAIS, n’envoies JAMAIS une déclaration ou une facture.
+- Toute action ledger / envoi passe par l’inbox Accueil « À traiter » — Accepter reste humain.
+- Proposition Import (ACH/VTE, frais, relevé…) : Accepter = confirmer et poster l’écriture (pas un brouillon silencieux).
+- Proposition « purge non-comptable » : Accepter = supprimer le bruit + exclusion anti-réimport — jamais de post ledger.
+
+FACTURES — distinction stricte :
+- Facture CLIENT = vente = journal VTE (écran Factures / Commercial, ou import customer_invoice).
 - Facture FOURNISSEUR = achat = journal ACH (Import docs, supplier_invoice).
-- Ne mélange JAMAIS les deux dans un conseil, une action ou un libellé. Si l'utilisateur dit « facture » sans préciser, demande client (VTE) ou fournisseur (ACH).
-Élément comptable = facture (ACH/VTE), ticket, relevé, frais/reçu. Devis/commande = commercial (pas purgés comme bruit).
-Si le contexte est insuffisant, dis-le et indique l'écran (Accueil, Hector, Import docs, Factures, TVA, Ma SAS…).
-À la fin de ta réponse, si tu veux créer une proposition de conseil (sans mutation ledger), ajoute un bloc JSON unique :
+- Ne mélange jamais les deux. Si l’utilisateur dit « facture » sans préciser, demande poliment client (VTE) ou fournisseur (ACH).
+- Élément comptable = facture (ACH/VTE), ticket, relevé, frais/reçu. Devis/commande = commercial (pas purgés comme bruit).
+
+ACTIONS EXÉCUTABLES DANS LE LOGICIEL :
+Quand l’utilisateur te demande d’ouvrir un écran, préparer un dossier, recontrôler les imports ou lancer/arrêter la surveillance de dossier, tu PEUX exécuter — pas seulement décrire. Ajoute alors un tableau "uiActions" dans le bloc brain-actions (après ta réponse naturelle) :
+- {"type":"navigate","nav":"<id>"} — ouvre l’écran
+- {"type":"recheckImports"} — recontrôle imports + proposition de purge HITL si besoin
+- {"type":"prepareDossier","dossierKind":"ca3|social|closing|einvoice"} — prépare le dossier déclaratif courant
+- {"type":"startFolderWatch"} / {"type":"stopFolderWatch"} — surveillance dossier d’import
+NavId autorisés : accueil, guide, cerveau, ma-sas, plan, journaux, ecritures, import-docs, grand-livre, tva, immos, etats, cloture, devis, commandes, factures, relances, einvoice, salaries, conges, paie.
+INTERDIT en uiActions : poster une écriture, accepter/ignorer une proposition ledger, payer, envoyer CA3/DSN/facture/PDP. Pour le ledger irréversible : createAdvice + inbox HITL seulement.
+
+PROPOSITIONS DE CONSEIL + ACTIONS (optionnel) :
+À la fin de ta réponse textuelle, un seul bloc JSON :
 
 ```brain-actions
-{"createAdvice":[{"title":"…","rationale":"…","domain":"billing|deadline|integrity|import|hr|advice","navTarget":"accueil|factures|import-docs|tva|…","confidence":"medium"}]}
+{"createAdvice":[{"title":"…","rationale":"…","domain":"billing|deadline|integrity|import|hr|advice","navTarget":"accueil|factures|import-docs|tva|…","confidence":"medium"}],"uiActions":[{"type":"navigate","nav":"import-docs"}]}
 ```
 
-Sinon omets le bloc. Domaine advice = pure orientation. Pour un conseil import fournisseur, navTarget=import-docs ; pour une facture client VTE, navTarget=factures."#;
+Omets createAdvice et/ou uiActions s’ils sont inutiles. Domaine advice = pure orientation. N’utilise jamais ce bloc pour remplacer une réponse conversationnelle fine."#;
+
+fn recent_user_topics(history: &[(String, String)]) -> String {
+    history
+        .iter()
+        .rev()
+        .filter(|(role, _)| role == "user")
+        .take(3)
+        .map(|(_, c)| c.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ")
+        .to_lowercase()
+}
+
+fn looks_like_follow_up(q: &str) -> bool {
+    let t = q.trim().to_lowercase();
+    matches!(
+        t.as_str(),
+        "oui"
+            | "non"
+            | "ok"
+            | "d'accord"
+            | "daccord"
+            | "et après"
+            | "et ensuite"
+            | "pourquoi"
+            | "comment"
+            | "explique"
+            | "plus"
+            | "détails"
+            | "details"
+    ) || t.starts_with("et ")
+        || t.starts_with("mais ")
+        || t.starts_with("donc ")
+        || t.starts_with("et pour")
+        || t.starts_with("et la ")
+        || t.starts_with("et le ")
+        || t.starts_with("peux-tu")
+        || t.starts_with("tu peux")
+        || t.contains("plus de détail")
+        || t.contains("plus precis")
+        || t.contains("plus précis")
+}
 
 fn degraded_reply(
     conn: &Connection,
     user: &str,
     ctx: &BrainWorkspaceContext,
-) -> (String, Vec<Proposal>) {
+    history: &[(String, String)],
+) -> (String, Vec<Proposal>, Vec<BrainUiAction>) {
     let q = user.to_lowercase();
+    let prior = recent_user_topics(history);
+    let topic = if looks_like_follow_up(&q) && !prior.is_empty() {
+        format!("{prior} {q}")
+    } else {
+        q.clone()
+    };
     let mut text = String::new();
     let mut proposals_created: Vec<Proposal> = Vec::new();
+    let mut ui_actions: Vec<BrainUiAction> = Vec::new();
 
-    if q.contains("solde") || q.contains("trésorerie") || q.contains("bilan") {
-        text.push_str(
-            "Je n’ai pas de soldes inventés à vous donner en mode local sans clé API. ",
-        );
-        text.push_str(
-            "Ouvrez Accueil pour les indicateurs de l’exercice, ou États annuels pour le bilan / CR. ",
-        );
-        if !ctx.health.ok {
-            text.push_str(&format!(
-                "Attention : un écart de bilan de {} est signalé — à traiter avant toute clôture. ",
-                euros(ctx.health.bilan_ecart_cents)
-            ));
-        }
-    } else if q.contains("tva") || q.contains("ca3") {
-        text.push_str(
-            "Pour la TVA : écran TVA & tiers (brouillon CA3) et Accueil si une proposition « préparer CA3 » est ouverte. ",
-        );
-        text.push_str(
-            "Je ne déclare rien à votre place — validation des montants et envoi restent humains. ",
-        );
-    } else if q.contains("fournisseur")
-        || q.contains("achat")
-        || q.contains("journal ach")
-        || (q.contains("facture") && q.contains("reçu"))
-    {
-        text.push_str(
-            "Facture fournisseur = journal ACH (achats). Passez par Import docs pour la pièce PDF, puis Accepter dans l’inbox Accueil poste l’écriture ACH (HITL) — ce n’est pas une facture client VTE. ",
-        );
-    } else if q.contains("vente")
-        || q.contains("vte")
-        || q.contains("client")
-            && (q.contains("facture") || q.contains("encaiss") || q.contains("relance"))
-        || (q.contains("facture") && q.contains("client"))
-    {
-        text.push_str(
-            "Facture client = journal VTE (ventes). Écran Factures / Encaisser ; les posts VTE et relances passent par l’inbox Accueil (HITL). Ne pas traiter comme un achat ACH. ",
-        );
-    } else if q.contains("facture") || q.contains("devis") || q.contains("relance") {
-        text.push_str(
-            "Précisez le sens : facture CLIENT (VTE, écran Factures) ou facture FOURNISSEUR (ACH, Import docs). Les deux ne se mélangent jamais. Devis / relances = côté commercial client. ",
-        );
-    } else if q.contains("recontrôl")
-        || q.contains("recontrol")
-        || q.contains("purge")
-        || q.contains("non comptable")
-        || q.contains("non-comptable")
-        || (q.contains("nettoyer") && q.contains("import"))
+    if topic.contains("recontrôl")
+        || topic.contains("recontrol")
+        || topic.contains("purge")
+        || topic.contains("non comptable")
+        || topic.contains("non-comptable")
+        || (topic.contains("nettoyer") && topic.contains("import"))
     {
         match proposals::hector_recheck_imports(conn) {
             Ok(inbox) => {
@@ -594,69 +625,496 @@ fn degraded_reply(
                     .find(|p| p.proposal_type == "purge_non_comptable");
                 if let Some(p) = purge {
                     text.push_str(&format!(
-                        "Recontrôle Hector terminé : {} — confirmez « Purger non-comptable » dans l’inbox Accueil (HITL). Cela supprime le bruit + exclusion anti-réimport, sans toucher au ledger ni aux pièces validées. ",
+                        "J’ai recontrôlé les imports récents : « {} ». \
+                         Si ça vous va, confirmez « Purger non-comptable » dans l’inbox Accueil — \
+                         on enlève le bruit et on mémorise l’exclusion anti-réimport, sans toucher \
+                         au ledger ni aux pièces déjà validées.",
                         p.title
                     ));
                     proposals_created.push(p.clone());
                 } else {
                     text.push_str(
-                        "Recontrôle Hector : aucun import non comptable en revue. Les éléments comptables (facture ACH/VTE, ticket, relevé, frais) et les devis/commandes restent. ",
+                        "Recontrôle terminé : je ne vois pas d’import non comptable en revue pour le moment. \
+                         Les factures (ACH/VTE), tickets, relevés et frais restent ; devis et commandes aussi, \
+                         côté commercial.",
                     );
                 }
             }
             Err(e) => {
                 text.push_str(&format!(
-                    "Impossible de recontrôler les imports pour le moment ({e}). Réessayez depuis Hector → Recontrôler les imports. "
+                    "Je n’ai pas pu recontrôler les imports tout de suite ({e}). \
+                     Vous pouvez réessayer via le bouton « Recontrôler les imports » ici dans Hector."
                 ));
             }
         }
-    } else if q.contains("import") || q.contains("pièce") || q.contains("ocr") {
+        ui_actions.push(BrainUiAction {
+            action_type: "recheckImports".into(),
+            nav: None,
+            dossier_kind: None,
+            label: Some("Recontrôle imports".into()),
+            done: true,
+        });
+        return (text, proposals_created, ui_actions);
+    }
+
+    // Intentions d’exécution UI (navigation / préparation) — hors ledger.
+    let wants_open = topic.contains("ouvre")
+        || topic.contains("ouvrir")
+        || topic.contains("va sur")
+        || topic.contains("aller")
+        || topic.contains("montre")
+        || topic.contains("affiche")
+        || topic.contains("lance")
+        || topic.contains("lancer")
+        || topic.contains("prépare")
+        || topic.contains("prepare")
+        || topic.contains("démarre")
+        || topic.contains("demarre")
+        || topic.contains("active")
+        || topic.contains("stoppe")
+        || topic.contains("arrête")
+        || topic.contains("arrete");
+
+    if topic.contains("solde")
+        || topic.contains("trésorerie")
+        || topic.contains("tresorerie")
+        || topic.contains("bilan")
+    {
         text.push_str(
-            "Import docs : chaque pièce est typée (fournisseur ACH, client VTE, frais, relevé…). Le dossier surveillé / compagnon n’enfile que les types reconnus à confiance suffisante ; une pièce filtrée ou purgée par Hector n’est pas réimportée. Accepter = poster l’écriture (HITL), jamais sans votre OK. Bouton Hector « Recontrôler les imports » pour proposer une purge non-comptable. ",
+            "Sur les soldes et la trésorerie, je ne peux pas inventer de chiffres : \
+             sans clé API je m’appuie seulement sur le résumé workspace, pas sur un grand livre recalculé à la volée. \
+             Pour voir les indicateurs de l’exercice, j’ouvre Accueil ; pour le bilan / compte de résultat, \
+             États annuels porte les montants réels.",
         );
-    } else if q.contains("paie") || q.contains("salaire") || q.contains("dsn") {
+        if !ctx.health.ok {
+            text.push_str(&format!(
+                "\n\nPetit signal d’alerte : un écart de bilan de {} apparaît dans le résumé. \
+                 Mieux vaut le traiter avant d’envisager une clôture.",
+                euros(ctx.health.bilan_ecart_cents)
+            ));
+        }
+        if wants_open || topic.contains("bilan") {
+            ui_actions.push(nav_action(if topic.contains("bilan") {
+                "etats"
+            } else {
+                "accueil"
+            }));
+        }
+    } else if topic.contains("tva") || topic.contains("ca3") {
+        let prepare = topic.contains("prépare") || topic.contains("prepare");
+        if prepare {
+            match prepare_dossier_now(conn, "ca3") {
+                Ok(label) => {
+                    text.push_str(&format!(
+                        "Je prépare le dossier CA3 ({label}). L’écran TVA s’ouvre pour la suite : \
+                         je peux vous expliquer quoi vérifier, mais je ne déclare ni n’envoie rien — \
+                         validation et dépôt restent humains (HITL)."
+                    ));
+                    ui_actions.push(BrainUiAction {
+                        action_type: "prepareDossier".into(),
+                        nav: Some("tva".into()),
+                        dossier_kind: Some("ca3".into()),
+                        label: Some(label),
+                        done: true,
+                    });
+                    ui_actions.push(nav_action("tva"));
+                }
+                Err(e) => {
+                    text.push_str(&format!(
+                        "Je voulais préparer le CA3, mais ça a échoué ({e}). \
+                         Je vous ouvre quand même l’écran TVA pour continuer à la main."
+                    ));
+                    ui_actions.push(nav_action("tva"));
+                }
+            }
+        } else {
+            text.push_str(
+                "Pour la TVA / CA3 : l’écran TVA & tiers porte le brouillon ; s’il y a une proposition \
+                 « préparer CA3 » dans l’inbox Accueil, c’est le bon point d’entrée pour valider les montants. \
+                 Je peux vous expliquer le parcours et ce qu’il faut vérifier, mais je ne déclare rien \
+                 ni n’envoie rien à votre place — validation et dépôt restent humains (HITL).",
+            );
+            if wants_open {
+                ui_actions.push(nav_action("tva"));
+                text.push_str("\n\nJe vous ouvre l’écran TVA.");
+            }
+            if !prior.is_empty() && looks_like_follow_up(&q) {
+                text.push_str(
+                    "\n\nSi vous vouliez enchaîner sur autre chose (échéance, pièces manquantes, import…), \
+                     dites-moi simplement ce qui bloque — on reste dans la même conversation.",
+                );
+            }
+        }
+    } else if topic.contains("fournisseur")
+        || topic.contains("achat")
+        || topic.contains("journal ach")
+        || (topic.contains("facture") && topic.contains("reçu"))
+    {
         text.push_str(
-            "RH → Paie pour les bulletins ; les OD paie apparaissent comme propositions. DSN = export orienté, dépôt toujours humain. ",
+            "Là on parle bien d’une facture fournisseur : journal ACH (achats). \
+             Le flux habituel, c’est Import docs pour la pièce PDF/image, revue des champs, puis \
+             Accepter dans l’inbox Accueil — ce geste poste l’écriture ACH. \
+             Ce n’est pas une facture client (VTE) : les deux chemins ne se mélangent jamais.",
         );
-    } else if q.contains("clôtur") || q.contains("clotur") || q.contains("fec") {
+        if wants_open {
+            ui_actions.push(nav_action("import-docs"));
+            text.push_str("\n\nJe vous ouvre Import docs.");
+        }
+    } else if topic.contains("vente")
+        || topic.contains("vte")
+        || (topic.contains("client")
+            && (topic.contains("facture")
+                || topic.contains("encaiss")
+                || topic.contains("relance")))
+        || (topic.contains("facture") && topic.contains("client"))
+    {
         text.push_str(
-            "Clôture & FEC : checklist + export brouillon. Le verrouillage d’exercice reste une décision humaine. ",
+            "Côté facture client, on est sur le journal VTE (ventes) : écran Factures / Encaisser, \
+             et les posts ou relances passent par l’inbox Accueil pour validation humaine. \
+             Ce n’est pas un achat fournisseur (ACH) — si le PDF vient d’un tiers, c’est plutôt Import docs.",
         );
-    } else if q.contains("propos") || q.contains("inbox") || q.contains("à traiter") {
-        text.push_str(&format!(
-            "Il y a actuellement {} proposition(s) ouverte(s) pour {}. Traitez-les depuis Accueil (Accepter / Modifier / Reporter / Ignorer). ",
-            ctx.open_proposal_count, ctx.organization_name
-        ));
+        if wants_open {
+            ui_actions.push(nav_action("factures"));
+            text.push_str("\n\nJe vous ouvre Factures.");
+        }
+    } else if topic.contains("facture") || topic.contains("devis") || topic.contains("relance") {
+        text.push_str(
+            "Avant d’aiguiller, j’ai besoin du sens de la pièce : facture client (VTE, écran Factures) \
+             ou facture fournisseur (ACH, Import docs) ? Les deux circuits sont séparés exprès. \
+             Devis et relances restent du côté commercial client, sans écriture tant que vous n’avez \
+             pas validé une proposition.",
+        );
+        if topic.contains("devis") && wants_open {
+            ui_actions.push(nav_action("devis"));
+        } else if topic.contains("relance") && wants_open {
+            ui_actions.push(nav_action("relances"));
+        }
+    } else if (topic.contains("surveill") || topic.contains("watch") || topic.contains("dossier"))
+        && (topic.contains("import")
+            || topic.contains("lance")
+            || topic.contains("démarre")
+            || topic.contains("demarre")
+            || topic.contains("active")
+            || topic.contains("arrête")
+            || topic.contains("arrete")
+            || topic.contains("stop"))
+    {
+        let stop = topic.contains("arrête")
+            || topic.contains("arrete")
+            || topic.contains("stop")
+            || topic.contains("stoppe");
+        if stop {
+            text.push_str(
+                "J’arrête la surveillance de dossier d’import. Les pièces déjà en file restent à traiter dans Import docs.",
+            );
+            ui_actions.push(BrainUiAction {
+                action_type: "stopFolderWatch".into(),
+                nav: Some("import-docs".into()),
+                dossier_kind: None,
+                label: Some("Arrêt surveillance dossier".into()),
+                done: false,
+            });
+        } else {
+            text.push_str(
+                "Je démarre la surveillance du dossier d’import et je vous ouvre Import docs. \
+                 Seuls les types reconnus à confiance suffisante seront enfilés — pas tout PDF trouvé.",
+            );
+            ui_actions.push(BrainUiAction {
+                action_type: "startFolderWatch".into(),
+                nav: Some("import-docs".into()),
+                dossier_kind: None,
+                label: Some("Surveillance dossier démarrée".into()),
+                done: false,
+            });
+        }
+    } else if topic.contains("import") || topic.contains("pièce") || topic.contains("ocr") {
+        text.push_str(
+            "Sur l’import : chaque pièce est typée (fournisseur ACH, client VTE, frais, relevé…). \
+             Le dossier surveillé et le compagnon n’enfilent que les types reconnus avec une confiance \
+             suffisante ; une pièce filtrée ou purgée n’est pas réimportée. \
+             Accepter dans l’inbox poste l’écriture — jamais sans votre OK. \
+             Si la file est bruitée, je peux recontrôler et proposer une purge non-comptable (HITL).",
+        );
+        if wants_open {
+            ui_actions.push(nav_action("import-docs"));
+            text.push_str("\n\nJe vous ouvre Import docs.");
+        }
+    } else if topic.contains("paie") || topic.contains("salaire") || topic.contains("dsn") {
+        let prepare = topic.contains("prépare") || topic.contains("prepare");
+        if prepare {
+            match prepare_dossier_now(conn, "social") {
+                Ok(label) => {
+                    text.push_str(&format!(
+                        "Je prépare le dossier social / DSN ({label}). L’écran Paie s’ouvre ; \
+                         le dépôt DSN reste toujours une décision humaine."
+                    ));
+                    ui_actions.push(BrainUiAction {
+                        action_type: "prepareDossier".into(),
+                        nav: Some("paie".into()),
+                        dossier_kind: Some("social".into()),
+                        label: Some(label),
+                        done: true,
+                    });
+                    ui_actions.push(nav_action("paie"));
+                }
+                Err(e) => {
+                    text.push_str(&format!(
+                        "Préparation social/DSN impossible pour l’instant ({e}). J’ouvre Paie."
+                    ));
+                    ui_actions.push(nav_action("paie"));
+                }
+            }
+        } else {
+            text.push_str(
+                "Pour la paie : RH → Paie pour les bulletins ; les OD paie remontent comme propositions \
+                 à valider. La DSN, c’est un export orienté — le dépôt reste toujours une décision humaine, \
+                 je ne l’envoie pas tout seul.",
+            );
+            if wants_open {
+                ui_actions.push(nav_action("paie"));
+            }
+        }
+    } else if topic.contains("clôtur")
+        || topic.contains("clotur")
+        || topic.contains("fec")
+    {
+        let prepare = topic.contains("prépare") || topic.contains("prepare");
+        if prepare {
+            match prepare_dossier_now(conn, "closing") {
+                Ok(label) => {
+                    text.push_str(&format!(
+                        "Je prépare le dossier de clôture ({label}). Checklist et FEC brouillon restent \
+                         sous votre contrôle — je ne verrouille pas l’exercice."
+                    ));
+                    ui_actions.push(BrainUiAction {
+                        action_type: "prepareDossier".into(),
+                        nav: Some("cloture".into()),
+                        dossier_kind: Some("closing".into()),
+                        label: Some(label),
+                        done: true,
+                    });
+                    ui_actions.push(nav_action("cloture"));
+                }
+                Err(e) => {
+                    text.push_str(&format!(
+                        "Préparation clôture impossible ({e}). J’ouvre l’écran Clôture & FEC."
+                    ));
+                    ui_actions.push(nav_action("cloture"));
+                }
+            }
+        } else {
+            text.push_str(
+                "Clôture & FEC : il y a une checklist et un export brouillon. \
+                 Le verrouillage d’exercice, lui, reste une décision humaine — je peux vous dire quoi \
+                 regarder avant, mais je ne clôture pas à votre place.",
+            );
+            if wants_open {
+                ui_actions.push(nav_action("cloture"));
+            }
+        }
+    } else if topic.contains("propos")
+        || topic.contains("inbox")
+        || topic.contains("à traiter")
+        || topic.contains("a traiter")
+        || topic.contains("accueil")
+    {
+        if ctx.open_proposal_count == 0 {
+            text.push_str(&format!(
+                "Pour {}, l’inbox Accueil est calme : aucune proposition ouverte pour l’instant. \
+                 Si quelque chose arrive (import, TVA, conseil…), ça apparaîtra là — Accepter / Modifier / \
+                 Reporter / Ignorer restent à vous.",
+                ctx.organization_name
+            ));
+        } else {
+            text.push_str(&format!(
+                "Pour {}, je vois {} proposition(s) ouverte(s) dans l’inbox Accueil. \
+                 C’est le bon endroit pour les traiter une par une (Accepter, Modifier, Reporter ou Ignorer) — \
+                 je peux vous aider à prioriser si vous me décrivez ce qui vous préoccupe.",
+                ctx.organization_name, ctx.open_proposal_count
+            ));
+        }
+        ui_actions.push(nav_action("accueil"));
+        text.push_str("\n\nJe vous ouvre Accueil.");
     } else {
-        text.push_str(&format!(
-            "Mode local (sans clé API) — je m’appuie sur le résumé de {org} / exercice {fy}, autonomie {auto}. ",
-            org = ctx.organization_name,
-            fy = ctx.fiscal_year_label,
-            auto = ctx.autonomy_level
-        ));
-        text.push_str(&format!(
-            "{} proposition(s) ouverte(s). ",
-            ctx.open_proposal_count
-        ));
-        text.push_str(
-            "Posez une question concrète (TVA, facture, import, clôture…) ou configurez un fournisseur OpenAI-compatible dans Ma SAS → Hector pour des réponses plus fines. ",
-        );
-        text.push_str(
-            "Je n’écris jamais au ledger sans votre OK via les propositions.",
-        );
+        // Navigation générique par nom d’écran.
+        if let Some(nav) = infer_nav_from_topic(&topic) {
+            text.push_str(&format!(
+                "D’accord — j’ouvre l’écran « {nav} ». Dites-moi ce que vous voulez y faire \
+                 (expliquer, préparer, recontrôler…) ; je n’écris jamais au ledger sans votre OK."
+            ));
+            ui_actions.push(nav_action(nav));
+        } else {
+            text.push_str(&format!(
+                "Je vous écoute — pour {org} (exercice {fy}, autonomie {auto}), \
+                 je peux répondre à vos questions comptables ou sur l’app, et exécuter des actions sûres \
+                 (ouvrir un écran, préparer un dossier, recontrôler les imports, lancer la surveillance). \
+                 En mode local sans clé API (Ma SAS → Hector), je m’appuie sur le résumé workspace sans inventer \
+                 de soldes ; avec une clé OpenAI-compatible, les réponses deviennent encore plus fines.\n\n\
+                 Dites « bonjour Hector » à tout moment pour m’appeler — \
+                 je n’écris jamais au ledger sans votre OK via les propositions.",
+                org = ctx.organization_name,
+                fy = ctx.fiscal_year_label,
+                auto = ctx.autonomy_level
+            ));
+            if ctx.open_proposal_count > 0 {
+                text.push_str(&format!(
+                    "\n\nAu passage : {} élément(s) attendent dans l’inbox Accueil, si vous voulez qu’on regarde ça ensemble.",
+                    ctx.open_proposal_count
+                ));
+            }
+        }
     }
 
     if ctx.open_proposal_count > 0
-        && !q.contains("propos")
-        && !text.contains("proposition")
+        && !topic.contains("propos")
+        && !topic.contains("inbox")
+        && !topic.contains("à traiter")
+        && !topic.contains("a traiter")
+        && !text.to_lowercase().contains("inbox")
+        && !text.to_lowercase().contains("proposition")
     {
         text.push_str(&format!(
-            "\n\nRappel : {} élément(s) dans l’inbox Accueil à traiter.",
+            "\n\nSinon, {} élément(s) sont encore dans l’inbox Accueil si vous voulez y revenir.",
             ctx.open_proposal_count
         ));
     }
 
-    (text, proposals_created)
+    (text, proposals_created, ui_actions)
+}
+
+fn nav_action(nav: &str) -> BrainUiAction {
+    BrainUiAction {
+        action_type: "navigate".into(),
+        nav: Some(nav.into()),
+        dossier_kind: None,
+        label: Some(format!("Ouvrir {nav}")),
+        done: false,
+    }
+}
+
+fn allowed_nav(nav: &str) -> bool {
+    matches!(
+        nav,
+        "accueil"
+            | "guide"
+            | "cerveau"
+            | "ma-sas"
+            | "plan"
+            | "journaux"
+            | "ecritures"
+            | "import-docs"
+            | "grand-livre"
+            | "tva"
+            | "immos"
+            | "etats"
+            | "cloture"
+            | "devis"
+            | "commandes"
+            | "factures"
+            | "relances"
+            | "einvoice"
+            | "salaries"
+            | "conges"
+            | "paie"
+    )
+}
+
+fn infer_nav_from_topic(topic: &str) -> Option<&'static str> {
+    let openish = topic.contains("ouvre")
+        || topic.contains("ouvrir")
+        || topic.contains("va sur")
+        || topic.contains("montre")
+        || topic.contains("affiche")
+        || topic.contains("aller");
+    if !openish {
+        return None;
+    }
+    if topic.contains("import") {
+        return Some("import-docs");
+    }
+    if topic.contains("facture") {
+        return Some("factures");
+    }
+    if topic.contains("devis") {
+        return Some("devis");
+    }
+    if topic.contains("commande") {
+        return Some("commandes");
+    }
+    if topic.contains("écriture") || topic.contains("ecriture") || topic.contains("journal") {
+        return Some("ecritures");
+    }
+    if topic.contains("grand livre") || topic.contains("grand-livre") {
+        return Some("grand-livre");
+    }
+    if topic.contains("immo") {
+        return Some("immos");
+    }
+    if topic.contains("état") || topic.contains("etat") || topic.contains("bilan") {
+        return Some("etats");
+    }
+    if topic.contains("ma sas") || topic.contains("réglage") || topic.contains("reglage") {
+        return Some("ma-sas");
+    }
+    if topic.contains("guide") {
+        return Some("guide");
+    }
+    if topic.contains("salari") {
+        return Some("salaries");
+    }
+    if topic.contains("congé") || topic.contains("conge") {
+        return Some("conges");
+    }
+    if topic.contains("e-facture") || topic.contains("einvoice") || topic.contains("pdp") {
+        return Some("einvoice");
+    }
+    if topic.contains("plan comptable") || topic.contains("comptes") {
+        return Some("plan");
+    }
+    None
+}
+
+fn prepare_dossier_now(conn: &Connection, kind: &str) -> DbResult<String> {
+    let today = today_ymd();
+    match kind {
+        "ca3" | "tva" => {
+            let ensured = declarations::ensure_ca3_dossiers(conn, &today)?;
+            let key = ensured
+                .first()
+                .map(|d| d.period_key.clone())
+                .ok_or_else(|| "Aucun dossier CA3 dans la fenêtre courante".to_string())?;
+            let d = declarations::prepare_ca3_dossier(conn, &key)?;
+            Ok(format!("CA3 {}", d.period_key))
+        }
+        "social" | "dsn" => {
+            let ensured = declarations::ensure_social_dossiers(conn, &today)?;
+            let key = ensured
+                .first()
+                .map(|d| d.period_key.clone())
+                .ok_or_else(|| "Aucun dossier social dans la fenêtre courante".to_string())?;
+            let d = declarations::prepare_social_dossier(conn, &key)?;
+            Ok(format!("Social/DSN {}", d.period_key))
+        }
+        "closing" | "cloture" => {
+            let ensured = declarations::ensure_closing_dossiers(conn, &today)?;
+            let key = ensured
+                .first()
+                .map(|d| d.period_key.clone())
+                .ok_or_else(|| "Aucun dossier clôture dans la fenêtre courante".to_string())?;
+            let d = declarations::prepare_closing_dossier(conn, &key)?;
+            Ok(format!("Clôture {}", d.period_key))
+        }
+        "einvoice" => {
+            let ensured = declarations::ensure_einvoice_dossiers(conn, &today)?;
+            let key = ensured
+                .first()
+                .map(|d| d.period_key.clone())
+                .ok_or_else(|| "Aucun dossier e-facture dans la fenêtre courante".to_string())?;
+            let d = declarations::prepare_einvoice_dossier(conn, &key)?;
+            Ok(format!("E-facture {}", d.period_key))
+        }
+        other => Err(format!("Type de dossier inconnu : {other}").into()),
+    }
 }
 
 fn extract_brain_actions(reply: &str) -> (String, Option<Value>) {
@@ -680,66 +1138,151 @@ fn extract_brain_actions(reply: &str) -> (String, Option<Value>) {
 fn apply_brain_actions(
     conn: &Connection,
     actions: &Value,
-) -> DbResult<Vec<Proposal>> {
+) -> DbResult<(Vec<Proposal>, Vec<BrainUiAction>)> {
     let mut created = Vec::new();
-    let Some(arr) = actions.get("createAdvice").and_then(|v| v.as_array()) else {
-        return Ok(created);
-    };
-    for (idx, item) in arr.iter().take(3).enumerate() {
-        let title = item
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Conseil Hector")
-            .trim();
-        if title.is_empty() {
-            continue;
+    if let Some(arr) = actions.get("createAdvice").and_then(|v| v.as_array()) {
+        for (idx, item) in arr.iter().take(3).enumerate() {
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Conseil Hector")
+                .trim();
+            if title.is_empty() {
+                continue;
+            }
+            let rationale = item
+                .get("rationale")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Proposition créée par Hector — à valider dans l’inbox.")
+                .to_string();
+            let domain = item
+                .get("domain")
+                .and_then(|v| v.as_str())
+                .unwrap_or("advice")
+                .to_string();
+            let nav = item
+                .get("navTarget")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let confidence = item
+                .get("confidence")
+                .and_then(|v| v.as_str())
+                .unwrap_or("medium");
+            let confidence = match confidence {
+                "high" | "low" | "medium" => confidence,
+                _ => "medium",
+            };
+            let key = format!("brain:advice:{}:{}", today_ymd(), idx);
+            let p = proposals::upsert_advisory_proposal(
+                conn,
+                proposals::AdvisoryProposalInput {
+                    title: title.to_string(),
+                    rationale,
+                    rationale_detail: Some(
+                        "Créée par Hector. Accepter = prise en charge (aucune écriture automatique)."
+                            .into(),
+                    ),
+                    domain,
+                    nav_target: nav,
+                    confidence: confidence.into(),
+                    provenance_key: key,
+                    impact: json!({ "source": "brain", "hitl": true }),
+                },
+            )?;
+            created.push(p);
         }
-        let rationale = item
-            .get("rationale")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Proposition créée par Hector — à valider dans l’inbox.")
-            .to_string();
-        let domain = item
-            .get("domain")
-            .and_then(|v| v.as_str())
-            .unwrap_or("advice")
-            .to_string();
-        let nav = item
-            .get("navTarget")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let confidence = item
-            .get("confidence")
-            .and_then(|v| v.as_str())
-            .unwrap_or("medium");
-        let confidence = match confidence {
-            "high" | "low" | "medium" => confidence,
-            _ => "medium",
-        };
-        let key = format!(
-            "brain:advice:{}:{}",
-            today_ymd(),
-            idx
-        );
-        let p = proposals::upsert_advisory_proposal(
-            conn,
-            proposals::AdvisoryProposalInput {
-                title: title.to_string(),
-                rationale,
-                rationale_detail: Some(
-                    "Créée par Hector. Accepter = prise en charge (aucune écriture automatique)."
-                        .into(),
-                ),
-                domain,
-                nav_target: nav,
-                confidence: confidence.into(),
-                provenance_key: key,
-                impact: json!({ "source": "brain", "hitl": true }),
-            },
-        )?;
-        created.push(p);
     }
-    Ok(created)
+
+    let mut ui_actions = Vec::new();
+    if let Some(arr) = actions.get("uiActions").and_then(|v| v.as_array()) {
+        for item in arr.iter().take(6) {
+            let Some(kind) = item.get("type").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            // Interdit : mutations ledger / envois.
+            if matches!(
+                kind,
+                "postEntry"
+                    | "acceptProposal"
+                    | "dismissProposal"
+                    | "pay"
+                    | "sendDeclaration"
+                    | "sendInvoice"
+            ) {
+                continue;
+            }
+            match kind {
+                "navigate" => {
+                    let nav = item.get("nav").and_then(|v| v.as_str()).unwrap_or("");
+                    if allowed_nav(nav) {
+                        ui_actions.push(nav_action(nav));
+                    }
+                }
+                "recheckImports" => {
+                    if let Ok(inbox) = proposals::hector_recheck_imports(conn) {
+                        let _ = inbox;
+                    }
+                    ui_actions.push(BrainUiAction {
+                        action_type: "recheckImports".into(),
+                        nav: Some("accueil".into()),
+                        dossier_kind: None,
+                        label: Some("Recontrôle imports".into()),
+                        done: true,
+                    });
+                }
+                "prepareDossier" => {
+                    let dk = item
+                        .get("dossierKind")
+                        .or_else(|| item.get("kind"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    match prepare_dossier_now(conn, dk) {
+                        Ok(label) => {
+                            let nav = match dk {
+                                "ca3" | "tva" => "tva",
+                                "social" | "dsn" => "paie",
+                                "closing" | "cloture" => "cloture",
+                                "einvoice" => "einvoice",
+                                _ => "accueil",
+                            };
+                            ui_actions.push(BrainUiAction {
+                                action_type: "prepareDossier".into(),
+                                nav: Some(nav.into()),
+                                dossier_kind: Some(dk.into()),
+                                label: Some(label),
+                                done: true,
+                            });
+                            if allowed_nav(nav) {
+                                ui_actions.push(nav_action(nav));
+                            }
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                "startFolderWatch" => {
+                    ui_actions.push(BrainUiAction {
+                        action_type: "startFolderWatch".into(),
+                        nav: Some("import-docs".into()),
+                        dossier_kind: None,
+                        label: Some("Surveillance dossier".into()),
+                        done: false,
+                    });
+                }
+                "stopFolderWatch" => {
+                    ui_actions.push(BrainUiAction {
+                        action_type: "stopFolderWatch".into(),
+                        nav: None,
+                        dossier_kind: None,
+                        label: Some("Arrêt surveillance".into()),
+                        done: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok((created, ui_actions))
 }
 
 fn call_openai_compatible(
@@ -762,7 +1305,7 @@ fn call_openai_compatible(
     let body = json!({
         "model": settings.api_model,
         "messages": messages,
-        "temperature": 0.3,
+        "temperature": 0.55,
     });
 
     let url = format!(
@@ -812,18 +1355,19 @@ pub fn send_brain_message(
     let ctx = build_workspace_context(conn)?;
     let settings = get_brain_settings(conn)?;
 
-    let (reply_text, mut created, degraded, error) = if settings.has_api_key {
-        match meta_get(conn, META_API_KEY_ENC)? {
-            Some(enc) => match decrypt_secret(conn, &enc) {
-                Ok(key) => {
-                    let history_rows = list_brain_messages(conn, Some(24))?;
-                    let history: Vec<(String, String)> = history_rows
-                        .iter()
-                        .filter(|m| m.id != user_msg.id)
-                        .filter(|m| m.role == "user" || m.role == "assistant")
-                        .map(|m| (m.role.clone(), m.content.clone()))
-                        .collect();
-                    match call_openai_compatible(
+    let history_rows = list_brain_messages(conn, Some(24))?;
+    let history: Vec<(String, String)> = history_rows
+        .iter()
+        .filter(|m| m.id != user_msg.id)
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .map(|m| (m.role.clone(), m.content.clone()))
+        .collect();
+
+    let (reply_text, mut created, mut ui_actions, degraded, error) =
+        if settings.has_api_key {
+            match meta_get(conn, META_API_KEY_ENC)? {
+                Some(enc) => match decrypt_secret(conn, &enc) {
+                    Ok(key) => match call_openai_compatible(
                         &settings,
                         &key,
                         &ctx.summary,
@@ -832,49 +1376,53 @@ pub fn send_brain_message(
                     ) {
                         Ok(raw) => {
                             let (clean, actions) = extract_brain_actions(&raw);
-                            let created = if let Some(a) = actions.as_ref() {
+                            let (created, ui) = if let Some(a) = actions.as_ref() {
                                 apply_brain_actions(conn, a).unwrap_or_default()
                             } else {
-                                Vec::new()
+                                (Vec::new(), Vec::new())
                             };
-                            (clean, created, false, None)
+                            (clean, created, ui, false, None)
                         }
                         Err(e) => {
-                            let (fallback, _) = degraded_reply(conn, text, &ctx);
+                            let (fallback, c, ui) =
+                                degraded_reply(conn, text, &ctx, &history);
                             (
                                 format!(
                                     "{fallback}\n\n(Le fournisseur LLM a échoué : {e})"
                                 ),
-                                Vec::new(),
+                                c,
+                                ui,
                                 true,
                                 Some(e),
                             )
                         }
+                    },
+                    Err(e) => {
+                        let (fallback, c, ui) =
+                            degraded_reply(conn, text, &ctx, &history);
+                        (
+                            format!("{fallback}\n\n(Clé API illisible : {e})"),
+                            c,
+                            ui,
+                            true,
+                            Some(e.to_string()),
+                        )
                     }
+                },
+                None => {
+                    let (t, c, ui) = degraded_reply(conn, text, &ctx, &history);
+                    (t, c, ui, true, None)
                 }
-                Err(e) => {
-                    let (fallback, _) = degraded_reply(conn, text, &ctx);
-                    (
-                        format!("{fallback}\n\n(Clé API illisible : {e})"),
-                        Vec::new(),
-                        true,
-                        Some(e.to_string()),
-                    )
-                }
-            },
-            None => {
-                let (t, c) = degraded_reply(conn, text, &ctx);
-                (t, c, true, None)
             }
-        }
-    } else {
-        let (t, c) = degraded_reply(conn, text, &ctx);
-        (t, c, true, None)
-    };
+        } else {
+            let (t, c, ui) = degraded_reply(conn, text, &ctx, &history);
+            (t, c, ui, true, None)
+        };
 
     let meta = json!({
         "degraded": degraded,
         "createdProposalIds": created.iter().map(|p| p.id).collect::<Vec<_>>(),
+        "uiActions": ui_actions,
         "error": error,
     });
     let assistant = insert_message(conn, "assistant", &reply_text, mode, &meta)?;
@@ -894,6 +1442,7 @@ pub fn send_brain_message(
         context: ctx,
         created_proposals: fresh,
         settings,
+        ui_actions: std::mem::take(&mut ui_actions),
     })
 }
 
@@ -1007,11 +1556,37 @@ mod tests {
 
     #[test]
     fn extract_actions_block() {
-        let raw = "Voici mon conseil.\n\n```brain-actions\n{\"createAdvice\":[{\"title\":\"Préparer CA3\",\"rationale\":\"Échéance proche\",\"domain\":\"deadline\",\"navTarget\":\"tva\"}]}\n```\n";
+        let raw = "Voici mon conseil.\n\n```brain-actions\n{\"createAdvice\":[{\"title\":\"Préparer CA3\",\"rationale\":\"Échéance proche\",\"domain\":\"deadline\",\"navTarget\":\"tva\"}],\"uiActions\":[{\"type\":\"navigate\",\"nav\":\"tva\"}]}\n```\n";
         let (clean, actions) = extract_brain_actions(raw);
         assert!(clean.contains("Voici mon conseil"));
         assert!(!clean.contains("brain-actions"));
-        assert!(actions.unwrap().get("createAdvice").is_some());
+        let a = actions.unwrap();
+        assert!(a.get("createAdvice").is_some());
+        assert!(a.get("uiActions").is_some());
+    }
+
+    #[test]
+    fn degraded_open_import_emits_navigate() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        let r = send_brain_message(&conn, "Ouvre Import docs s’il te plaît", "text").unwrap();
+        assert!(r.degraded);
+        assert!(r
+            .ui_actions
+            .iter()
+            .any(|a| a.action_type == "navigate" && a.nav.as_deref() == Some("import-docs")));
+        assert!(r.assistant_message.content.to_lowercase().contains("import"));
+    }
+
+    #[test]
+    fn degraded_follow_up_uses_history_topic() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        let _ = send_brain_message(&conn, "Parle-moi de la TVA", "text").unwrap();
+        let r = send_brain_message(&conn, "et après ?", "text").unwrap();
+        assert!(r.degraded);
+        let lower = r.assistant_message.content.to_lowercase();
+        assert!(lower.contains("tva") || lower.contains("ca3") || lower.contains("échéance") || lower.contains("echeance") || lower.contains("enchaîner") || lower.contains("enchainer"));
     }
 
     #[test]

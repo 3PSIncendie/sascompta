@@ -1572,7 +1572,9 @@ export function MaSasScreen({
           <div>
             <h2>Hector (chat + vocal)</h2>
             <p className="muted">
-              Fournisseur OpenAI-compatible (base URL + modèle + clé). La clé
+              Dialogue ouvert : réponses fines, actions UI (navigation,
+              dossiers, imports), wake word « bonjour Hector », TTS voix
+              homme. Fournisseur OpenAI-compatible (base URL + modèle + clé). La clé
               est chiffrée dans le workspace (dérivée du mot de passe local) et
               n’est jamais réaffichée. Sans clé : mode local qui oriente vers
               l’inbox — jamais d’écriture / paiement / envoi auto.
@@ -1625,7 +1627,7 @@ export function MaSasScreen({
               disabled={brainBusy}
               onChange={(e) => setBrainTts(e.target.checked)}
             />
-            Lecture vocale des réponses (TTS) par défaut dans Hector
+            Lecture vocale des réponses (TTS voix homme) par défaut dans Hector
           </label>
         </div>
         <div className="btn-row" style={{ marginTop: "0.75rem" }}>

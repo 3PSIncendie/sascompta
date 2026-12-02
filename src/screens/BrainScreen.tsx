@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import {
+  dossierKindToNav,
+  consumePendingHectorWake,
+  HECTOR_WAKE_EVENT,
+  isBrainNavId,
+  notifyHectorCommandListen,
   previewBrainContext,
   previewBrainMessages,
   speechRecognitionAvailable,
@@ -11,7 +16,9 @@ import {
   stopSpeaking,
   type BrainMessage,
   type BrainSettings,
+  type BrainUiAction,
   type BrainWorkspaceContext,
+  type HectorWakeDetail,
 } from "../lib/brain";
 import { isTauriRuntime } from "../lib/updater";
 import type { NavId, WorkspaceInfo } from "../lib/types";
@@ -38,9 +45,15 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   const [ttsOn, setTtsOn] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const listenStopRef = useRef<(() => void) | null>(null);
+  const busyRef = useRef(false);
+  const ttsOnRef = useRef(false);
+  const ttsOkRef = useRef(false);
 
   const sttOk = speechRecognitionAvailable();
   const ttsOk = speechSynthesisAvailable();
+  busyRef.current = busy;
+  ttsOnRef.current = ttsOn;
+  ttsOkRef.current = ttsOk;
 
   useEffect(() => {
     let cancelled = false;
@@ -80,6 +93,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     return () => {
       cancelled = true;
       listenStopRef.current?.();
+      notifyHectorCommandListen(false);
       stopSpeaking();
     };
   }, [workspace.path]);
@@ -88,9 +102,59 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, partial, busy]);
 
+  async function runUiActions(actions: BrainUiAction[] | undefined) {
+    if (!actions?.length) return;
+    const notes: string[] = [];
+    for (const a of actions) {
+      const t = a.type;
+      try {
+        if (t === "navigate" && isBrainNavId(a.nav ?? undefined)) {
+          onNavigate(a.nav as NavId);
+          notes.push(`ouvert « ${a.nav} »`);
+        } else if (t === "recheckImports") {
+          if (!a.done && !(PREVIEW || !isTauriRuntime())) {
+            await api.hectorRecheckImports();
+          }
+          notes.push(a.label ?? "recontrôle imports");
+        } else if (t === "prepareDossier") {
+          const kind = (a.dossierKind ?? "").toLowerCase();
+          if (!a.done && !(PREVIEW || !isTauriRuntime())) {
+            if (kind === "ca3" || kind === "tva") await api.prepareCa3Dossier();
+            else if (kind === "social" || kind === "dsn")
+              await api.prepareSocialDossier();
+            else if (kind === "closing" || kind === "cloture")
+              await api.prepareClosingDossier();
+            else if (kind === "einvoice") await api.prepareEinvoiceDossier();
+          }
+          const nav = dossierKindToNav(kind);
+          if (nav) onNavigate(nav);
+          notes.push(a.label ?? `dossier ${kind || "?"}`);
+        } else if (t === "startFolderWatch") {
+          if (!(PREVIEW || !isTauriRuntime())) {
+            await api.folderWatchStart();
+          }
+          onNavigate("import-docs");
+          notes.push(a.label ?? "surveillance dossier démarrée");
+        } else if (t === "stopFolderWatch") {
+          if (!(PREVIEW || !isTauriRuntime())) {
+            await api.folderWatchStop();
+          }
+          notes.push(a.label ?? "surveillance dossier arrêtée");
+        }
+      } catch (e) {
+        notes.push(`échec ${t}: ${String(e)}`);
+      }
+    }
+    if (notes.length) {
+      setStatus((prev) =>
+        prev ? `${prev} · Actions : ${notes.join(", ")}` : `Actions : ${notes.join(", ")}`,
+      );
+    }
+  }
+
   async function send(text: string, mode: "text" | "voice") {
     const content = text.trim();
-    if (!content || busy) return;
+    if (!content || busyRef.current) return;
     setBusy(true);
     setError(null);
     setStatus(null);
@@ -111,13 +175,21 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           id: Date.now() + 1,
           role: "assistant",
           content:
-            "Aperçu navigateur — configurez une clé API dans Ma SAS → Hector pour des réponses LLM. En local, le mode dégradé oriente vers l’inbox Accueil sans inventer de soldes. Accepter une proposition reste toujours humain ; pour un import, Accepter poste l’écriture (HITL). La purge non-comptable propose d’abord, puis supprime si vous confirmez.",
+            "Aperçu navigateur — je peux répondre et simuler une navigation. Configurez une clé API dans Ma SAS → Hector pour des réponses LLM fines. En local, le mode dégradé oriente et peut ouvrir des écrans ; Accepter une proposition ledger reste toujours humain (HITL).",
           mode,
           meta: { degraded: true },
           createdAt: now,
         };
         setMessages((m) => [...m, user, assistant]);
-        if (ttsOn && ttsOk) speakFrench(assistant.content);
+        const lower = content.toLowerCase();
+        if (lower.includes("import")) {
+          await runUiActions([{ type: "navigate", nav: "import-docs" }]);
+        } else if (lower.includes("tva") || lower.includes("ca3")) {
+          await runUiActions([{ type: "navigate", nav: "tva" }]);
+        } else if (lower.includes("facture") && lower.includes("client")) {
+          await runUiActions([{ type: "navigate", nav: "factures" }]);
+        }
+        if (ttsOnRef.current && ttsOkRef.current) speakFrench(assistant.content);
         return;
       }
       const result = await api.sendBrainMessage(content, mode);
@@ -140,10 +212,13 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         );
       } else if (result.degraded) {
         setStatus(
-          "Mode local (sans LLM ou fournisseur indisponible) — orientation uniquement.",
+          "Mode local (sans LLM ou fournisseur indisponible) — dialogue d’orientation + actions UI sûres.",
         );
       }
-      if (ttsOn && ttsOk) speakFrench(result.assistantMessage.content);
+      await runUiActions(result.uiActions);
+      if (ttsOnRef.current && ttsOkRef.current && !listening) {
+        speakFrench(result.assistantMessage.content);
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -151,44 +226,87 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     }
   }
 
-  function toggleListen() {
-    if (listening) {
-      listenStopRef.current?.();
-      listenStopRef.current = null;
-      setListening(false);
-      return;
-    }
+  function stopListen() {
+    listenStopRef.current?.();
+    listenStopRef.current = null;
+    setListening(false);
+    notifyHectorCommandListen(false);
+  }
+
+  function beginListen(seedPartial?: string) {
     if (!sttOk) {
       setError(
         "Reconnaissance vocale indisponible (Web Speech). Utilisez la saisie écrite.",
       );
       return;
     }
+    if (busyRef.current) return;
+    stopSpeaking();
+    stopListen();
     setError(null);
-    setPartial("");
+    setPartial(seedPartial ?? "");
+    setStatus("Je vous écoute — parlez jusqu’à la fin de votre phrase…");
+    notifyHectorCommandListen(true);
     const handle = startSpeechRecognition({
       onPartial: (t) => setPartial(t),
       onFinal: (t) => {
-        setListening(false);
         listenStopRef.current = null;
+        setListening(false);
+        notifyHectorCommandListen(false);
         setPartial("");
+        setStatus(null);
         void send(t, "voice");
       },
       onError: (msg) => {
-        setListening(false);
         listenStopRef.current = null;
+        setListening(false);
+        notifyHectorCommandListen(false);
         setError(msg);
       },
       onEnd: () => {
-        setListening(false);
         listenStopRef.current = null;
+        setListening(false);
+        notifyHectorCommandListen(false);
       },
     });
     if (handle) {
       listenStopRef.current = handle.stop;
       setListening(true);
+    } else {
+      notifyHectorCommandListen(false);
     }
   }
+
+  function toggleListen() {
+    if (listening) {
+      stopListen();
+      setPartial("");
+      setStatus(null);
+      return;
+    }
+    beginListen();
+  }
+
+  // Wake word global → ouvrir Hector + écouter / envoyer le reste de phrase.
+  useEffect(() => {
+    function handleWake(remainderRaw: string) {
+      const remainder = remainderRaw.trim();
+      stopSpeaking();
+      if (remainder) void send(remainder, "voice");
+      else beginListen();
+    }
+    function onWake(ev: Event) {
+      const detail = (ev as CustomEvent<HectorWakeDetail>).detail;
+      // Consomme la file même si l’écran était déjà ouvert.
+      consumePendingHectorWake();
+      handleWake(detail?.remainder ?? "");
+    }
+    const pending = consumePendingHectorWake();
+    if (pending) handleWake(pending.remainder ?? "");
+    window.addEventListener(HECTOR_WAKE_EVENT, onWake);
+    return () => window.removeEventListener(HECTOR_WAKE_EVENT, onWake);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- wake handler uses stable helpers
+  }, []);
 
   async function clearHistory() {
     if (busy) return;
@@ -250,11 +368,13 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             <p className="eyebrow">Hector</p>
             <h1>Parler à Hector</h1>
             <p className="muted">
-              {org} · exercice {workspace.fiscalYear.label} · explique et
-              propose — ne poste jamais seul
+              {org} · exercice {workspace.fiscalYear.label} · dialogue ouvert —
+              explique, exécute l’UI, ne poste jamais seul
               {settings?.hasApiKey
                 ? ` · LLM ${settings.apiModel}`
                 : " · mode local (sans clé API)"}
+              {" · "}
+              dites « bonjour Hector » à tout moment
             </p>
           </div>
           <div className="brain-head-actions">
@@ -362,7 +482,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             rows={2}
             value={draft}
             disabled={busy || listening}
-            placeholder="Ex. Que dois-je traiter avant la CA3 ? Explique la proposition d’import…"
+            placeholder="Ex. Que dois-je vérifier avant la CA3 ? Ouvre Import docs… (ou dites bonjour Hector)"
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -382,7 +502,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
                   if (!e.target.checked) stopSpeaking();
                 }}
               />
-              Lire les réponses
+              Lire les réponses (voix homme)
               {!ttsOk ? " (indisponible)" : ""}
             </label>
             <button
@@ -394,7 +514,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
                 sttOk
                   ? listening
                     ? "Arrêter l’écoute"
-                    : "Parler (français)"
+                    : "Parler (français) — envoi après silence"
                   : "STT indisponible"
               }
             >
