@@ -931,15 +931,25 @@ pub fn import_anthropic_cli_credentials(
     let hint = mask_secret(&found.secret);
     let source_label = found.source_label.clone();
     let auth_kind = found.auth_kind.to_string();
+    // Toujours forcer Messages API Anthropic + modèle Claude — purge
+    // leftovers OpenAI / gpt-*-mini éventuellement encore en meta.
     let settings = db::brain::set_brain_settings(
         conn,
         &BrainSettingsInput {
-            api_base: Some("https://api.anthropic.com/v1".into()),
-            api_model: None,
+            api_base: Some(db::brain::DEFAULT_API_BASE.into()),
+            api_model: Some(db::brain::DEFAULT_MODEL.into()),
             api_key: Some(found.secret),
             tts_enabled: None,
         },
     )?;
+    debug_assert!(
+        settings.api_base.contains("anthropic"),
+        "import Claude doit pointer api.anthropic.com"
+    );
+    debug_assert!(
+        settings.api_model.starts_with("claude-"),
+        "import Claude ne doit pas laisser gpt-*"
+    );
     Ok(AnthropicCliImportResult {
         settings,
         source_label,
@@ -1207,10 +1217,34 @@ mod tests {
         env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join("y"));
 
         let (_dir, conn) = open_test();
+        // Leftovers OpenAI pré-existants (bug utilisateur : detect/import
+        // laissait gpt-mini + api.openai.com).
+        db::brain::set_brain_settings(
+            &conn,
+            &crate::models::BrainSettingsInput {
+                api_base: Some("https://api.openai.com/v1".into()),
+                api_model: Some("gpt-4o-mini".into()),
+                api_key: None,
+                tts_enabled: None,
+            },
+        )
+        .unwrap();
+
         let r = import_anthropic_cli_credentials(&conn, true).unwrap();
         assert!(r.settings.has_api_key);
         assert!(r.hint.ends_with("ZZZZ"));
         assert!(!r.hint.contains("importme"));
+        assert!(
+            r.settings.api_base.contains("anthropic.com"),
+            "import doit remplacer OpenAI base_url : {}",
+            r.settings.api_base
+        );
+        assert!(
+            r.settings.api_model.starts_with("claude-"),
+            "import doit remplacer gpt-mini : {}",
+            r.settings.api_model
+        );
+        assert!(!r.settings.api_model.contains("gpt"));
 
         env::remove_var("ANTHROPIC_API_KEY");
         env::remove_var("ANTHROPIC_CONFIG_DIR");

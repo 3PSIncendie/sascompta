@@ -10,8 +10,14 @@ import {
   type AutonomyLevel,
 } from "../lib/proposals";
 import {
+  applyClaudeProviderDefaults,
+  brainProviderFromBase,
+  coerceClaudeSettings,
   DEFAULT_BRAIN_SETTINGS,
+  looksLikeAnthropicKey,
+  OPENAI_COMPAT_DEFAULTS,
   type AnthropicCliDetectResult,
+  type BrainLlmProvider,
   type BrainSettings,
 } from "../lib/brain";
 import { api } from "../lib/api";
@@ -253,6 +259,25 @@ export function MaSasScreen({
     null,
   );
   const [cliBusy, setCliBusy] = useState(false);
+  const brainProvider: BrainLlmProvider = brainProviderFromBase(brainApiBase);
+
+  function applyProviderToForm(provider: BrainLlmProvider) {
+    if (provider === "claude") {
+      const next = applyClaudeProviderDefaults({
+        apiBase: brainApiBase,
+        apiModel: brainApiModel,
+      });
+      setBrainApiBase(next.apiBase);
+      setBrainApiModel(next.apiModel);
+      return;
+    }
+    setBrainApiBase(OPENAI_COMPAT_DEFAULTS.apiBase);
+    setBrainApiModel(
+      brainApiModel.trim().toLowerCase().startsWith("gpt-")
+        ? brainApiModel.trim()
+        : OPENAI_COMPAT_DEFAULTS.apiModel,
+    );
+  }
 
   useEffect(() => {
     if (editing) return;
@@ -379,7 +404,21 @@ export function MaSasScreen({
       }
       const result = await api.detectAnthropicCliCredentials();
       setCliDetect(result);
-      setBrainStatus(result.message);
+      if (result.found) {
+        // Détecter Claude = basculer immédiatement l’UI hors leftovers OpenAI
+        // (base_url + modèle) ; l’import vault reste HITL ensuite.
+        const next = applyClaudeProviderDefaults({
+          apiBase: brainApiBase,
+          apiModel: brainApiModel,
+        });
+        setBrainApiBase(next.apiBase);
+        setBrainApiModel(next.apiModel);
+        setBrainStatus(
+          `${result.message} — endpoint Claude appliqué (${next.apiBase} · ${next.apiModel}). Importez dans le vault pour activer.`,
+        );
+      } else {
+        setBrainStatus(result.message);
+      }
     } catch (e) {
       setBrainError(String(e));
     } finally {
@@ -428,7 +467,7 @@ export function MaSasScreen({
           : prev,
       );
       setBrainStatus(
-        `Hector : credential importé depuis ${imported.sourceLabel} (${imported.hint}), chiffré dans le workspace.`,
+        `Hector : credential importé depuis ${imported.sourceLabel} (${imported.hint}) — ${imported.settings.apiBase} · ${imported.settings.apiModel}, chiffré dans le workspace.`,
       );
     } catch (e) {
       setBrainError(String(e));
@@ -442,23 +481,36 @@ export function MaSasScreen({
     setBrainError(null);
     setBrainStatus(null);
     try {
-      const input = {
+      const keyTrim = brainApiKey.trim();
+      const coerced = coerceClaudeSettings({
         apiBase: brainApiBase.trim() || DEFAULT_BRAIN_SETTINGS.apiBase,
         apiModel: brainApiModel.trim() || DEFAULT_BRAIN_SETTINGS.apiModel,
+        apiKey: opts?.clearKey ? null : keyTrim || null,
+        force:
+          !opts?.clearKey &&
+          (looksLikeAnthropicKey(keyTrim) ||
+            brainProvider === "claude" ||
+            brainSettings.hasApiKey),
+      });
+      const input = {
+        apiBase: coerced.apiBase,
+        apiModel: coerced.apiModel,
         ttsEnabled: brainTts,
         apiKey: opts?.clearKey
           ? ""
-          : brainApiKey.trim()
-            ? brainApiKey.trim()
+          : keyTrim
+            ? keyTrim
             : undefined,
       };
+      setBrainApiBase(input.apiBase);
+      setBrainApiModel(input.apiModel);
       if (isPreview || !isTauriRuntime()) {
         const next = {
           apiBase: input.apiBase,
           apiModel: input.apiModel,
           hasApiKey: opts?.clearKey
             ? false
-            : Boolean(brainApiKey.trim()) || brainSettings.hasApiKey,
+            : Boolean(keyTrim) || brainSettings.hasApiKey,
           ttsEnabled: brainTts,
         };
         setBrainSettings(next);
@@ -2001,14 +2053,14 @@ export function MaSasScreen({
               dossiers, imports), wake word « bonjour Hector », TTS voix
               homme. Branchez Claude via la CLI Anthropic locale (
               <code>ant auth login</code> / <code>claude</code> /{" "}
-              <code>ANTHROPIC_API_KEY</code>) — détection puis confirmation
-              avant écriture chiffrée dans le vault — ou collez une clé
-              manuellement. Jamais réaffichée. Une clé{" "}
-              <code>sk-ant-…</code> bascule automatiquement vers l’API
-              Anthropic. Sans clé : mode local qui oriente vers l’inbox —
-              jamais d’écriture / paiement / envoi auto. Base URL / modèle
-              restent modifiables (Claude par défaut ; autre fournisseur
-              OpenAI-compatible possible).
+              <code>ANTHROPIC_API_KEY</code>) — <strong>Détecter</strong>{" "}
+              bascule tout de suite base URL + modèle hors OpenAI / gpt-mini ;
+              <strong> Importer</strong> écrit le credential chiffré (HITL).
+              Clé <code>sk-ant-…</code> (API ou OAuth) → Messages API
+              Anthropic (<code>x-api-key</code> ou Bearer), jamais
+              chat/completions OpenAI. Sans clé : mode local inbox — jamais
+              d’écriture / paiement / envoi auto. Le sélecteur Fournisseur
+              force Claude ou un endpoint OpenAI-compatible.
             </p>
           </div>
         </header>
@@ -2073,6 +2125,26 @@ export function MaSasScreen({
         </div>
         <div className="form-grid">
           <label>
+            Fournisseur LLM
+            <select
+              value={brainProvider}
+              disabled={brainBusy || cliBusy}
+              onChange={(e) => {
+                const v = e.target.value === "openai" ? "openai" : "claude";
+                applyProviderToForm(v);
+              }}
+              aria-label="Fournisseur LLM Hector"
+            >
+              <option value="claude">Claude (Anthropic Messages API)</option>
+              <option value="openai">OpenAI-compatible (chat/completions)</option>
+            </select>
+            <span className="muted" style={{ display: "block", marginTop: 4 }}>
+              {brainProvider === "claude"
+                ? `Actif : ${brainApiBase} · ${brainApiModel}`
+                : `Actif : ${brainApiBase} · ${brainApiModel} — pas Claude`}
+            </span>
+          </label>
+          <label>
             Clé API Claude (Anthropic){" "}
             {brainSettings.hasApiKey ? (
               <span className="muted">— configurée (masquée)</span>
@@ -2083,7 +2155,18 @@ export function MaSasScreen({
               type="password"
               autoComplete="off"
               value={brainApiKey}
-              onChange={(e) => setBrainApiKey(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setBrainApiKey(v);
+                if (looksLikeAnthropicKey(v)) {
+                  const next = applyClaudeProviderDefaults({
+                    apiBase: brainApiBase,
+                    apiModel: brainApiModel,
+                  });
+                  setBrainApiBase(next.apiBase);
+                  setBrainApiModel(next.apiModel);
+                }
+              }}
               placeholder={
                 brainSettings.hasApiKey
                   ? "•••••••• (inchangée — laisser vide pour conserver)"

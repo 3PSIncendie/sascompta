@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyClaudeProviderDefaults,
+  brainProviderFromBase,
+  coerceClaudeSettings,
   DEFAULT_BRAIN_SETTINGS,
+  isAnthropicBase,
+  isOpenAiLeftoverBase,
+  isOpenAiLeftoverModel,
+  looksLikeAnthropicKey,
   matchHectorWakeWord,
   normalizeSpeechText,
+  OPENAI_COMPAT_DEFAULTS,
   pickFrenchMaleVoice,
   previewBrainContext,
   previewBrainMessages,
@@ -32,6 +40,39 @@ describe("brain helpers", () => {
     expect(DEFAULT_BRAIN_SETTINGS.apiBase).toContain("anthropic.com");
     expect(DEFAULT_BRAIN_SETTINGS.apiModel).toMatch(/^claude-/);
     expect(DEFAULT_BRAIN_SETTINGS.hasApiKey).toBe(false);
+    expect(DEFAULT_BRAIN_SETTINGS.apiBase).not.toContain("openai");
+    expect(DEFAULT_BRAIN_SETTINGS.apiModel).not.toMatch(/^gpt-/);
+  });
+
+  it("detects OpenAI leftovers vs Claude endpoint", () => {
+    expect(isAnthropicBase("https://api.anthropic.com/v1")).toBe(true);
+    expect(isOpenAiLeftoverBase("https://api.openai.com/v1")).toBe(true);
+    expect(isOpenAiLeftoverModel("gpt-4o-mini")).toBe(true);
+    expect(isOpenAiLeftoverModel("claude-sonnet-5-5")).toBe(false);
+    expect(looksLikeAnthropicKey("sk-ant-api03-x")).toBe(true);
+    expect(looksLikeAnthropicKey("sk-ant-oat01-y")).toBe(true);
+    expect(looksLikeAnthropicKey("sk-proj-openai")).toBe(false);
+    expect(brainProviderFromBase("https://api.openai.com/v1")).toBe("openai");
+    expect(brainProviderFromBase(DEFAULT_BRAIN_SETTINGS.apiBase)).toBe("claude");
+  });
+
+  it("applyClaudeProviderDefaults purges gpt-mini + openai base", () => {
+    const next = applyClaudeProviderDefaults({
+      apiBase: OPENAI_COMPAT_DEFAULTS.apiBase,
+      apiModel: OPENAI_COMPAT_DEFAULTS.apiModel,
+    });
+    expect(next.apiBase).toBe(DEFAULT_BRAIN_SETTINGS.apiBase);
+    expect(next.apiModel).toBe(DEFAULT_BRAIN_SETTINGS.apiModel);
+  });
+
+  it("coerceClaudeSettings forces Claude when sk-ant key present", () => {
+    const next = coerceClaudeSettings({
+      apiBase: "https://api.openai.com/v1",
+      apiModel: "gpt-4o-mini",
+      apiKey: "sk-ant-api03-secret",
+    });
+    expect(next.apiBase).toContain("anthropic.com");
+    expect(next.apiModel).toMatch(/^claude-/);
   });
 
   it("Anthropic CLI detect/import types stay secret-free", async () => {
