@@ -550,6 +550,50 @@ export interface OrganismSendJournalEntry {
   createdAt: string;
 }
 
+export interface DsnDepositProfile {
+  organizationId: number;
+  provider: string | null;
+  /** `local_stub` | `partner_outbox` */
+  connectorMode: string;
+  outboxDir: string | null;
+  techId: string | null;
+  partnerRef: string | null;
+}
+
+export interface UpdateDsnDepositProfileInput {
+  provider?: string | null;
+  connectorMode?: string | null;
+  outboxDir?: string | null;
+  techId?: string | null;
+  partnerRef?: string | null;
+}
+
+export interface DsnDepositRun {
+  id: number;
+  dossierId: number;
+  periodKey: string;
+  status: string;
+  mode: string;
+  payloadPath: string | null;
+  exportRunId: number | null;
+  summary: string | null;
+  hitlConfirmed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DsnDepositSubmitInput {
+  dossierId: number;
+  hitlConfirmed: boolean;
+}
+
+export interface DsnDepositRecordResultInput {
+  runId: number;
+  outcome: "accepted" | "refused" | string;
+  hitlConfirmed: boolean;
+  note?: string | null;
+}
+
 export interface TvaEdiProfile {
   organizationId: number;
   provider: string | null;

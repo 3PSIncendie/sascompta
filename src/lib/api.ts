@@ -18,10 +18,15 @@ import type {
   OrganismSendJournalEntry,
   PdpRecordResultInput,
   PdpSubmitInput,
+  DsnDepositProfile,
+  DsnDepositRecordResultInput,
+  DsnDepositRun,
+  DsnDepositSubmitInput,
   TvaEdiProfile,
   TvaEdiRecordResultInput,
   TvaEdiRun,
   TvaEdiSubmitInput,
+  UpdateDsnDepositProfileInput,
   UpdateTvaEdiProfileInput,
   CreateLeaveRequestInput,
   CreateFactoringInput,
@@ -373,6 +378,15 @@ export const api = {
     invoke<TvaEdiRun>("tva_edi_submit", { input }),
   tvaEdiRecordResult: (input: TvaEdiRecordResultInput) =>
     invoke<TvaEdiRun>("tva_edi_record_result", { input }),
+  getDsnDepositProfile: () =>
+    invoke<DsnDepositProfile>("get_dsn_deposit_profile"),
+  updateDsnDepositProfile: (input: UpdateDsnDepositProfileInput) =>
+    invoke<DsnDepositProfile>("update_dsn_deposit_profile", { input }),
+  listDsnDepositRuns: () => invoke<DsnDepositRun[]>("list_dsn_deposit_runs"),
+  dsnDepositSubmit: (input: DsnDepositSubmitInput) =>
+    invoke<DsnDepositRun>("dsn_deposit_submit", { input }),
+  dsnDepositRecordResult: (input: DsnDepositRecordResultInput) =>
+    invoke<DsnDepositRun>("dsn_deposit_record_result", { input }),
   listEreportingBatches: () =>
     invoke<EreportingBatch[]>("list_ereporting_batches"),
   buildEreportingBatch: (input: CreateEreportingBatchInput) =>

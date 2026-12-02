@@ -17,7 +17,10 @@ import {
 import { previewPayslips, previewSocialRates } from "../modules/hr/preview";
 import type {
   DeclarationDossier,
+  DsnDepositProfile,
+  DsnDepositRun,
   DsnExportRun,
+  OrganismSendJournalEntry,
   Payslip,
   SocialRateTable,
 } from "../lib/types";
@@ -37,6 +40,9 @@ export function PayrollScreen() {
   const [busy, setBusy] = useState(false);
   const [dsn, setDsn] = useState<DsnExportRun | null>(null);
   const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
+  const [dsnProfile, setDsnProfile] = useState<DsnDepositProfile | null>(null);
+  const [dsnRuns, setDsnRuns] = useState<DsnDepositRun[]>([]);
+  const [dsnJournal, setDsnJournal] = useState<OrganismSendJournalEntry[]>([]);
 
   const [rateForm, setRateForm] = useState({
     validFrom: "2026-01-01",
@@ -47,6 +53,34 @@ export function PayrollScreen() {
 
   const selected = payslips.find((p) => p.id === selectedId) ?? null;
 
+  async function refreshConnector() {
+    if (PREVIEW || !isTauriRuntime()) {
+      setDsnProfile({
+        organizationId: 1,
+        provider: "StubDSN (aperçu)",
+        connectorMode: "local_stub",
+        outboxDir: null,
+        techId: "DSN-DEMO",
+        partnerRef: null,
+      });
+      setDsnRuns([]);
+      setDsnJournal([]);
+      return;
+    }
+    try {
+      const [p, runs, journal] = await Promise.all([
+        api.getDsnDepositProfile(),
+        api.listDsnDepositRuns(),
+        api.listOrganismSendJournal("dsn"),
+      ]);
+      setDsnProfile(p);
+      setDsnRuns(runs);
+      setDsnJournal(journal);
+    } catch {
+      /* connecteur optionnel */
+    }
+  }
+
   async function refresh() {
     setError(null);
     if (PREVIEW || !isTauriRuntime()) {
@@ -54,6 +88,7 @@ export function PayrollScreen() {
       setPayslips(slips);
       setRates(previewSocialRates());
       if (selectedId == null && slips[0]) setSelectedId(slips[0].id);
+      await refreshConnector();
       return;
     }
     try {
@@ -66,6 +101,7 @@ export function PayrollScreen() {
       if (slips.length && !slips.some((p) => p.id === selectedId)) {
         setSelectedId(slips[0]?.id ?? null);
       }
+      await refreshConnector();
     } catch (e) {
       setError(String(e));
     }
@@ -111,8 +147,69 @@ export function PayrollScreen() {
     try {
       const d = await api.refreshSocialDossier(dossier.periodKey);
       setDossier(d);
+      await refreshConnector();
     } catch (e) {
       setError(String(e));
+    }
+  }
+
+  async function onDsnDepositSubmit() {
+    if (!dossier) return;
+    const mode = dsnProfile?.connectorMode || "local_stub";
+    const ok = window.confirm(
+      mode === "partner_outbox"
+        ? "Confirmer le dépôt HITL DSN vers l’outbox partenaire ? Aucun appel réseau."
+        : "Confirmer la simulation dépôt DSN (local_stub) ? Aucun dépôt net-entreprises réel.",
+    );
+    if (!ok) return;
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus("Connecteur DSN (aperçu) — aucun réseau.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const run = await api.dsnDepositSubmit({
+        dossierId: dossier.id,
+        hitlConfirmed: true,
+      });
+      setStatus(run.summary ?? "Dépôt DSN enregistré");
+      await refreshConnector();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDsnDepositResult(
+    runId: number,
+    outcome: "accepted" | "refused",
+  ) {
+    const ok = window.confirm(
+      outcome === "accepted"
+        ? "Enregistrer l’acceptation partenaire DSN (HITL) ?"
+        : "Enregistrer le refus partenaire DSN (HITL) ?",
+    );
+    if (!ok) return;
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(`Résultat DSN ${outcome} (aperçu).`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const run = await api.dsnDepositRecordResult({
+        runId,
+        outcome,
+        hitlConfirmed: true,
+      });
+      setStatus(run.summary ?? "Résultat DSN enregistré");
+      await refreshConnector();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -242,8 +339,8 @@ export function PayrollScreen() {
             <h1>Paie</h1>
             <p>
               Bulletins simplifiés (brut, cotisations agrégées, net), charges,
-              écritures OD en brouillon. Export DSN-oriented assisté — pas un
-              dépôt net-entreprises.
+              écritures OD en brouillon.             Export DSN-oriented + connecteur dépôt HITL (Phase D4) — aucun
+              appel net-entreprises automatique.
             </p>
           </div>
         </header>
@@ -262,8 +359,12 @@ export function PayrollScreen() {
             </span>
           </strong>
           <p className="hint">
-            Préparé localement — export DSN-oriented = HITL ; aucun dépôt
-            automatique.
+            Préparé localement — dépôt connecteur = confirmation HITL.
+            {dsnProfile
+              ? ` Mode ${dsnProfile.connectorMode}${
+                  dsnProfile.provider ? ` · ${dsnProfile.provider}` : ""
+                }.`
+              : " Configurez le connecteur DSN dans Ma SAS."}
           </p>
           <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
             {dossier.checklist.map((it) => (
@@ -284,6 +385,16 @@ export function PayrollScreen() {
               {diffLabel}
             </p>
           )}
+          {dsnRuns.find((r) => r.dossierId === dossier.id) && (
+            <p className="hint" style={{ marginTop: "0.5rem" }}>
+              {(() => {
+                const run = dsnRuns.find((r) => r.dossierId === dossier.id)!;
+                return `Dépôt DSN #${run.id} · ${run.status}${
+                  run.summary ? ` — ${run.summary}` : ""
+                }`;
+              })()}
+            </p>
+          )}
           <div className="btn-row" style={{ marginTop: "0.5rem" }}>
             <button
               type="button"
@@ -292,6 +403,47 @@ export function PayrollScreen() {
             >
               Rafraîchir le dossier
             </button>
+            {(() => {
+              const run = dsnRuns.find((r) => r.dossierId === dossier.id);
+              if (
+                dossier.status === "prepared" &&
+                (!run || run.status === "refused" || run.status === "error")
+              ) {
+                return (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void onDsnDepositSubmit()}
+                  >
+                    Déposer DSN
+                  </button>
+                );
+              }
+              if (run?.status === "sent") {
+                return (
+                  <>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() => void onDsnDepositResult(run.id, "accepted")}
+                    >
+                      Accepté
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() => void onDsnDepositResult(run.id, "refused")}
+                    >
+                      Refusé
+                    </button>
+                  </>
+                );
+              }
+              return null;
+            })()}
             <button
               type="button"
               className="ghost"
@@ -522,8 +674,8 @@ export function PayrollScreen() {
           <h2>DSN-oriented</h2>
           <p>
             Fichier plat CSV aligné sur les champs clés + checklist de
-            contrôles. Le dépôt légal (norme DSN, authentification
-            net-entreprises) reste hors MVP — jalons M10/M11.
+            contrôles. Le dépôt réseau passe par le connecteur HITL (dossier
+            social) — aucun appel net-entreprises automatique.
           </p>
           {checklist.length > 0 && (
             <ul>
@@ -536,6 +688,49 @@ export function PayrollScreen() {
           )}
         </section>
       </div>
+
+      <section className="panel">
+        <h2>Journal envois DSN</h2>
+        <p className="muted small">
+          Audit trail L3 — soumissions / ack / refus HITL (channel dsn).
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Id</th>
+                <th>Action</th>
+                <th>Réf.</th>
+                <th>Statut</th>
+                <th>HITL</th>
+                <th>Quand</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dsnJournal.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="muted">
+                    Aucun dépôt DSN journalisé.
+                  </td>
+                </tr>
+              ) : (
+                dsnJournal.slice(0, 30).map((j) => (
+                  <tr key={j.id}>
+                    <td>#{j.id}</td>
+                    <td>{j.action}</td>
+                    <td>
+                      {j.refKind} #{j.refId}
+                    </td>
+                    <td>{j.status}</td>
+                    <td>{j.hitlConfirmed ? "oui" : "non"}</td>
+                    <td className="small">{j.createdAt}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </PageChrome>
   );
 }

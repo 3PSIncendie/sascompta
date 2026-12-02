@@ -30,6 +30,7 @@ import {
 } from "../modules/billing/sequences";
 import type {
   DocumentSequenceInfo,
+  DsnDepositProfile,
   EinvoicePartyProfile,
   TvaEdiProfile,
   UpdateOrganizationInput,
@@ -191,6 +192,15 @@ export function MaSasScreen({
   const [tvaEdiTechId, setTvaEdiTechId] = useState("");
   const [tvaEdiPartnerRef, setTvaEdiPartnerRef] = useState("");
   const [tvaEdiStatus, setTvaEdiStatus] = useState<string | null>(null);
+  const [dsnDepProfile, setDsnDepProfile] = useState<DsnDepositProfile | null>(
+    null,
+  );
+  const [dsnDepProvider, setDsnDepProvider] = useState("");
+  const [dsnDepMode, setDsnDepMode] = useState("local_stub");
+  const [dsnDepOutbox, setDsnDepOutbox] = useState("");
+  const [dsnDepTechId, setDsnDepTechId] = useState("");
+  const [dsnDepPartnerRef, setDsnDepPartnerRef] = useState("");
+  const [dsnDepStatus, setDsnDepStatus] = useState<string | null>(null);
   const [sequences, setSequences] = useState<DocumentSequenceInfo[]>([]);
   const [seqDrafts, setSeqDrafts] = useState<Record<string, string>>({});
   const [seqStatus, setSeqStatus] = useState<string | null>(null);
@@ -384,6 +394,19 @@ export function MaSasScreen({
         setTvaEdiOutbox("");
         setTvaEdiTechId("EDI-DEMO");
         setTvaEdiPartnerRef("");
+        setDsnDepProfile({
+          organizationId: 1,
+          provider: "StubDSN (aperçu)",
+          connectorMode: "local_stub",
+          outboxDir: null,
+          techId: "DSN-DEMO",
+          partnerRef: null,
+        });
+        setDsnDepProvider("StubDSN (aperçu)");
+        setDsnDepMode("local_stub");
+        setDsnDepOutbox("");
+        setDsnDepTechId("DSN-DEMO");
+        setDsnDepPartnerRef("");
         applySequences(previewDocumentSequences(fy.label));
         return;
       }
@@ -413,6 +436,17 @@ export function MaSasScreen({
         setTvaEdiPartnerRef(tp.partnerRef ?? "");
       } catch {
         /* profil TVA EDI optionnel */
+      }
+      try {
+        const dp = await api.getDsnDepositProfile();
+        setDsnDepProfile(dp);
+        setDsnDepProvider(dp.provider ?? "");
+        setDsnDepMode(dp.connectorMode || "local_stub");
+        setDsnDepOutbox(dp.outboxDir ?? "");
+        setDsnDepTechId(dp.techId ?? "");
+        setDsnDepPartnerRef(dp.partnerRef ?? "");
+      } catch {
+        /* profil DSN optionnel */
       }
       try {
         applySequences(await api.listDocumentSequences());
@@ -556,6 +590,42 @@ export function MaSasScreen({
       });
       setTvaEdiProfile(p);
       setTvaEdiStatus("Profil connecteur TVA EDI enregistré.");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveDsnDepositProfile() {
+    setDsnDepStatus(null);
+    if (isPreview || !isTauriRuntime()) {
+      setDsnDepStatus("Profil DSN dépôt mis à jour (aperçu).");
+      setDsnDepProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              provider: dsnDepProvider.trim() || null,
+              connectorMode: dsnDepMode,
+              outboxDir: dsnDepOutbox.trim() || null,
+              techId: dsnDepTechId.trim() || null,
+              partnerRef: dsnDepPartnerRef.trim() || null,
+            }
+          : prev,
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      const p = await api.updateDsnDepositProfile({
+        provider: dsnDepProvider.trim() || null,
+        connectorMode: dsnDepMode,
+        outboxDir: dsnDepOutbox.trim() || null,
+        techId: dsnDepTechId.trim() || null,
+        partnerRef: dsnDepPartnerRef.trim() || null,
+      });
+      setDsnDepProfile(p);
+      setDsnDepStatus("Profil connecteur DSN dépôt enregistré.");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1387,6 +1457,77 @@ export function MaSasScreen({
             onClick={() => void saveTvaEdiProfile()}
           >
             Enregistrer connecteur TVA EDI
+          </button>
+        </div>
+      </div>
+
+      <div className="panel" aria-label="Connecteur DSN dépôt">
+        <header className="page-head">
+          <div>
+            <h2>Connecteur DSN / dépôt social</h2>
+            <p className="muted">
+              Phase D4 — dépôt depuis dossier social (
+              {dsnDepProfile?.connectorMode || "local_stub"}). Aucun HTTP vers
+              net-entreprises ; envoi = confirmation HITL depuis Paie.
+            </p>
+          </div>
+        </header>
+        {dsnDepStatus && <div className="ok-banner">{dsnDepStatus}</div>}
+        <div className="form-grid">
+          <label>
+            Opérateur / partenaire dépôt
+            <input
+              value={dsnDepProvider}
+              onChange={(e) => setDsnDepProvider(e.target.value)}
+              placeholder="Nom commercial / partenaire"
+            />
+          </label>
+          <label>
+            Mode connecteur
+            <select
+              value={dsnDepMode}
+              onChange={(e) => setDsnDepMode(e.target.value)}
+            >
+              <option value="local_stub">local_stub (ack simulé)</option>
+              <option value="partner_outbox">
+                partner_outbox (paquet JSON+CSV)
+              </option>
+            </select>
+          </label>
+          <label>
+            Dossier outbox partenaire
+            <input
+              value={dsnDepOutbox}
+              onChange={(e) => setDsnDepOutbox(e.target.value)}
+              placeholder="/chemin/local/outbox-dsn"
+              disabled={dsnDepMode !== "partner_outbox"}
+            />
+          </label>
+          <label>
+            Identifiant technique
+            <input
+              value={dsnDepTechId}
+              onChange={(e) => setDsnDepTechId(e.target.value)}
+              placeholder="Réf. technique déclarant"
+            />
+          </label>
+          <label>
+            Référence partenaire
+            <input
+              value={dsnDepPartnerRef}
+              onChange={(e) => setDsnDepPartnerRef(e.target.value)}
+              placeholder="Optionnel"
+            />
+          </label>
+        </div>
+        <div className="btn-row" style={{ marginTop: "0.75rem" }}>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy}
+            onClick={() => void saveDsnDepositProfile()}
+          >
+            Enregistrer connecteur DSN
           </button>
         </div>
       </div>

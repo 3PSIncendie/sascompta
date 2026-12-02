@@ -1129,6 +1129,61 @@ pub struct UpdateEinvoiceProfileInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DsnDepositProfile {
+    pub organization_id: i64,
+    pub provider: Option<String>,
+    /// `local_stub` | `partner_outbox`
+    pub connector_mode: String,
+    pub outbox_dir: Option<String>,
+    pub tech_id: Option<String>,
+    pub partner_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDsnDepositProfileInput {
+    pub provider: Option<String>,
+    pub connector_mode: Option<String>,
+    pub outbox_dir: Option<String>,
+    pub tech_id: Option<String>,
+    pub partner_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DsnDepositRun {
+    pub id: i64,
+    pub dossier_id: i64,
+    pub period_key: String,
+    pub status: String,
+    pub mode: String,
+    pub payload_path: Option<String>,
+    pub export_run_id: Option<i64>,
+    pub summary: Option<String>,
+    pub hitl_confirmed: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DsnDepositSubmitInput {
+    pub dossier_id: i64,
+    pub hitl_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DsnDepositRecordResultInput {
+    pub run_id: i64,
+    /// `accepted` | `refused`
+    pub outcome: String,
+    pub hitl_confirmed: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TvaEdiProfile {
     pub organization_id: i64,
     pub provider: Option<String>,

@@ -1165,6 +1165,48 @@ pub fn tva_edi_record_result(
 }
 
 #[tauri::command]
+pub fn get_dsn_deposit_profile(
+    state: State<'_, AppState>,
+) -> Result<DsnDepositProfile, String> {
+    db::with_conn(&state, db::dsn_deposit::get_dsn_deposit_profile).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_dsn_deposit_profile(
+    state: State<'_, AppState>,
+    input: UpdateDsnDepositProfileInput,
+) -> Result<DsnDepositProfile, String> {
+    db::with_conn(&state, |c| {
+        db::dsn_deposit::upsert_dsn_deposit_profile(c, &input)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_dsn_deposit_runs(state: State<'_, AppState>) -> Result<Vec<DsnDepositRun>, String> {
+    db::with_conn(&state, db::dsn_deposit::list_dsn_deposit_runs).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn dsn_deposit_submit(
+    state: State<'_, AppState>,
+    input: DsnDepositSubmitInput,
+) -> Result<DsnDepositRun, String> {
+    db::with_conn(&state, |c| db::dsn_deposit::dsn_deposit_submit(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn dsn_deposit_record_result(
+    state: State<'_, AppState>,
+    input: DsnDepositRecordResultInput,
+) -> Result<DsnDepositRun, String> {
+    db::with_conn(&state, |c| {
+        db::dsn_deposit::dsn_deposit_record_result(c, &input)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_ereporting_batches(
     state: State<'_, AppState>,
 ) -> Result<Vec<EreportingBatch>, String> {
