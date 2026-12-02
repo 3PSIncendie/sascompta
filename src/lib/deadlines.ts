@@ -141,6 +141,22 @@ function lastDayOfMonth(year: number, month: number): number {
  * Période CA3 couverte par une échéance (mois / trimestre civil précédent).
  * Aligné sur `declarations::ca3_period_for_due` (Rust).
  */
+/** Période DSN : échéance ~5 du mois M → bulletins du mois M−1. */
+export function socialPeriodForDue(dueDate: string): Ca3PeriodInfo {
+  const [ys, ms] = dueDate.split("-");
+  const y = Number(ys);
+  const m = Number(ms);
+  const py = m === 1 ? y - 1 : y;
+  const pm = m === 1 ? 12 : m - 1;
+  const last = lastDayOfMonth(py, pm);
+  return {
+    periodKey: `${py}-${String(pm).padStart(2, "0")}`,
+    periodFrom: `${py}-${String(pm).padStart(2, "0")}-01`,
+    periodTo: `${py}-${String(pm).padStart(2, "0")}-${String(last).padStart(2, "0")}`,
+    dueDate,
+  };
+}
+
 export function ca3PeriodForDue(
   dueDate: string,
   vatRegime: string,
