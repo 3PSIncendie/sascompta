@@ -330,9 +330,9 @@ export function MaSasScreen({
       setBrainApiKey("");
       setBrainStatus(
         opts?.clearKey
-          ? "Clé API effacée. Mode local actif."
+          ? "Clé API Claude effacée. Mode local actif."
           : saved.hasApiKey
-            ? "Hector enregistré — clé chiffrée dans le workspace (jamais renvoyée à l’UI)."
+            ? "Hector enregistré — clé Claude chiffrée dans le workspace (jamais renvoyée à l’UI)."
             : "Hector enregistré — pas de clé : mode orientation locale.",
       );
     } catch (e) {
@@ -1567,17 +1567,21 @@ export function MaSasScreen({
         </fieldset>
       </div>
 
-      <div className="panel" aria-label="Hector — LLM">
+      <div className="panel" aria-label="Hector — LLM Claude">
         <header className="page-head">
           <div>
             <h2>Hector (chat + vocal)</h2>
             <p className="muted">
               Dialogue ouvert : réponses fines, actions UI (navigation,
               dossiers, imports), wake word « bonjour Hector », TTS voix
-              homme. Fournisseur OpenAI-compatible (base URL + modèle + clé). La clé
-              est chiffrée dans le workspace (dérivée du mot de passe local) et
-              n’est jamais réaffichée. Sans clé : mode local qui oriente vers
-              l’inbox — jamais d’écriture / paiement / envoi auto.
+              homme. Collez votre clé API Claude (Anthropic) ci-dessous —
+              elle est chiffrée dans le workspace (dérivée du mot de passe
+              local) et n’est jamais réaffichée. Une clé{" "}
+              <code>sk-ant-…</code> bascule automatiquement vers l’API
+              Anthropic. Sans clé : mode local qui oriente vers l’inbox —
+              jamais d’écriture / paiement / envoi auto. Base URL / modèle
+              restent modifiables (Claude par défaut ; autre fournisseur
+              OpenAI-compatible possible).
             </p>
           </div>
         </header>
@@ -1585,11 +1589,31 @@ export function MaSasScreen({
         {brainError && <div className="error">{brainError}</div>}
         <div className="form-grid">
           <label>
+            Clé API Claude (Anthropic){" "}
+            {brainSettings.hasApiKey ? (
+              <span className="muted">— configurée (masquée)</span>
+            ) : (
+              <span className="muted">(non configurée)</span>
+            )}
+            <input
+              type="password"
+              autoComplete="off"
+              value={brainApiKey}
+              onChange={(e) => setBrainApiKey(e.target.value)}
+              placeholder={
+                brainSettings.hasApiKey
+                  ? "•••••••• (inchangée — laisser vide pour conserver)"
+                  : "sk-ant-…"
+              }
+              disabled={brainBusy}
+            />
+          </label>
+          <label>
             Base URL API
             <input
               value={brainApiBase}
               onChange={(e) => setBrainApiBase(e.target.value)}
-              placeholder="https://api.openai.com/v1"
+              placeholder="https://api.anthropic.com/v1"
               disabled={brainBusy}
             />
           </label>
@@ -1598,25 +1622,7 @@ export function MaSasScreen({
             <input
               value={brainApiModel}
               onChange={(e) => setBrainApiModel(e.target.value)}
-              placeholder="gpt-4o-mini"
-              disabled={brainBusy}
-            />
-          </label>
-          <label>
-            Clé API{" "}
-            {brainSettings.hasApiKey ? (
-              <span className="muted">(déjà enregistrée — laisser vide pour conserver)</span>
-            ) : (
-              <span className="muted">(optionnelle)</span>
-            )}
-            <input
-              type="password"
-              autoComplete="off"
-              value={brainApiKey}
-              onChange={(e) => setBrainApiKey(e.target.value)}
-              placeholder={
-                brainSettings.hasApiKey ? "•••••••• (inchangée)" : "sk-…"
-              }
+              placeholder="claude-sonnet-5-5"
               disabled={brainBusy}
             />
           </label>

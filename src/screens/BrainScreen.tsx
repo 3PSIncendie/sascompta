@@ -64,8 +64,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           setMessages(previewBrainMessages());
           setCtx(previewBrainContext());
           setSettings({
-            apiBase: "https://api.openai.com/v1",
-            apiModel: "gpt-4o-mini",
+            apiBase: "https://api.anthropic.com/v1",
+            apiModel: "claude-sonnet-5-5",
             hasApiKey: false,
             ttsEnabled: false,
           });
@@ -175,7 +175,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           id: Date.now() + 1,
           role: "assistant",
           content:
-            "Aperçu navigateur — je peux répondre et simuler une navigation. Configurez une clé API dans Ma SAS → Hector pour des réponses LLM fines. En local, le mode dégradé oriente et peut ouvrir des écrans ; Accepter une proposition ledger reste toujours humain (HITL).",
+            "Aperçu navigateur — je peux répondre et simuler une navigation. Configurez une clé API Claude dans Ma SAS → Hector pour des réponses LLM fines. En local, le mode dégradé oriente et peut ouvrir des écrans ; Accepter une proposition ledger reste toujours humain (HITL).",
           mode,
           meta: { degraded: true },
           createdAt: now,
@@ -372,7 +372,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
               explique, exécute l’UI, ne poste jamais seul
               {settings?.hasApiKey
                 ? ` · LLM ${settings.apiModel}`
-                : " · mode local (sans clé API)"}
+                : " · mode local (sans clé Claude)"}
               {" · "}
               dites « bonjour Hector » à tout moment
             </p>
@@ -399,7 +399,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
               className="ghost"
               onClick={() => onNavigate("ma-sas")}
             >
-              Clé API / Ma SAS
+              Clé Claude / Ma SAS
             </button>
             <button
               type="button"

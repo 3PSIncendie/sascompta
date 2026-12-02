@@ -1,6 +1,6 @@
 //! Hector (ex-cerveau comptable privé) — chat écrit/vocal, contexte workspace
-//! minimal, LLM OpenAI-compatible optionnel. Jamais de post ledger / paiement /
-//! envoi sans HITL (propositions Phase A uniquement).
+//! minimal, LLM Claude (Anthropic) par défaut ; aussi OpenAI-compatible.
+//! Jamais de post ledger / paiement / envoi sans HITL (propositions Phase A uniquement).
 
 use super::{billing, declarations, proposals, DbResult};
 use crate::models::*;
@@ -15,9 +15,18 @@ const META_API_BASE: &str = "brain_api_base";
 const META_API_MODEL: &str = "brain_api_model";
 const META_API_KEY_ENC: &str = "brain_api_key_enc";
 const META_TTS: &str = "brain_tts_enabled";
-const DEFAULT_API_BASE: &str = "https://api.openai.com/v1";
-const DEFAULT_MODEL: &str = "gpt-4o-mini";
+const DEFAULT_API_BASE: &str = "https://api.anthropic.com/v1";
+const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
 const KEY_CONTEXT: &[u8] = b"sascompta-brain-v1";
+
+fn is_anthropic_base(base: &str) -> bool {
+    base.to_lowercase().contains("anthropic.com")
+}
+
+fn looks_like_anthropic_key(key: &str) -> bool {
+    key.trim().starts_with("sk-ant-")
+}
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -153,13 +162,37 @@ pub fn set_brain_settings(
     conn: &Connection,
     input: &BrainSettingsInput,
 ) -> DbResult<BrainSettings> {
-    let base = input
+    let mut base = input
         .api_base
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_API_BASE);
-    if !(base.starts_with("https://") || base.starts_with("http://127.0.0.1")
+        .unwrap_or(DEFAULT_API_BASE)
+        .to_string();
+    let mut model = input
+        .api_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_MODEL)
+        .to_string();
+
+    // Clé Anthropic collée alors que la base est encore OpenAI → bascule Claude.
+    if let Some(ref key) = input.api_key {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() && looks_like_anthropic_key(trimmed) {
+            let base_l = base.to_lowercase();
+            if base_l.contains("openai.com") || base_l.is_empty() {
+                base = DEFAULT_API_BASE.to_string();
+            }
+            if model.to_lowercase().starts_with("gpt-") || model.is_empty() {
+                model = DEFAULT_MODEL.to_string();
+            }
+        }
+    }
+
+    if !(base.starts_with("https://")
+        || base.starts_with("http://127.0.0.1")
         || base.starts_with("http://localhost"))
     {
         return Err(
@@ -168,14 +201,7 @@ pub fn set_brain_settings(
         );
     }
     meta_set(conn, META_API_BASE, base.trim_end_matches('/'))?;
-
-    let model = input
-        .api_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_MODEL);
-    meta_set(conn, META_API_MODEL, model)?;
+    meta_set(conn, META_API_MODEL, &model)?;
 
     if let Some(ref key) = input.api_key {
         let trimmed = key.trim();
@@ -949,7 +975,7 @@ fn degraded_reply(
                  je peux répondre à vos questions comptables ou sur l’app, et exécuter des actions sûres \
                  (ouvrir un écran, préparer un dossier, recontrôler les imports, lancer la surveillance). \
                  En mode local sans clé API (Ma SAS → Hector), je m’appuie sur le résumé workspace sans inventer \
-                 de soldes ; avec une clé OpenAI-compatible, les réponses deviennent encore plus fines.\n\n\
+                 de soldes ; avec une clé API Claude (Ma SAS → Hector), les réponses deviennent encore plus fines.\n\n\
                  Dites « bonjour Hector » à tout moment pour m’appeler — \
                  je n’écris jamais au ledger sans votre OK via les propositions.",
                 org = ctx.organization_name,
@@ -1285,6 +1311,111 @@ fn apply_brain_actions(
     Ok((created, ui_actions))
 }
 
+fn system_with_context(ctx_summary: &str) -> String {
+    format!("{SYSTEM_PROMPT}\n\n--- CONTEXTE WORKSPACE ---\n{ctx_summary}")
+}
+
+/// Historique chat → messages Anthropic (rôles user/assistant alternés, 1er = user).
+fn anthropic_messages(history: &[(String, String)], user: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for (role, content) in history.iter().take(16) {
+        let role = if role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        if let Some(last) = out.last_mut() {
+            if last.get("role").and_then(|v| v.as_str()) == Some(role) {
+                if let Some(prev) = last.get_mut("content").and_then(|v| v.as_str()) {
+                    let merged = format!("{prev}\n\n{content}");
+                    last["content"] = json!(merged);
+                    continue;
+                }
+            }
+        }
+        out.push(json!({ "role": role, "content": content }));
+    }
+    if let Some(last) = out.last() {
+        if last.get("role").and_then(|v| v.as_str()) == Some("user") {
+            if let Some(prev) = last.get("content").and_then(|v| v.as_str()) {
+                let merged = format!("{prev}\n\n{user}");
+                out.last_mut().unwrap()["content"] = json!(merged);
+            }
+        } else {
+            out.push(json!({ "role": "user", "content": user }));
+        }
+    } else {
+        out.push(json!({ "role": "user", "content": user }));
+    }
+    // Anthropic exige que le premier message soit user.
+    if out
+        .first()
+        .and_then(|m| m.get("role"))
+        .and_then(|v| v.as_str())
+        == Some("assistant")
+    {
+        out.insert(
+            0,
+            json!({ "role": "user", "content": "(début de conversation)" }),
+        );
+    }
+    out
+}
+
+fn call_anthropic_messages(
+    settings: &BrainSettings,
+    api_key: &str,
+    ctx_summary: &str,
+    history: &[(String, String)],
+    user: &str,
+) -> Result<String, String> {
+    let body = json!({
+        "model": settings.api_model,
+        "max_tokens": 4096,
+        "temperature": 0.55,
+        "system": system_with_context(ctx_summary),
+        "messages": anthropic_messages(history, user),
+    });
+
+    let url = format!("{}/messages", settings.api_base.trim_end_matches('/'));
+    let resp = ureq::post(&url)
+        .set("x-api-key", api_key)
+        .set("anthropic-version", ANTHROPIC_VERSION)
+        .set("Content-Type", "application/json")
+        .timeout(std::time::Duration::from_secs(60))
+        .send_json(body)
+        .map_err(|e| format!("Appel Claude échoué : {e}"))?;
+
+    let status = resp.status();
+    let value: Value = resp
+        .into_json()
+        .map_err(|e| format!("Réponse Claude illisible : {e}"))?;
+    if !(200..300).contains(&status) {
+        let msg = value
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("erreur fournisseur");
+        return Err(format!("Claude HTTP {status} : {msg}"));
+    }
+    // content[] : blocs texte (ignorer thinking / tool_use éventuels)
+    if let Some(arr) = value.get("content").and_then(|v| v.as_array()) {
+        let mut texts = Vec::new();
+        for block in arr {
+            if block.get("type").and_then(|v| v.as_str()) == Some("text") {
+                if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                    if !t.is_empty() {
+                        texts.push(t.to_string());
+                    }
+                }
+            }
+        }
+        if !texts.is_empty() {
+            return Ok(texts.join("\n"));
+        }
+    }
+    Err("Réponse Claude vide".into())
+}
+
 fn call_openai_compatible(
     settings: &BrainSettings,
     api_key: &str,
@@ -1295,7 +1426,7 @@ fn call_openai_compatible(
     let mut messages = Vec::new();
     messages.push(json!({
         "role": "system",
-        "content": format!("{SYSTEM_PROMPT}\n\n--- CONTEXTE WORKSPACE ---\n{ctx_summary}")
+        "content": system_with_context(ctx_summary)
     }));
     for (role, content) in history.iter().take(16) {
         messages.push(json!({ "role": role, "content": content }));
@@ -1337,6 +1468,20 @@ fn call_openai_compatible(
         .ok_or_else(|| "Réponse LLM vide".to_string())
 }
 
+fn call_llm(
+    settings: &BrainSettings,
+    api_key: &str,
+    ctx_summary: &str,
+    history: &[(String, String)],
+    user: &str,
+) -> Result<String, String> {
+    if is_anthropic_base(&settings.api_base) {
+        call_anthropic_messages(settings, api_key, ctx_summary, history, user)
+    } else {
+        call_openai_compatible(settings, api_key, ctx_summary, history, user)
+    }
+}
+
 pub fn send_brain_message(
     conn: &Connection,
     content: &str,
@@ -1367,7 +1512,7 @@ pub fn send_brain_message(
         if settings.has_api_key {
             match meta_get(conn, META_API_KEY_ENC)? {
                 Some(enc) => match decrypt_secret(conn, &enc) {
-                    Ok(key) => match call_openai_compatible(
+                    Ok(key) => match call_llm(
                         &settings,
                         &key,
                         &ctx.summary,
@@ -1483,20 +1628,22 @@ mod tests {
         let s2 = set_brain_settings(
             &conn,
             &BrainSettingsInput {
-                api_base: Some("https://api.openai.com/v1".into()),
-                api_model: Some("gpt-4o-mini".into()),
-                api_key: Some("sk-test-secret".into()),
+                api_base: Some("https://api.anthropic.com/v1".into()),
+                api_model: Some("claude-sonnet-5-5".into()),
+                api_key: Some("sk-ant-test-secret".into()),
                 tts_enabled: Some(true),
             },
         )
         .unwrap();
         assert!(s2.has_api_key);
         assert!(s2.tts_enabled);
+        assert!(is_anthropic_base(&s2.api_base));
+        assert_eq!(s2.api_model, "claude-sonnet-5-5");
 
         let enc = meta_get(&conn, META_API_KEY_ENC).unwrap().unwrap();
-        assert!(!enc.contains("sk-test"));
+        assert!(!enc.contains("sk-ant"));
         let plain = decrypt_secret(&conn, &enc).unwrap();
-        assert_eq!(plain, "sk-test-secret");
+        assert_eq!(plain, "sk-ant-test-secret");
 
         // clear key
         let s3 = set_brain_settings(
@@ -1510,6 +1657,42 @@ mod tests {
         )
         .unwrap();
         assert!(!s3.has_api_key);
+    }
+
+    #[test]
+    fn anthropic_key_auto_switches_from_openai_defaults() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        let s = set_brain_settings(
+            &conn,
+            &BrainSettingsInput {
+                api_base: Some("https://api.openai.com/v1".into()),
+                api_model: Some("gpt-4o-mini".into()),
+                api_key: Some("sk-ant-api03-example".into()),
+                tts_enabled: None,
+            },
+        )
+        .unwrap();
+        assert!(s.has_api_key);
+        assert!(is_anthropic_base(&s.api_base));
+        assert_eq!(s.api_model, DEFAULT_MODEL);
+        assert!(!meta_get(&conn, META_API_KEY_ENC).unwrap().unwrap().contains("sk-ant"));
+    }
+
+    #[test]
+    fn anthropic_messages_merges_consecutive_users() {
+        let history = vec![
+            ("user".into(), "Bonjour".into()),
+            ("assistant".into(), "Salut".into()),
+            ("user".into(), "TVA ?".into()),
+        ];
+        let msgs = anthropic_messages(&history, "et la CA3 ?");
+        // Dernier user de l’historique fusionné avec le message courant.
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[2]["role"], "user");
+        assert!(msgs[2]["content"].as_str().unwrap().contains("TVA"));
+        assert!(msgs[2]["content"].as_str().unwrap().contains("CA3"));
     }
 
     #[test]
