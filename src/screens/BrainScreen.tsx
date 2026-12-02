@@ -9,6 +9,7 @@ import {
   notifyHectorCommandListen,
   previewBrainContext,
   previewBrainMessages,
+  requestHectorSettingsFocus,
   speechRecognitionAvailable,
   speechSynthesisAvailable,
   speakFrench,
@@ -397,9 +398,12 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             <button
               type="button"
               className="ghost"
-              onClick={() => onNavigate("ma-sas")}
+              onClick={() => {
+                requestHectorSettingsFocus();
+                onNavigate("ma-sas");
+              }}
             >
-              Clé Claude / Ma SAS
+              Connexion Claude / Ma SAS
             </button>
             <button
               type="button"

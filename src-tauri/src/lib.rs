@@ -242,6 +242,7 @@ pub fn run() {
             commands::get_brain_settings,
             commands::set_brain_settings,
             commands::detect_anthropic_cli_credentials,
+            commands::start_anthropic_cli_login,
             commands::import_anthropic_cli_credentials,
             commands::get_brain_context,
             commands::list_brain_messages,

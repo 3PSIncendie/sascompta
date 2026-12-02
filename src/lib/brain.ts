@@ -48,6 +48,49 @@ export interface AnthropicCliImportResult {
   hint: string;
 }
 
+/** Lancement `ant auth login` / fallback console clés. */
+export interface AnthropicCliLoginLaunchResult {
+  /** `ant_auth_login` | `console_keys` | `none` */
+  method: string;
+  launched: boolean;
+  cliAntPresent: boolean;
+  usedWsl: boolean;
+  openUrl: string | null;
+  message: string;
+}
+
+export const ANTHROPIC_CONSOLE_KEYS_URL =
+  "https://console.anthropic.com/settings/keys";
+
+/** Flag : Ma SAS doit scroller jusqu’au panneau Hector (nav depuis Hector). */
+let pendingHectorSettingsFocus = false;
+
+export function requestHectorSettingsFocus(): void {
+  pendingHectorSettingsFocus = true;
+  if (typeof sessionStorage !== "undefined") {
+    try {
+      sessionStorage.setItem("sascompta:focus-hector", "1");
+    } catch {
+      /* private mode / tests */
+    }
+  }
+}
+
+export function consumeHectorSettingsFocus(): boolean {
+  let fromStore = false;
+  if (typeof sessionStorage !== "undefined") {
+    try {
+      fromStore = sessionStorage.getItem("sascompta:focus-hector") === "1";
+      if (fromStore) sessionStorage.removeItem("sascompta:focus-hector");
+    } catch {
+      /* ignore */
+    }
+  }
+  const pending = pendingHectorSettingsFocus || fromStore;
+  pendingHectorSettingsFocus = false;
+  return pending;
+}
+
 export interface BrainWorkspaceContext {
   organizationName: string;
   siren: string;

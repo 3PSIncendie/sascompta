@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  ANTHROPIC_CONSOLE_KEYS_URL,
   applyClaudeProviderDefaults,
   brainProviderFromBase,
   coerceClaudeSettings,
+  consumeHectorSettingsFocus,
   DEFAULT_BRAIN_SETTINGS,
   isAnthropicBase,
   isOpenAiLeftoverBase,
@@ -14,6 +16,7 @@ import {
   pickFrenchMaleVoice,
   previewBrainContext,
   previewBrainMessages,
+  requestHectorSettingsFocus,
   speechRecognitionAvailable,
   speechSynthesisAvailable,
   VOICE_END_SILENCE_MS,
@@ -75,10 +78,18 @@ describe("brain helpers", () => {
     expect(next.apiModel).toMatch(/^claude-/);
   });
 
-  it("Anthropic CLI detect/import types stay secret-free", async () => {
+  it("Anthropic CLI detect/import/login types stay secret-free", async () => {
     const { api } = await import("./api");
     expect(typeof api.detectAnthropicCliCredentials).toBe("function");
+    expect(typeof api.startAnthropicCliLogin).toBe("function");
     expect(typeof api.importAnthropicCliCredentials).toBe("function");
+    expect(ANTHROPIC_CONSOLE_KEYS_URL).toContain("console.anthropic.com");
+  });
+
+  it("requestHectorSettingsFocus is consumable once", () => {
+    requestHectorSettingsFocus();
+    expect(consumeHectorSettingsFocus()).toBe(true);
+    expect(consumeHectorSettingsFocus()).toBe(false);
   });
 
   it("speech helpers degrade without throwing in node", () => {

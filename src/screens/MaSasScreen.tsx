@@ -10,9 +10,11 @@ import {
   type AutonomyLevel,
 } from "../lib/proposals";
 import {
+  ANTHROPIC_CONSOLE_KEYS_URL,
   applyClaudeProviderDefaults,
   brainProviderFromBase,
   coerceClaudeSettings,
+  consumeHectorSettingsFocus,
   DEFAULT_BRAIN_SETTINGS,
   looksLikeAnthropicKey,
   OPENAI_COMPAT_DEFAULTS,
@@ -23,6 +25,7 @@ import {
 import { api } from "../lib/api";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   OBLIGATION_PHASES,
   phaseLabel,
@@ -380,6 +383,62 @@ export function MaSasScreen({
       await refreshL4();
     })();
   }, [workspace.path, isPreview]);
+
+  useEffect(() => {
+    if (!consumeHectorSettingsFocus()) return;
+    const t = window.setTimeout(() => {
+      document
+        .getElementById("hector-llm")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+    return () => window.clearTimeout(t);
+  }, [workspace.path]);
+
+  async function openExternalUrl(url: string) {
+    if (isPreview || !isTauriRuntime()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    try {
+      await openUrl(url);
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  async function startCliLogin() {
+    setCliBusy(true);
+    setBrainError(null);
+    setBrainStatus(null);
+    try {
+      if (isPreview || !isTauriRuntime()) {
+        await openExternalUrl(ANTHROPIC_CONSOLE_KEYS_URL);
+        setBrainStatus(
+          "Aperçu navigateur : ouverture de la console Anthropic (clés API). En desktop, le bouton lance aussi `ant auth login` (fenêtre OAuth).",
+        );
+        return;
+      }
+      const result = await api.startAnthropicCliLogin();
+      if (result.openUrl) {
+        await openExternalUrl(result.openUrl);
+      }
+      if (result.launched) {
+        setBrainStatus(
+          `${result.message} Quand le navigateur a terminé, cliquez Détecter puis Importer.`,
+        );
+      } else if (result.openUrl) {
+        setBrainStatus(
+          `${result.message} Créez une clé sk-ant-api…, collez-la ci-dessous, Fournisseur = Claude, puis Enregistrer Hector.`,
+        );
+      } else {
+        setBrainError(result.message);
+      }
+    } catch (e) {
+      setBrainError(String(e));
+    } finally {
+      setCliBusy(false);
+    }
+  }
 
   async function detectCliCredentials() {
     setCliBusy(true);
@@ -2044,23 +2103,27 @@ export function MaSasScreen({
         )}
       </div>
 
-      <div className="panel" aria-label="Hector — LLM Claude">
+      <div
+        id="hector-llm"
+        className="panel"
+        aria-label="Hector — LLM Claude"
+      >
         <header className="page-head">
           <div>
             <h2>Hector (chat + vocal)</h2>
             <p className="muted">
               Dialogue ouvert : réponses fines, actions UI (navigation,
               dossiers, imports), wake word « bonjour Hector », TTS voix
-              homme. Branchez Claude via la CLI Anthropic locale (
-              <code>ant auth login</code> / <code>claude</code> /{" "}
-              <code>ANTHROPIC_API_KEY</code>) — <strong>Détecter</strong>{" "}
-              bascule tout de suite base URL + modèle hors OpenAI / gpt-mini ;
-              <strong> Importer</strong> écrit le credential chiffré (HITL).
-              Clé <code>sk-ant-…</code> (API ou OAuth) → Messages API
-              Anthropic (<code>x-api-key</code> ou Bearer), jamais
+              homme.{" "}
+              <strong>Connecter Claude</strong> ouvre la fenêtre OAuth (
+              <code>ant auth login</code>) — le navigateur Anthropic doit
+              s’afficher. Ensuite <strong>Détecter</strong> bascule base URL +
+              modèle hors OpenAI / gpt-mini ; <strong>Importer</strong> écrit
+              le credential chiffré (HITL). Clé <code>sk-ant-…</code> (API ou
+              OAuth) → Messages API Anthropic (
+              <code>x-api-key</code> ou Bearer + beta OAuth), jamais
               chat/completions OpenAI. Sans clé : mode local inbox — jamais
-              d’écriture / paiement / envoi auto. Le sélecteur Fournisseur
-              force Claude ou un endpoint OpenAI-compatible.
+              d’écriture / paiement / envoi auto.
             </p>
           </div>
         </header>
@@ -2068,15 +2131,26 @@ export function MaSasScreen({
         {brainError && <div className="error">{brainError}</div>}
         <div className="cli-import-box" style={{ marginBottom: "0.85rem" }}>
           <p className="muted" style={{ marginTop: 0 }}>
-            Import depuis CLI Anthropic — priorise le token OAuth de{" "}
-            <code>ant auth login</code> (même auth que{" "}
-            <code>ant messages create</code>) : profil sous{" "}
+            Connexion Claude —{" "}
+            <strong>Connecter Claude</strong> lance{" "}
+            <code>ant auth login</code> (natif ou WSL) pour ouvrir la fenêtre
+            navigateur OAuth ; si la CLI est absente, ouvre la console clés
+            API. Puis Détecter / Importer lit le profil sous{" "}
             <code>%APPDATA%\Anthropic</code> /{" "}
-            <code>~/.config/anthropic</code> (y compris WSL), puis env / Claude
-            Code. Hector enverra le token en Bearer. Confirmation HITL avant
-            vault.
+            <code>~/.config/anthropic</code> (WSL inclus). Token OAuth →
+            Bearer + <code>anthropic-beta: oauth-2025-04-20</code>.
+            Confirmation HITL avant vault.
           </p>
           <div className="btn-row">
+            <button
+              type="button"
+              className="primary"
+              disabled={brainBusy || cliBusy}
+              onClick={() => void startCliLogin()}
+              title="Ouvre la fenêtre de connexion Anthropic (ant auth login) ou la console clés API"
+            >
+              Connecter Claude
+            </button>
             <button
               type="button"
               className="ghost"
@@ -2087,7 +2161,7 @@ export function MaSasScreen({
             </button>
             <button
               type="button"
-              className="primary"
+              className="ghost"
               disabled={
                 brainBusy || cliBusy || !cliDetect?.found || isPreview
               }

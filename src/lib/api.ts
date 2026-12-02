@@ -92,6 +92,7 @@ import type { Proposal, ProposalInbox } from "./proposals";
 import type {
   AnthropicCliDetectResult,
   AnthropicCliImportResult,
+  AnthropicCliLoginLaunchResult,
   BrainChatResult,
   BrainMessage,
   BrainSettings,
@@ -649,6 +650,8 @@ export const api = {
     invoke<BrainSettings>("set_brain_settings", { input }),
   detectAnthropicCliCredentials: () =>
     invoke<AnthropicCliDetectResult>("detect_anthropic_cli_credentials"),
+  startAnthropicCliLogin: () =>
+    invoke<AnthropicCliLoginLaunchResult>("start_anthropic_cli_login"),
   importAnthropicCliCredentials: (confirmed: boolean) =>
     invoke<AnthropicCliImportResult>("import_anthropic_cli_credentials", {
       confirmed,

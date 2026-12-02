@@ -1518,6 +1518,20 @@ pub struct AnthropicCliDetectResult {
     pub message: String,
 }
 
+/// Lancement de la fenêtre de connexion Claude (`ant auth login` / console clés).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnthropicCliLoginLaunchResult {
+    /// `ant_auth_login` | `console_keys` | `none`
+    pub method: String,
+    pub launched: bool,
+    pub cli_ant_present: bool,
+    pub used_wsl: bool,
+    /// URL console clés à ouvrir côté UI si OAuth CLI impossible.
+    pub open_url: Option<String>,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnthropicCliImportResult {

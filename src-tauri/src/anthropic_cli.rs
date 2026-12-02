@@ -851,6 +851,251 @@ fn probe_diagnostics(cli_ant: bool, cli_claude: bool) -> String {
     parts.join(" · ")
 }
 
+/// URL console Anthropic pour créer une clé API (fallback si pas de CLI).
+pub const ANTHROPIC_CONSOLE_KEYS_URL: &str =
+    "https://console.anthropic.com/settings/keys";
+
+fn resolve_native_ant_binary() -> Option<PathBuf> {
+    for p in known_ant_binary_paths() {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let path = windows_merged_path();
+        let path_ref = path.as_deref();
+        // `where ant` → première ligne utilisable
+        let mut cmd = Command::new("where");
+        cmd.arg("ant")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(p) = path_ref {
+            cmd.env("PATH", p);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let l = line.trim();
+                    if l.is_empty() {
+                        continue;
+                    }
+                    let pb = PathBuf::from(l);
+                    if pb.is_file() {
+                        return Some(pb);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if command_on_path_with_env("ant", None) {
+            if let Ok(out) = Command::new("sh")
+                .arg("-c")
+                .arg("command -v ant")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+            {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        let pb = PathBuf::from(&p);
+                        if pb.is_file() {
+                            return Some(pb);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn spawn_ant_auth_login_windows(ant: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let mut cmd = Command::new(ant);
+    cmd.args(["auth", "login"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .creation_flags(CREATE_NEW_CONSOLE);
+    if let Some(path) = windows_merged_path() {
+        cmd.env("PATH", path);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Impossible de lancer `{ant}` auth login : {e}", ant = ant.display()))
+}
+
+#[cfg(windows)]
+fn spawn_wsl_ant_auth_login() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    // Nouvelle console pour que le flow OAuth (navigateur + attente code) reste visible.
+    let mut cmd = Command::new("wsl.exe");
+    cmd.args(["-e", "ant", "auth", "login"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .creation_flags(CREATE_NEW_CONSOLE);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Impossible de lancer `wsl ant auth login` : {e}"))
+}
+
+#[cfg(not(windows))]
+fn spawn_ant_auth_login_unix(ant: &Path) -> Result<(), String> {
+    // `ant auth login` ouvre le navigateur ; on détache sans tuer le process.
+    Command::new(ant)
+        .args(["auth", "login"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Impossible de lancer `{ant}` auth login : {e}", ant = ant.display()))
+}
+
+/// Lance la fenêtre de connexion Claude (`ant auth login` → navigateur OAuth).
+/// Si la CLI est absente : renvoie l’URL console clés API (à ouvrir via opener).
+pub fn start_anthropic_cli_login() -> AnthropicCliLoginLaunchResult {
+    let (cli_ant_present, _) = cli_presence();
+
+    #[cfg(windows)]
+    {
+        if let Some(ant) = resolve_native_ant_binary() {
+            match spawn_ant_auth_login_windows(&ant) {
+                Ok(()) => {
+                    return AnthropicCliLoginLaunchResult {
+                        method: "ant_auth_login".into(),
+                        launched: true,
+                        cli_ant_present: true,
+                        used_wsl: false,
+                        open_url: None,
+                        message: format!(
+                            "Fenêtre / console « ant auth login » lancée ({}) — le navigateur Anthropic doit s’ouvrir. Terminez la connexion, puis Détecter → Importer.",
+                            ant.display()
+                        ),
+                    };
+                }
+                Err(e) => {
+                    // Essaie WSL avant de tomber sur la console clés.
+                    if wsl_ant_binary_present() {
+                        match spawn_wsl_ant_auth_login() {
+                            Ok(()) => {
+                                return AnthropicCliLoginLaunchResult {
+                                    method: "ant_auth_login".into(),
+                                    launched: true,
+                                    cli_ant_present: true,
+                                    used_wsl: true,
+                                    open_url: None,
+                                    message: "Fenêtre WSL « ant auth login » lancée — le navigateur Anthropic doit s’ouvrir. Terminez la connexion, puis Détecter → Importer.".into(),
+                                };
+                            }
+                            Err(e2) => {
+                                return AnthropicCliLoginLaunchResult {
+                                    method: "none".into(),
+                                    launched: false,
+                                    cli_ant_present: true,
+                                    used_wsl: true,
+                                    open_url: Some(ANTHROPIC_CONSOLE_KEYS_URL.into()),
+                                    message: format!(
+                                        "Échec lancement connexion Claude (natif : {e} ; WSL : {e2}). Ouvrez la console Anthropic pour coller une clé API, ou lancez `ant auth login` dans un terminal."
+                                    ),
+                                };
+                            }
+                        }
+                    }
+                    return AnthropicCliLoginLaunchResult {
+                        method: "console_keys".into(),
+                        launched: false,
+                        cli_ant_present: true,
+                        used_wsl: false,
+                        open_url: Some(ANTHROPIC_CONSOLE_KEYS_URL.into()),
+                        message: format!(
+                            "Échec lancement `ant auth login` ({e}). Ouvrez la console Anthropic pour créer une clé API sk-ant-api…, ou lancez `ant auth login` dans un terminal."
+                        ),
+                    };
+                }
+            }
+        }
+        if wsl_ant_binary_present() {
+            match spawn_wsl_ant_auth_login() {
+                Ok(()) => {
+                    return AnthropicCliLoginLaunchResult {
+                        method: "ant_auth_login".into(),
+                        launched: true,
+                        cli_ant_present: true,
+                        used_wsl: true,
+                        open_url: None,
+                        message: "Fenêtre WSL « ant auth login » lancée — le navigateur Anthropic doit s’ouvrir. Terminez la connexion, puis Détecter → Importer.".into(),
+                    };
+                }
+                Err(e) => {
+                    return AnthropicCliLoginLaunchResult {
+                        method: "console_keys".into(),
+                        launched: false,
+                        cli_ant_present: true,
+                        used_wsl: true,
+                        open_url: Some(ANTHROPIC_CONSOLE_KEYS_URL.into()),
+                        message: format!(
+                            "Échec `wsl ant auth login` ({e}). Ouvrez la console Anthropic pour une clé API, ou lancez `ant auth login` sous WSL."
+                        ),
+                    };
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(ant) = resolve_native_ant_binary() {
+            match spawn_ant_auth_login_unix(&ant) {
+                Ok(()) => {
+                    return AnthropicCliLoginLaunchResult {
+                        method: "ant_auth_login".into(),
+                        launched: true,
+                        cli_ant_present: true,
+                        used_wsl: false,
+                        open_url: None,
+                        message: format!(
+                            "Connexion Claude lancée (`{}` auth login) — le navigateur Anthropic doit s’ouvrir. Terminez la connexion, puis Détecter → Importer.",
+                            ant.display()
+                        ),
+                    };
+                }
+                Err(e) => {
+                    return AnthropicCliLoginLaunchResult {
+                        method: "console_keys".into(),
+                        launched: false,
+                        cli_ant_present: true,
+                        used_wsl: false,
+                        open_url: Some(ANTHROPIC_CONSOLE_KEYS_URL.into()),
+                        message: format!(
+                            "Échec lancement `ant auth login` ({e}). Ouvrez la console Anthropic pour une clé API sk-ant-api…, ou lancez `ant auth login` dans un terminal."
+                        ),
+                    };
+                }
+            }
+        }
+    }
+
+    AnthropicCliLoginLaunchResult {
+        method: "console_keys".into(),
+        launched: false,
+        cli_ant_present,
+        used_wsl: false,
+        open_url: Some(ANTHROPIC_CONSOLE_KEYS_URL.into()),
+        message: "CLI Anthropic (`ant`) introuvable pour ce process GUI — impossible d’ouvrir `ant auth login`. Ouvrez la console Anthropic pour coller une clé API sk-ant-api…, ou installez `ant` puis relancez.".into(),
+    }
+}
+
 pub fn detect_anthropic_cli_credentials() -> AnthropicCliDetectResult {
     let (cli_ant_present, cli_claude_present) = cli_presence();
     match discover_credential() {
@@ -1272,5 +1517,33 @@ mod tests {
 
         env::remove_var("ANTHROPIC_CONFIG_DIR");
         env::remove_var("CLAUDE_CONFIG_DIR");
+    }
+
+    #[test]
+    fn login_fallback_exposes_console_keys_url_when_ant_missing() {
+        // Sans binaire ant résolu, on ne peut pas ouvrir la fenêtre OAuth :
+        // le résultat doit proposer la console clés API (open_url).
+        let r = start_anthropic_cli_login();
+        if resolve_native_ant_binary().is_none() {
+            #[cfg(windows)]
+            let wsl = wsl_ant_binary_present();
+            #[cfg(not(windows))]
+            let wsl = false;
+            if !wsl {
+                assert!(!r.launched);
+                assert_eq!(r.method, "console_keys");
+                assert_eq!(
+                    r.open_url.as_deref(),
+                    Some(ANTHROPIC_CONSOLE_KEYS_URL)
+                );
+                assert!(
+                    r.message.contains("introuvable")
+                        || r.message.contains("console")
+                        || r.message.contains("clé")
+                );
+            }
+        }
+        // Toujours une URL console connue pour le fallback UI.
+        assert!(ANTHROPIC_CONSOLE_KEYS_URL.starts_with("https://console.anthropic.com/"));
     }
 }
