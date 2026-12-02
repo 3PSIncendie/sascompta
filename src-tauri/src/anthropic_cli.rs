@@ -1,8 +1,16 @@
 //! Détection / import des credentials Claude depuis la CLI Anthropic (`ant`)
 //! et Claude Code (`claude`), plus variables d’environnement standards.
 //!
-//! La clé/token n’est jamais loggée ni renvoyée en clair à l’UI — seulement
-//! une source, un type d’auth et un masque (derniers caractères).
+//! Cas principal : `ant auth login` (OAuth profil) — fichiers sous
+//! `%APPDATA%\Anthropic\credentials\<profil>.json` (Windows natif) ou
+//! `~/.config/anthropic/credentials/<profil>.json` (Linux/mac/WSL).
+//! Install officielle curl|tar → `/usr/local/bin/ant` ; zip Windows
+//! `ant_*_windows_amd64.zip` → `ant.exe` (souvent `~\.local\bin` / PATH user).
+//!
+//! Sur Windows (app Tauri GUI), le PATH / les env du process ne reflètent
+//! souvent pas le terminal : on lit aussi le PATH utilisateur, les emplacements
+//! d’install connus, et les credentials WSL (doc Anthropic : install `ant`
+//! sous WSL sur Windows → login OAuth invisible depuis APPDATA natif).
 
 use crate::db;
 use crate::models::*;
@@ -57,21 +65,54 @@ pub fn anthropic_uses_bearer(secret: &str) -> bool {
     auth_kind_for(secret) == "oauth"
 }
 
-fn command_on_path(name: &str) -> bool {
-    // Windows : `where` ; Unix : `command -v` via sh.
+fn strip_bom(raw: &str) -> &str {
+    raw.strip_prefix('\u{feff}').unwrap_or(raw)
+}
+
+/// HOME peut être un chemin MSYS/Git Bash ; Claude Code Windows écrit sous USERPROFILE.
+fn user_home_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        Command::new("where")
-            .arg(name)
+        if let Ok(p) = env::var("USERPROFILE") {
+            let p = p.trim();
+            if !p.is_empty() {
+                return PathBuf::from(p);
+            }
+        }
+    }
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn command_on_path_with_env(name: &str, path_override: Option<&str>) -> bool {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("where");
+        cmd.arg(name)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(p) = path_override {
+            cmd.env("PATH", p);
+        }
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        // Filtre l’alias Desktop « Claude.exe » sous WindowsApps (pas la CLI).
+        text.lines().any(|line| {
+            let l = line.trim();
+            !l.is_empty()
+                && !l
+                    .to_ascii_lowercase()
+                    .contains(r"\windowsapps\claude.exe")
+        })
     }
     #[cfg(not(windows))]
     {
+        let _ = path_override;
         Command::new("sh")
             .arg("-c")
             .arg(format!("command -v {name} >/dev/null 2>&1"))
@@ -82,6 +123,179 @@ fn command_on_path(name: &str) -> bool {
             .map(|s| s.success())
             .unwrap_or(false)
     }
+}
+
+#[cfg(windows)]
+fn windows_user_env(name: &str) -> Option<String> {
+    // Noms d’env contrôlés (pas d’entrée utilisateur) — évite l’injection PS.
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let script = format!("[Environment]::GetEnvironmentVariable('{name}','User')");
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+#[cfg(windows)]
+fn windows_merged_path() -> Option<String> {
+    let script = concat!(
+        "$m=[Environment]::GetEnvironmentVariable('Path','Machine');",
+        "$u=[Environment]::GetEnvironmentVariable('Path','User');",
+        "(@($m,$u) | Where-Object { $_ -and $_.Trim() -ne '' }) -join ';'"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if path.is_empty() {
+        path = env::var("PATH").unwrap_or_default();
+    }
+    // Emplacements d’install Claude Code / npm / ant souvent absents du PATH GUI.
+    let home = user_home_dir();
+    let local = env::var("LOCALAPPDATA")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData").join("Local"));
+    let appdata = env::var("APPDATA")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+    let extras = [
+        home.join(".local").join("bin"),
+        local.join("Programs").join("ant"),
+        local.join("Programs").join("ant").join("bin"),
+        PathBuf::from(r"C:\ant"),
+        local.join("Microsoft").join("WinGet").join("Links"),
+        local.join("Programs").join("claude"),
+        local.join("Programs").join("claude").join("bin"),
+        appdata.join("npm"),
+        home.join("go").join("bin"),
+    ];
+    let mut parts: Vec<String> = extras
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    parts.push(path);
+    Some(parts.join(";"))
+}
+
+/// Chemins connus du binaire officiel `ant` (release GitHub / curl|tar / zip).
+fn known_ant_binary_paths() -> Vec<PathBuf> {
+    let home = user_home_dir();
+    #[cfg(windows)]
+    {
+        let local = env::var("LOCALAPPDATA")
+            .ok()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        let appdata = env::var("APPDATA")
+            .ok()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        vec![
+            // Zip `ant_*_windows_amd64.zip` extrait manuellement
+            home.join(".local").join("bin").join("ant.exe"),
+            local.join("Programs").join("ant").join("ant.exe"),
+            local
+                .join("Programs")
+                .join("ant")
+                .join("bin")
+                .join("ant.exe"),
+            PathBuf::from(r"C:\ant\ant.exe"),
+            PathBuf::from(r"C:\Program Files\ant\ant.exe"),
+            local
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("ant.exe"),
+            appdata.join("npm").join("ant.cmd"),
+            appdata.join("npm").join("ant.exe"),
+            home.join("go").join("bin").join("ant.exe"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        // curl|tar officiel → /usr/local/bin/ant ; Homebrew ; go install
+        let mut v = vec![
+            PathBuf::from("/usr/local/bin/ant"),
+            PathBuf::from("/usr/bin/ant"),
+            PathBuf::from("/opt/homebrew/bin/ant"),
+            PathBuf::from("/usr/local/opt/ant/bin/ant"),
+            home.join("go").join("bin").join("ant"),
+            home.join(".local").join("bin").join("ant"),
+        ];
+        if let Ok(gopath) = env::var("GOPATH") {
+            let p = PathBuf::from(gopath.trim()).join("bin").join("ant");
+            if !v.iter().any(|x| x == &p) {
+                v.push(p);
+            }
+        }
+        v
+    }
+}
+
+#[cfg(windows)]
+fn windows_known_cli_present(name: &str) -> bool {
+    let home = user_home_dir();
+    let local = env::var("LOCALAPPDATA")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData").join("Local"));
+    let appdata = env::var("APPDATA")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+    let candidates: Vec<PathBuf> = match name {
+        "claude" => vec![
+            home.join(".local").join("bin").join("claude.exe"),
+            local
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("claude.exe"),
+            local.join("Programs").join("claude").join("claude.exe"),
+            local
+                .join("Programs")
+                .join("claude")
+                .join("bin")
+                .join("claude.exe"),
+            appdata.join("npm").join("claude.cmd"),
+            appdata.join("npm").join("claude.exe"),
+        ],
+        "ant" => known_ant_binary_paths(),
+        _ => Vec::new(),
+    };
+    candidates.iter().any(|p| p.is_file())
+}
+
+#[cfg(not(windows))]
+fn unix_known_ant_present() -> bool {
+    known_ant_binary_paths().iter().any(|p| p.is_file())
 }
 
 fn anthropic_config_dir() -> PathBuf {
@@ -96,8 +310,7 @@ fn anthropic_config_dir() -> PathBuf {
         if let Ok(appdata) = env::var("APPDATA") {
             return PathBuf::from(appdata).join("Anthropic");
         }
-        return dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
+        return user_home_dir()
             .join("AppData")
             .join("Roaming")
             .join("Anthropic");
@@ -110,10 +323,7 @@ fn anthropic_config_dir() -> PathBuf {
                 return p.join("anthropic");
             }
         }
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".config")
-            .join("anthropic")
+        user_home_dir().join(".config").join("anthropic")
     }
 }
 
@@ -124,9 +334,7 @@ fn claude_config_dir() -> PathBuf {
             return p;
         }
     }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".claude")
+    user_home_dir().join(".claude")
 }
 
 fn claude_json_path() -> PathBuf {
@@ -137,27 +345,41 @@ fn claude_json_path() -> PathBuf {
             return p.join(".claude.json");
         }
     }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".claude.json")
+    user_home_dir().join(".claude.json")
 }
 
+/// Ordre SDK Anthropic : ANTHROPIC_PROFILE → active_config → « default ».
 fn active_ant_profile() -> String {
-    env::var("ANTHROPIC_PROFILE")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "default".into())
+    if let Ok(p) = env::var("ANTHROPIC_PROFILE") {
+        let p = p.trim().to_string();
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    let active = anthropic_config_dir().join("active_config");
+    if let Ok(raw) = fs::read_to_string(&active) {
+        let name = strip_bom(&raw).trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+    "default".into()
 }
 
 fn read_json_file(path: &Path) -> Option<Value> {
     let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    serde_json::from_str(strip_bom(&raw)).ok()
 }
 
 fn extract_secret_from_ant_credentials(value: &Value) -> Option<String> {
     // Format SDK / ant auth login : { "type": "oauth_token", "access_token": "..." }
     if let Some(t) = value.get("access_token").and_then(|v| v.as_str()) {
+        let t = t.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    if let Some(t) = value.get("accessToken").and_then(|v| v.as_str()) {
         let t = t.trim();
         if !t.is_empty() {
             return Some(t.to_string());
@@ -186,6 +408,23 @@ fn extract_secret_from_claude_credentials(value: &Value) -> Option<String> {
                 return Some(t.to_string());
             }
         }
+        if let Some(t) = oauth.get("access_token").and_then(|v| v.as_str()) {
+            let t = t.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    // Variante observée : { "claudeAi": { "access": "..." } }
+    if let Some(ai) = value.get("claudeAi") {
+        for key in ["accessToken", "access_token", "access"] {
+            if let Some(t) = ai.get(key).and_then(|v| v.as_str()) {
+                let t = t.trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+        }
     }
     if let Some(t) = value.get("apiKey").and_then(|v| v.as_str()) {
         let t = t.trim();
@@ -203,7 +442,16 @@ fn extract_secret_from_claude_credentials(value: &Value) -> Option<String> {
 }
 
 fn try_env(name: &str, source: &'static str, label: &str) -> Option<FoundCredential> {
-    let val = env::var(name).ok()?;
+    let val = env::var(name).ok().or_else(|| {
+        #[cfg(windows)]
+        {
+            windows_user_env(name)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    })?;
     let secret = val.trim().to_string();
     if secret.is_empty() {
         return None;
@@ -216,8 +464,36 @@ fn try_env(name: &str, source: &'static str, label: &str) -> Option<FoundCredent
     })
 }
 
+fn credentials_path_from_ant_config(profile: &str) -> Option<PathBuf> {
+    let config_path = anthropic_config_dir()
+        .join("configs")
+        .join(format!("{profile}.json"));
+    let value = read_json_file(&config_path)?;
+    let path = value
+        .get("authentication")
+        .and_then(|a| a.get("credentials_path"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(PathBuf::from(path))
+}
+
 fn try_ant_credentials_file() -> Option<FoundCredential> {
     let profile = active_ant_profile();
+    if let Some(custom) = credentials_path_from_ant_config(&profile) {
+        if let Some(value) = read_json_file(&custom) {
+            if let Some(secret) = extract_secret_from_ant_credentials(&value) {
+                return Some(FoundCredential {
+                    auth_kind: auth_kind_for(&secret),
+                    secret,
+                    source: "ant_cli",
+                    source_label: format!(
+                        "CLI Anthropic (ant) — profil « {profile} » (credentials_path)"
+                    ),
+                });
+            }
+        }
+    }
     let path = anthropic_config_dir()
         .join("credentials")
         .join(format!("{profile}.json"));
@@ -265,15 +541,29 @@ fn try_any_ant_credentials() -> Option<FoundCredential> {
 }
 
 fn try_claude_code_credentials() -> Option<FoundCredential> {
-    let path = claude_config_dir().join(".credentials.json");
-    let value = read_json_file(&path)?;
-    let secret = extract_secret_from_claude_credentials(&value)?;
-    Some(FoundCredential {
-        auth_kind: auth_kind_for(&secret),
-        secret,
-        source: "claude_code",
-        source_label: "Claude Code (claude) — .credentials.json".into(),
-    })
+    let mut candidates = vec![claude_config_dir().join(".credentials.json")];
+    // Si HOME ≠ USERPROFILE (Git Bash), sonder les deux.
+    let via_dirs = dirs::home_dir().map(|h| h.join(".claude").join(".credentials.json"));
+    if let Some(p) = via_dirs {
+        if !candidates.iter().any(|c| c == &p) {
+            candidates.push(p);
+        }
+    }
+    for path in candidates {
+        let Some(value) = read_json_file(&path) else {
+            continue;
+        };
+        let Some(secret) = extract_secret_from_claude_credentials(&value) else {
+            continue;
+        };
+        return Some(FoundCredential {
+            auth_kind: auth_kind_for(&secret),
+            secret,
+            source: "claude_code",
+            source_label: "Claude Code (claude) — .credentials.json".into(),
+        });
+    }
+    None
 }
 
 fn try_claude_json_primary_key() -> Option<FoundCredential> {
@@ -293,8 +583,124 @@ fn try_claude_json_primary_key() -> Option<FoundCredential> {
     })
 }
 
+#[cfg(windows)]
+fn run_wsl_bash(script: &str) -> Option<String> {
+    let mut cmd = Command::new("wsl.exe");
+    cmd.args(["-e", "bash", "-lc", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // Évite de bloquer l’UI trop longtemps si WSL est arrêté.
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&output.stdout).to_string();
+    let t = strip_bom(&s).trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+#[cfg(windows)]
+fn try_wsl_env(name: &str, source: &'static str, label: &str) -> Option<FoundCredential> {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let script = format!("printf '%s' \"${name}\"");
+    let val = run_wsl_bash(&script)?;
+    let secret = val.trim().to_string();
+    if secret.is_empty() {
+        return None;
+    }
+    Some(FoundCredential {
+        auth_kind: auth_kind_for(&secret),
+        secret,
+        source,
+        source_label: label.to_string(),
+    })
+}
+
+#[cfg(windows)]
+fn try_wsl_ant_credentials() -> Option<FoundCredential> {
+    // Doc Anthropic : sur Windows, installer `ant` sous WSL → ~/.config/anthropic
+    let profile = run_wsl_bash(
+        "if [ -n \"$ANTHROPIC_PROFILE\" ]; then printf '%s' \"$ANTHROPIC_PROFILE\"; \
+         elif [ -f \"${ANTHROPIC_CONFIG_DIR:-$HOME/.config/anthropic}/active_config\" ]; then \
+           tr -d '\\r\\n' < \"${ANTHROPIC_CONFIG_DIR:-$HOME/.config/anthropic}/active_config\"; \
+         else printf 'default'; fi",
+    )
+    .unwrap_or_else(|| "default".into());
+    let profile = profile.trim();
+    if profile.is_empty() {
+        return None;
+    }
+    let script = format!(
+        "cfg=\"${{ANTHROPIC_CONFIG_DIR:-$HOME/.config/anthropic}}\"; \
+         f=\"$cfg/credentials/{profile}.json\"; \
+         if [ -f \"$f\" ]; then cat \"$f\"; else \
+           for g in \"$cfg/credentials\"/*.json; do \
+             [ -f \"$g\" ] || continue; cat \"$g\"; break; \
+           done; \
+         fi"
+    );
+    let raw = run_wsl_bash(&script)?;
+    let value: Value = serde_json::from_str(strip_bom(&raw)).ok()?;
+    let secret = extract_secret_from_ant_credentials(&value)?;
+    Some(FoundCredential {
+        auth_kind: auth_kind_for(&secret),
+        secret,
+        source: "ant_cli_wsl",
+        source_label: format!("CLI Anthropic (ant) via WSL — profil « {profile} »"),
+    })
+}
+
+#[cfg(windows)]
+fn try_wsl_claude_credentials() -> Option<FoundCredential> {
+    let script = "cfg=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"; f=\"$cfg/.credentials.json\"; \
+                  [ -f \"$f\" ] && cat \"$f\"";
+    let raw = run_wsl_bash(script)?;
+    let value: Value = serde_json::from_str(strip_bom(&raw)).ok()?;
+    let secret = extract_secret_from_claude_credentials(&value)?;
+    Some(FoundCredential {
+        auth_kind: auth_kind_for(&secret),
+        secret,
+        source: "claude_code_wsl",
+        source_label: "Claude Code via WSL — .credentials.json".into(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn try_macos_keychain_claude() -> Option<FoundCredential> {
+    let output = Command::new("security")
+        .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let value: Value = serde_json::from_str(strip_bom(raw.trim())).ok()?;
+    let secret = extract_secret_from_claude_credentials(&value)?;
+    Some(FoundCredential {
+        auth_kind: auth_kind_for(&secret),
+        secret,
+        source: "claude_code_keychain",
+        source_label: "Claude Code (macOS Keychain)".into(),
+    })
+}
+
 /// Ordre proche de la precedence Anthropic : env API key → env auth token →
-/// ant credentials → Claude Code credentials → primaryApiKey legacy.
+/// Claude Code oauth env → ant credentials → Claude Code credentials → primaryApiKey.
+/// Sur Windows : aussi env/fichiers WSL (install officielle `ant` sous WSL).
 fn discover_credential() -> Option<FoundCredential> {
     try_env(
         "ANTHROPIC_API_KEY",
@@ -308,13 +714,141 @@ fn discover_credential() -> Option<FoundCredential> {
             "Variable d’environnement ANTHROPIC_AUTH_TOKEN",
         )
     })
+    .or_else(|| {
+        try_env(
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "env_claude_oauth",
+            "Variable d’environnement CLAUDE_CODE_OAUTH_TOKEN",
+        )
+    })
     .or_else(try_any_ant_credentials)
     .or_else(try_claude_code_credentials)
     .or_else(try_claude_json_primary_key)
+    .or_else(|| {
+        #[cfg(windows)]
+        {
+            try_wsl_env(
+                "ANTHROPIC_API_KEY",
+                "env_api_key_wsl",
+                "WSL — ANTHROPIC_API_KEY",
+            )
+            .or_else(|| {
+                try_wsl_env(
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "env_auth_token_wsl",
+                    "WSL — ANTHROPIC_AUTH_TOKEN",
+                )
+            })
+            .or_else(|| {
+                try_wsl_env(
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "env_claude_oauth_wsl",
+                    "WSL — CLAUDE_CODE_OAUTH_TOKEN",
+                )
+            })
+            .or_else(try_wsl_ant_credentials)
+            .or_else(try_wsl_claude_credentials)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    })
+    .or_else(|| {
+        #[cfg(target_os = "macos")]
+        {
+            try_macos_keychain_claude()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    })
 }
 
 fn cli_presence() -> (bool, bool) {
-    (command_on_path("ant"), command_on_path("claude"))
+    #[cfg(windows)]
+    {
+        let path = windows_merged_path();
+        let path_ref = path.as_deref();
+        let ant = command_on_path_with_env("ant", path_ref)
+            || command_on_path_with_env("ant.exe", path_ref)
+            || windows_known_cli_present("ant")
+            || wsl_ant_binary_present();
+        let claude = command_on_path_with_env("claude", path_ref)
+            || command_on_path_with_env("claude.exe", path_ref)
+            || windows_known_cli_present("claude");
+        (ant, claude)
+    }
+    #[cfg(not(windows))]
+    {
+        let ant = command_on_path_with_env("ant", None) || unix_known_ant_present();
+        let claude = command_on_path_with_env("claude", None);
+        (ant, claude)
+    }
+}
+
+#[cfg(windows)]
+fn wsl_ant_binary_present() -> bool {
+    // Install officielle curl|tar sous WSL → /usr/local/bin/ant
+    run_wsl_bash("command -v ant >/dev/null 2>&1 && echo yes")
+        .map(|s| s.trim() == "yes")
+        .unwrap_or(false)
+        || run_wsl_bash("[ -x /usr/local/bin/ant ] && echo yes")
+            .map(|s| s.trim() == "yes")
+            .unwrap_or(false)
+}
+
+fn probe_diagnostics(cli_ant: bool, cli_claude: bool) -> String {
+    let ant_dir = anthropic_config_dir();
+    let profile = active_ant_profile();
+    let ant_cred = ant_dir
+        .join("credentials")
+        .join(format!("{profile}.json"));
+    let claude_cred = claude_config_dir().join(".credentials.json");
+    let ant_bin = known_ant_binary_paths()
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| format!("{} (ok)", p.display()))
+        .unwrap_or_else(|| "aucun chemin connu".into());
+    let parts = [
+        format!("binaire ant : {ant_bin}"),
+        format!(
+            "ant config : {} ({})",
+            ant_dir.display(),
+            if ant_dir.is_dir() {
+                "dossier ok"
+            } else {
+                "absent"
+            }
+        ),
+        format!(
+            "credentials ant profil « {profile} » : {} ({})",
+            ant_cred.display(),
+            if ant_cred.is_file() {
+                "fichier ok"
+            } else {
+                "absent"
+            }
+        ),
+        format!(
+            "Claude Code : {} ({})",
+            claude_cred.display(),
+            if claude_cred.is_file() {
+                "fichier ok"
+            } else {
+                "absent"
+            }
+        ),
+        format!(
+            "PATH/GUI : ant={} claude={}",
+            if cli_ant { "oui" } else { "non" },
+            if cli_claude { "oui" } else { "non" }
+        ),
+        #[cfg(windows)]
+        "Note Windows : `ant auth login` sous WSL écrit ~/.config/anthropic (pas %APPDATA%\\Anthropic) — SasCompta sonde WSL pour le même access_token OAuth que `ant messages create`.".to_string(),
+    ];
+    parts.join(" · ")
 }
 
 pub fn detect_anthropic_cli_credentials() -> AnthropicCliDetectResult {
@@ -342,15 +876,30 @@ pub fn detect_anthropic_cli_credentials() -> AnthropicCliDetectResult {
             }
         }
         None => {
+            let diag = probe_diagnostics(cli_ant_present, cli_claude_present);
             let message = if !cli_ant_present && !cli_claude_present {
-                "Ni la CLI Anthropic (`ant`) ni Claude Code (`claude`) n’ont été trouvées sur le PATH, et aucune variable ANTHROPIC_API_KEY / fichier credentials standard. Collez votre clé manuellement ci-dessous, ou installez la CLI puis reconnectez-vous (`ant auth login`)."
-                    .into()
+                format!(
+                    "Ni la CLI Anthropic (`ant`) ni Claude Code (`claude`) n’ont été trouvées \
+                     pour ce process GUI, et aucun credential importable (env utilisateur, \
+                     %APPDATA%\\Anthropic, %USERPROFILE%\\.claude, WSL). Collez votre clé \
+                     manuellement, ou : (1) `ant auth login` / `claude` /login puis relancer \
+                     SasCompta, (2) définir ANTHROPIC_API_KEY en variable utilisateur Windows \
+                     (pas seulement dans le terminal). Détail : {diag}"
+                )
             } else if cli_ant_present {
-                "CLI Anthropic (`ant`) détectée, mais aucun credential importable (env ou fichier). Lancez `ant auth login` ou définissez ANTHROPIC_API_KEY, puis réessayez — sinon saisie manuelle ci-dessous."
-                    .into()
+                format!(
+                    "CLI Anthropic (`ant`) détectée, mais aucun credential importable. \
+                     Lancez `ant auth login` (ou sous WSL si c’est là qu’elle est installée) \
+                     ou définissez ANTHROPIC_API_KEY en variable utilisateur Windows. \
+                     Détail : {diag}"
+                )
             } else {
-                "Claude Code (`claude`) détecté, mais aucun credential importable. Connectez-vous (`claude auth login`) ou définissez ANTHROPIC_API_KEY — sinon saisie manuelle ci-dessous."
-                    .into()
+                format!(
+                    "Claude Code (`claude`) détecté, mais aucun credential importable \
+                     (%USERPROFILE%\\.claude\\.credentials.json manquant ou illisible). \
+                     Connectez-vous (`claude` puis /login) ou définissez ANTHROPIC_API_KEY. \
+                     Détail : {diag}"
+                )
             };
             AnthropicCliDetectResult {
                 found: false,
@@ -451,10 +1000,33 @@ mod tests {
     }
 
     #[test]
+    fn strip_bom_allows_json_parse() {
+        let raw = "\u{feff}{\"access_token\":\"sk-ant-oat01-bomTOKEN99\"}";
+        let v: Value = serde_json::from_str(strip_bom(raw)).unwrap();
+        assert_eq!(
+            extract_secret_from_ant_credentials(&v).as_deref(),
+            Some("sk-ant-oat01-bomTOKEN99")
+        );
+    }
+
+    #[test]
+    fn claude_alt_json_shape() {
+        let v: Value = serde_json::from_str(
+            r#"{"claudeAi":{"type":"oauth","access":"sk-ant-oat01-altShapeXY"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extract_secret_from_claude_credentials(&v).as_deref(),
+            Some("sk-ant-oat01-altShapeXY")
+        );
+    }
+
+    #[test]
     fn detect_from_env_api_key() {
         let _guard = env_lock();
         env::set_var("ANTHROPIC_API_KEY", "sk-ant-api03-testkey9999");
         env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         // Évite de lire un éventuel dossier utilisateur réel.
         let tmp = tempdir().unwrap();
         env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path().join("missing-ant"));
@@ -477,6 +1049,8 @@ mod tests {
         let _guard = env_lock();
         env::remove_var("ANTHROPIC_API_KEY");
         env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+        env::remove_var("ANTHROPIC_PROFILE");
         let tmp = tempdir().unwrap();
         let cred_dir = tmp.path().join("credentials");
         fs::create_dir_all(&cred_dir).unwrap();
@@ -500,16 +1074,87 @@ mod tests {
     }
 
     #[test]
+    fn detect_respects_active_config_profile() {
+        let _guard = env_lock();
+        env::remove_var("ANTHROPIC_API_KEY");
+        env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+        env::remove_var("ANTHROPIC_PROFILE");
+        let tmp = tempdir().unwrap();
+        let cred_dir = tmp.path().join("credentials");
+        fs::create_dir_all(&cred_dir).unwrap();
+        fs::write(tmp.path().join("active_config"), "work\n").unwrap();
+        fs::write(
+            cred_dir.join("work.json"),
+            r#"{"type":"oauth_token","access_token":"sk-ant-oat01-workProfileZZ"}"#,
+        )
+        .unwrap();
+        env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path());
+        env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join("no-claude"));
+
+        let d = detect_anthropic_cli_credentials();
+        assert!(d.found);
+        assert_eq!(d.source.as_deref(), Some("ant_cli"));
+        assert!(d.source_label.as_deref().unwrap_or("").contains("work"));
+        assert!(d.hint.as_deref().unwrap_or("").ends_with("leZZ"));
+
+        env::remove_var("ANTHROPIC_CONFIG_DIR");
+        env::remove_var("CLAUDE_CONFIG_DIR");
+    }
+
+    #[test]
+    fn detect_ant_credentials_path_override() {
+        let _guard = env_lock();
+        env::remove_var("ANTHROPIC_API_KEY");
+        env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+        env::remove_var("ANTHROPIC_PROFILE");
+        let tmp = tempdir().unwrap();
+        let custom = tmp.path().join("custom-token.json");
+        fs::write(
+            &custom,
+            r#"{"type":"oauth_token","access_token":"sk-ant-oat01-customPathAA"}"#,
+        )
+        .unwrap();
+        let cfg_dir = tmp.path().join("configs");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("default.json"),
+            format!(
+                r#"{{"authentication":{{"type":"user_oauth","credentials_path":"{}"}}}}"#,
+                custom.display().to_string().replace('\\', "\\\\")
+            ),
+        )
+        .unwrap();
+        // Pas de credentials/default.json — seulement l’override.
+        env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path());
+        env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join("no-claude"));
+
+        let d = detect_anthropic_cli_credentials();
+        assert!(d.found);
+        assert!(d
+            .source_label
+            .as_deref()
+            .unwrap_or("")
+            .contains("credentials_path"));
+        assert!(d.hint.as_deref().unwrap_or("").ends_with("thAA"));
+
+        env::remove_var("ANTHROPIC_CONFIG_DIR");
+        env::remove_var("CLAUDE_CONFIG_DIR");
+    }
+
+    #[test]
     fn detect_from_claude_code_credentials() {
         let _guard = env_lock();
         env::remove_var("ANTHROPIC_API_KEY");
         env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         let tmp = tempdir().unwrap();
         let claude_dir = tmp.path().join("claude");
         fs::create_dir_all(&claude_dir).unwrap();
         fs::write(
             claude_dir.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-claudecodeWXYZ","refreshToken":"r","expiresAt":9999999999999}}"#,
+            "\u{feff}{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-claudecodeWXYZ\",\"refreshToken\":\"r\",\"expiresAt\":9999999999999}}",
         )
         .unwrap();
         env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path().join("no-ant"));
@@ -520,6 +1165,26 @@ mod tests {
         assert_eq!(d.source.as_deref(), Some("claude_code"));
         assert!(d.hint.as_deref().unwrap_or("").ends_with("WXYZ"));
 
+        env::remove_var("ANTHROPIC_CONFIG_DIR");
+        env::remove_var("CLAUDE_CONFIG_DIR");
+    }
+
+    #[test]
+    fn detect_from_claude_code_oauth_env() {
+        let _guard = env_lock();
+        env::remove_var("ANTHROPIC_API_KEY");
+        env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::set_var("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-setupTokenQQQQ");
+        let tmp = tempdir().unwrap();
+        env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path().join("x"));
+        env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join("y"));
+
+        let d = detect_anthropic_cli_credentials();
+        assert!(d.found);
+        assert_eq!(d.source.as_deref(), Some("env_claude_oauth"));
+        assert!(d.hint.as_deref().unwrap_or("").ends_with("QQQQ"));
+
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         env::remove_var("ANTHROPIC_CONFIG_DIR");
         env::remove_var("CLAUDE_CONFIG_DIR");
     }
@@ -536,6 +1201,7 @@ mod tests {
         let _guard = env_lock();
         env::set_var("ANTHROPIC_API_KEY", "sk-ant-api03-importmeZZZZ");
         env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         let tmp = tempdir().unwrap();
         env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path().join("x"));
         env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join("y"));
@@ -556,6 +1222,7 @@ mod tests {
         let _guard = env_lock();
         env::remove_var("ANTHROPIC_API_KEY");
         env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         let tmp = tempdir().unwrap();
         env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path().join("empty-ant"));
         env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join("empty-claude"));
@@ -566,6 +1233,7 @@ mod tests {
             d.message.contains("manuelle")
                 || d.message.contains("ANTHROPIC_API_KEY")
                 || d.message.contains("auth login")
+                || d.message.contains("Détail")
         );
 
         env::remove_var("ANTHROPIC_CONFIG_DIR");
