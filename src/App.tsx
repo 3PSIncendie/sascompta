@@ -72,6 +72,8 @@ function previewWorkspace(): WorkspaceInfo | null {
       bic: "QNTOFRP1XXX",
       invoiceBillingNotes:
         "Paiement à 45 jours fin de mois. Pénalités de retard : taux BCE + 10 points.",
+      cfeEnabled: false,
+      cvaeEnabled: false,
     },
     fiscalYear: {
       id: 1,

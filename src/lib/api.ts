@@ -560,6 +560,29 @@ export const api = {
     }),
   refreshLiasseDossier: (periodKey: string) =>
     invoke<DeclarationDossier>("refresh_liasse_dossier", { periodKey }),
+  ensureCfeDossiers: () => invoke<DeclarationDossier[]>("ensure_cfe_dossiers"),
+  prepareCfeDossier: (input?: {
+    periodKey?: string | null;
+    dueDate?: string | null;
+  }) =>
+    invoke<DeclarationDossier>("prepare_cfe_dossier", {
+      periodKey: input?.periodKey ?? null,
+      dueDate: input?.dueDate ?? null,
+    }),
+  refreshCfeDossier: (periodKey: string) =>
+    invoke<DeclarationDossier>("refresh_cfe_dossier", { periodKey }),
+  ensureCvaeDossiers: () =>
+    invoke<DeclarationDossier[]>("ensure_cvae_dossiers"),
+  prepareCvaeDossier: (input?: {
+    periodKey?: string | null;
+    dueDate?: string | null;
+  }) =>
+    invoke<DeclarationDossier>("prepare_cvae_dossier", {
+      periodKey: input?.periodKey ?? null,
+      dueDate: input?.dueDate ?? null,
+    }),
+  refreshCvaeDossier: (periodKey: string) =>
+    invoke<DeclarationDossier>("refresh_cvae_dossier", { periodKey }),
 
   hectorRecheckImports: () =>
     invoke<ProposalInbox>("hector_recheck_imports"),

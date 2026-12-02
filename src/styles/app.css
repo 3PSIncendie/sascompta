@@ -1070,6 +1070,21 @@ button.linkish {
   font-size: 0.85rem;
 }
 
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  grid-column: 1 / -1;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  margin-top: 0.2rem;
+  flex-shrink: 0;
+}
+
 .hint {
   color: var(--ink-muted);
   font-size: 0.9rem;

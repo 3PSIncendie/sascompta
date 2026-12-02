@@ -22,6 +22,10 @@ pub const EINVOICE_LEAD_DAYS: i64 = 21;
 pub const IS_LEAD_DAYS: i64 = 21;
 /// Même fenêtre pour liasse / solde IS (indicatif 15/05 N+1).
 pub const LIASSE_LEAD_DAYS: i64 = 21;
+/// Même fenêtre pour CFE (15/12 indicatif).
+pub const CFE_LEAD_DAYS: i64 = 21;
+/// Même fenêtre pour CVAE (acomptes / solde indicatifs).
+pub const CVAE_LEAD_DAYS: i64 = 21;
 
 /// Seuil PME simplifié (42 500 €) — barème indicative, pas un moteur fiscal.
 pub const IS_REDUCED_RATE_THRESHOLD_CENTS: i64 = 4_250_000;
@@ -1878,6 +1882,338 @@ pub fn refresh_liasse_dossier(
     )
 }
 
+// ─── Phase E3 — CFE / CVAE (si params société) ─────────────────────────────
+
+/// CFE : échéance indicative 15 décembre.
+pub fn next_cfe_due(today: &str) -> String {
+    let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
+    if m < 12 || (m == 12 && d <= 15) {
+        format!("{y:04}-12-15")
+    } else {
+        format!("{:04}-12-15", y + 1)
+    }
+}
+
+pub fn cfe_period_for_due(due_date: &str) -> DbResult<Ca3Period> {
+    let (y, _m, _d) = parse_ymd(due_date)
+        .ok_or_else(|| format!("Date d’échéance CFE invalide : {due_date}"))?;
+    Ok(Ca3Period {
+        period_key: format!("cfe-{y:04}"),
+        period_from: format!("{y:04}-01-01"),
+        period_to: format!("{y:04}-12-31"),
+        due_date: due_date.to_string(),
+    })
+}
+
+/// CVAE : prochaine parmi 15/06, 15/09 (acomptes) et 15/05 N+1 (solde année civile).
+pub fn next_cvae_due(today: &str) -> String {
+    let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
+    let candidates = [
+        (y, 5u32),  // solde année N−1 (indicatif 15/05)
+        (y, 6),
+        (y, 9),
+        (y + 1, 5),
+        (y + 1, 6),
+    ];
+    for (cy, cm) in candidates {
+        if cy > y || (cy == y && (cm > m || (cm == m && d <= 15))) {
+            return format!("{cy:04}-{cm:02}-15");
+        }
+    }
+    format!("{:04}-05-15", y + 1)
+}
+
+pub fn cvae_period_for_due(due_date: &str) -> DbResult<Ca3Period> {
+    let (y, m, _d) = parse_ymd(due_date)
+        .ok_or_else(|| format!("Date d’échéance CVAE invalide : {due_date}"))?;
+    let (key, from, to) = if m == 5 {
+        // Solde année civile N−1
+        let py = y - 1;
+        (
+            format!("cvae-{py:04}-solde"),
+            format!("{py:04}-01-01"),
+            format!("{py:04}-12-31"),
+        )
+    } else if m == 6 {
+        (
+            format!("cvae-{y:04}-A1"),
+            format!("{y:04}-01-01"),
+            format!("{y:04}-06-30"),
+        )
+    } else {
+        (
+            format!("cvae-{y:04}-A2"),
+            format!("{y:04}-07-01"),
+            format!("{y:04}-12-31"),
+        )
+    };
+    Ok(Ca3Period {
+        period_key: key,
+        period_from: from,
+        period_to: to,
+        due_date: due_date.to_string(),
+    })
+}
+
+fn build_local_tax_snapshot(
+    conn: &Connection,
+    kind: &str,
+    period: &Ca3Period,
+) -> DbResult<(Vec<ChecklistItem>, Value, Vec<MissingPiece>, Option<Value>)> {
+    let org = super::load_organization(conn)?;
+    let enabled = match kind {
+        "cfe" => org.cfe_enabled,
+        "cvae" => org.cvae_enabled,
+        _ => false,
+    };
+    let label = if kind == "cfe" { "CFE" } else { "CVAE" };
+    let siret_ok = org
+        .siret
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    let checklist = vec![
+        ChecklistItem {
+            code: "PARAM".into(),
+            label: format!("{label} activée dans Ma SAS"),
+            ok: enabled,
+            detail: Some(if enabled {
+                "Paramètre société actif".into()
+            } else {
+                "Inactive — activez dans Ma SAS pour suivre l’échéance".into()
+            }),
+        },
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "SIRET renseigné (Ma SAS)".into(),
+            ok: siret_ok,
+            detail: Some(if siret_ok {
+                org.siret.clone().unwrap_or_default()
+            } else {
+                "Manquant".into()
+            }),
+        },
+        ChecklistItem {
+            code: "HITL_PAY".into(),
+            label: format!("Paiement {label} = confirmation humaine (jamais auto)"),
+            ok: true,
+            detail: Some("Dossier local uniquement — aucun prélèvement SasCompta".into()),
+        },
+        ChecklistItem {
+            code: "AMOUNT".into(),
+            label: format!("Montant {label} à saisir / vérifier (avis d’imposition)"),
+            ok: false,
+            detail: Some(
+                "SasCompta ne calcule pas la CFE/CVAE — reportez l’avis DGFiP".into(),
+            ),
+        },
+    ];
+
+    let mut missing = Vec::new();
+    for item in &checklist {
+        if !item.ok && item.code != "HITL_PAY" {
+            missing.push(MissingPiece {
+                code: item.code.clone(),
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                nav_target: match item.code.as_str() {
+                    "PARAM" | "SIRET" => Some("ma-sas".into()),
+                    _ => Some("tva".into()),
+                },
+            });
+        }
+    }
+
+    let summary = json!({
+        "kind": kind,
+        "periodKey": period.period_key,
+        "periodFrom": period.period_from,
+        "periodTo": period.period_to,
+        "dueDate": period.due_date,
+        "enabled": enabled,
+        "disclaimer": format!(
+            "Brouillon local {label}. Pas de calcul fiscal automatique. Paiement = HITL."
+        ),
+    });
+
+    let prev = previous_prepared_baseline(conn, kind, &period.period_key)?;
+    let diff = prev.map(|baseline| {
+        json!({
+            "previousPeriodKey": baseline.get("periodKey").cloned().unwrap_or(Value::Null),
+            "previousEnabled": baseline.get("enabled").cloned().unwrap_or(Value::Null),
+            "currentEnabled": enabled,
+        })
+    });
+
+    Ok((checklist, summary, missing, diff))
+}
+
+fn mark_dossier_prepared(
+    conn: &Connection,
+    existing: &DeclarationDossier,
+    checklist: &[ChecklistItem],
+    summary: &Value,
+    missing: &[MissingPiece],
+    diff: &Option<Value>,
+) -> DbResult<DeclarationDossier> {
+    let now = now_iso();
+    let checklist_json = serde_json::to_string(checklist).unwrap_or_else(|_| "[]".into());
+    let summary_json = summary.to_string();
+    let missing_json = serde_json::to_string(missing).unwrap_or_else(|_| "[]".into());
+    let diff_json = diff.as_ref().map(|d| d.to_string());
+    let baseline_json = summary_json.clone();
+    conn.execute(
+        "UPDATE declaration_dossier SET
+            status = 'prepared',
+            checklist_json = ?1,
+            summary_json = ?2,
+            missing_json = ?3,
+            diff_json = ?4,
+            baseline_json = ?5,
+            prepared_at = ?6,
+            updated_at = ?6
+         WHERE id = ?7",
+        params![
+            checklist_json,
+            summary_json,
+            missing_json,
+            diff_json,
+            baseline_json,
+            now,
+            existing.id,
+        ],
+    )?;
+    get_dossier(conn, existing.id)
+}
+
+pub fn ensure_cfe_dossiers(conn: &Connection, today: &str) -> DbResult<Vec<DeclarationDossier>> {
+    let org = super::load_organization(conn)?;
+    if !org.cfe_enabled {
+        return Ok(vec![]);
+    }
+    let due = next_cfe_due(today);
+    let delta = days_between(today, &due).unwrap_or(i64::MAX);
+    if delta > CFE_LEAD_DAYS {
+        return Ok(vec![]);
+    }
+    let period = cfe_period_for_due(&due)?;
+    let (checklist, summary, missing, diff) = build_local_tax_snapshot(conn, "cfe", &period)?;
+    let dossier = upsert_dossier_row(
+        conn, "cfe", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    Ok(vec![dossier])
+}
+
+pub fn prepare_cfe_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "cfe", period_key)?.ok_or_else(|| {
+        format!("Dossier CFE {period_key} introuvable — assurez d’abord l’échéance")
+    })?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    let (checklist, mut summary, missing, diff) = build_local_tax_snapshot(conn, "cfe", &period)?;
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("periodKey".into(), json!(period.period_key));
+    }
+    mark_dossier_prepared(conn, &existing, &checklist, &summary, &missing, &diff)
+}
+
+pub fn prepare_cfe_for_due_date(conn: &Connection, due_date: &str) -> DbResult<DeclarationDossier> {
+    let org = super::load_organization(conn)?;
+    if !org.cfe_enabled {
+        return Err("CFE inactive dans Ma SAS — activez le paramètre pour préparer un dossier".into());
+    }
+    let period = cfe_period_for_due(due_date)?;
+    let (checklist, summary, missing, diff) = build_local_tax_snapshot(conn, "cfe", &period)?;
+    upsert_dossier_row(conn, "cfe", &period, &checklist, &summary, &missing, &diff, true)?;
+    prepare_cfe_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_cfe_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "cfe", period_key)?
+        .ok_or_else(|| format!("Dossier CFE {period_key} introuvable"))?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_local_tax_snapshot(conn, "cfe", &period)?;
+    upsert_dossier_row(conn, "cfe", &period, &checklist, &summary, &missing, &diff, true)
+}
+
+pub fn ensure_cvae_dossiers(conn: &Connection, today: &str) -> DbResult<Vec<DeclarationDossier>> {
+    let org = super::load_organization(conn)?;
+    if !org.cvae_enabled {
+        return Ok(vec![]);
+    }
+    let due = next_cvae_due(today);
+    let delta = days_between(today, &due).unwrap_or(i64::MAX);
+    if delta > CVAE_LEAD_DAYS {
+        return Ok(vec![]);
+    }
+    let period = cvae_period_for_due(&due)?;
+    let (checklist, summary, missing, diff) = build_local_tax_snapshot(conn, "cvae", &period)?;
+    let dossier = upsert_dossier_row(
+        conn, "cvae", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    Ok(vec![dossier])
+}
+
+pub fn prepare_cvae_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "cvae", period_key)?.ok_or_else(|| {
+        format!("Dossier CVAE {period_key} introuvable — assurez d’abord l’échéance")
+    })?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    let (checklist, mut summary, missing, diff) = build_local_tax_snapshot(conn, "cvae", &period)?;
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("periodKey".into(), json!(period.period_key));
+    }
+    mark_dossier_prepared(conn, &existing, &checklist, &summary, &missing, &diff)
+}
+
+pub fn prepare_cvae_for_due_date(
+    conn: &Connection,
+    due_date: &str,
+) -> DbResult<DeclarationDossier> {
+    let org = super::load_organization(conn)?;
+    if !org.cvae_enabled {
+        return Err(
+            "CVAE inactive dans Ma SAS — activez le paramètre pour préparer un dossier".into(),
+        );
+    }
+    let period = cvae_period_for_due(due_date)?;
+    let (checklist, summary, missing, diff) = build_local_tax_snapshot(conn, "cvae", &period)?;
+    upsert_dossier_row(
+        conn, "cvae", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    prepare_cvae_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_cvae_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "cvae", period_key)?
+        .ok_or_else(|| format!("Dossier CVAE {period_key} introuvable"))?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_local_tax_snapshot(conn, "cvae", &period)?;
+    upsert_dossier_row(
+        conn, "cvae", &period, &checklist, &summary, &missing, &diff, true,
+    )
+}
+
 fn next_monthly_vat_due(today: &str) -> String {
     let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
     if d <= 19 {
@@ -2132,5 +2468,57 @@ mod tests {
 
         let early = ensure_liasse_dossiers(&conn, "2026-06-01").unwrap();
         assert!(early.is_empty());
+    }
+
+    #[test]
+    fn cfe_cvae_off_by_default() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("cfe-off.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        assert!(ensure_cfe_dossiers(&conn, "2026-12-01").unwrap().is_empty());
+        assert!(ensure_cvae_dossiers(&conn, "2026-06-01").unwrap().is_empty());
+        assert_eq!(next_cfe_due("2026-11-20"), "2026-12-15");
+        assert_eq!(next_cvae_due("2026-05-20"), "2026-06-15");
+    }
+
+    #[test]
+    fn ensure_and_prepare_cfe_when_enabled() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("cfe-on.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute("UPDATE organization SET cfe_enabled = 1 WHERE id = 1", [])
+            .unwrap();
+
+        let ensured = ensure_cfe_dossiers(&conn, "2026-12-01").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "cfe");
+        assert_eq!(ensured[0].period_key, "cfe-2026");
+
+        let prepared = prepare_cfe_dossier(&conn, "cfe-2026").unwrap();
+        assert_eq!(prepared.status, "prepared");
+        assert!(prepared.missing.iter().any(|m| m.code == "AMOUNT"));
+
+        let early = ensure_cfe_dossiers(&conn, "2026-10-01").unwrap();
+        assert!(early.is_empty());
+    }
+
+    #[test]
+    fn ensure_and_prepare_cvae_when_enabled() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("cvae-on.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute("UPDATE organization SET cvae_enabled = 1 WHERE id = 1", [])
+            .unwrap();
+
+        let ensured = ensure_cvae_dossiers(&conn, "2026-06-01").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "cvae");
+        assert_eq!(ensured[0].period_key, "cvae-2026-A1");
+
+        let prepared = prepare_cvae_for_due_date(&conn, "2026-06-15").unwrap();
+        assert_eq!(prepared.status, "prepared");
     }
 }

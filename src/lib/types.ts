@@ -15,6 +15,10 @@ export interface Organization {
   bic?: string | null;
   /** Note permanente « conditions de facturation » (préremplit les nouvelles factures). */
   invoiceBillingNotes?: string | null;
+  /** CFE paramétrée → calendrier + dossier (Phase E3). */
+  cfeEnabled?: boolean;
+  /** CVAE paramétrée → calendrier + dossier (Phase E3). */
+  cvaeEnabled?: boolean;
 }
 
 export interface UpdateOrganizationInput {
@@ -32,6 +36,8 @@ export interface UpdateOrganizationInput {
   fiscalYearLabel: string;
   startDate: string;
   endDate: string;
+  cfeEnabled?: boolean;
+  cvaeEnabled?: boolean;
 }
 
 export interface LocalProfile {

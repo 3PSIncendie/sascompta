@@ -8,6 +8,8 @@ import { api } from "../lib/api";
 import { formatDeclarationDiff } from "../lib/declarationDiffs";
 import {
   liasseDueForFyEnd,
+  nextCfeDue,
+  nextCvaeDue,
   nextIsAcompteDue,
 } from "../lib/deadlines";
 import { formatEuros, formatRateBp } from "../lib/money";
@@ -139,9 +141,17 @@ export function TaxScreen() {
     async function boot() {
       const ctxIs = loadPrepareContext("is");
       const ctxLiasse = loadPrepareContext("liasse");
+      const ctxCfe = loadPrepareContext("cfe");
+      const ctxCvae = loadPrepareContext("cvae");
       const ctxCa3 = loadPrepareContext("ca3");
-      const ctx = ctxIs ?? ctxLiasse ?? ctxCa3;
+      const ctx = ctxIs ?? ctxLiasse ?? ctxCfe ?? ctxCvae ?? ctxCa3;
       if (!ctx) return;
+
+      const fiscalTab =
+        ctx.kind === "is" ||
+        ctx.kind === "liasse" ||
+        ctx.kind === "cfe" ||
+        ctx.kind === "cvae";
 
       if (!PREVIEW && isTauriRuntime()) {
         try {
@@ -158,6 +168,16 @@ export function TaxScreen() {
               periodKey: ctx.periodKey,
               dueDate: ctx.dueDate,
             });
+          } else if (ctx.kind === "cfe") {
+            d = await api.prepareCfeDossier({
+              periodKey: ctx.periodKey,
+              dueDate: ctx.dueDate,
+            });
+          } else if (ctx.kind === "cvae") {
+            d = await api.prepareCvaeDossier({
+              periodKey: ctx.periodKey,
+              dueDate: ctx.dueDate,
+            });
           } else {
             d = await api.prepareCa3Dossier({
               periodKey: ctx.periodKey,
@@ -168,14 +188,14 @@ export function TaxScreen() {
           setDossier(d);
           setFromDate(d.periodFrom);
           setToDate(d.periodTo);
-          setTab(d.kind === "is" || d.kind === "liasse" ? "is" : "ca3");
+          setTab(fiscalTab ? "is" : "ca3");
           if (ctx.intent === "send" && d.kind === "ca3") {
             setStatus(
               "Envoi depuis Accueil/Agenda — confirmez « Envoyer CA3 (EDI) » ou Accepté/Refusé ci-dessous (HITL).",
             );
-          } else if (d.kind === "is" || d.kind === "liasse") {
+          } else if (fiscalTab) {
             setStatus(
-              "Dossier fiscal local — estimation simplifiée, paiement / dépôt = HITL hors app.",
+              "Dossier fiscal local — paiement / dépôt = HITL hors app.",
             );
           }
         } catch (e) {
@@ -184,7 +204,7 @@ export function TaxScreen() {
       } else {
         setFromDate(ctx.periodFrom);
         setToDate(ctx.periodTo);
-        setTab(ctx.kind === "is" || ctx.kind === "liasse" ? "is" : "ca3");
+        setTab(fiscalTab ? "is" : "ca3");
         if (ctx.intent === "send" && ctx.kind === "ca3") {
           setStatus(
             "Envoi depuis Accueil/Agenda — confirmez « Envoyer CA3 (EDI) » ci-dessous (HITL).",
@@ -237,11 +257,49 @@ export function TaxScreen() {
           ? await api.refreshIsDossier(dossier.periodKey)
           : dossier.kind === "liasse"
             ? await api.refreshLiasseDossier(dossier.periodKey)
-            : await api.refreshCa3Dossier(dossier.periodKey);
+            : dossier.kind === "cfe"
+              ? await api.refreshCfeDossier(dossier.periodKey)
+              : dossier.kind === "cvae"
+                ? await api.refreshCvaeDossier(dossier.periodKey)
+                : await api.refreshCa3Dossier(dossier.periodKey);
       setDossier(d);
       if (d.kind === "ca3") await refreshConnector();
     } catch (e) {
       setError(String(e));
+    }
+  }
+
+  async function prepareLocalTax(kind: "cfe" | "cvae") {
+    const today = new Date();
+    const todayYmd = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, "0"),
+      String(today.getDate()).padStart(2, "0"),
+    ].join("-");
+    const dueDate =
+      kind === "cfe" ? nextCfeDue(todayYmd) : nextCvaeDue(todayYmd);
+
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(`Dossier ${kind.toUpperCase()} (aperçu) — échéance ${dueDate}.`);
+      setTab("is");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const d =
+        kind === "cfe"
+          ? await api.prepareCfeDossier({ dueDate })
+          : await api.prepareCvaeDossier({ dueDate });
+      setDossier(d);
+      setFromDate(d.periodFrom);
+      setToDate(d.periodTo);
+      setTab("is");
+      setStatus(`Dossier ${kind.toUpperCase()} ${d.periodKey} préparé.`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -384,7 +442,11 @@ export function TaxScreen() {
               ? "Dossier acompte IS"
               : dossier.kind === "liasse"
                 ? "Dossier liasse"
-                : "Dossier CA3 période"
+                : dossier.kind === "cfe"
+                  ? "Dossier CFE"
+                  : dossier.kind === "cvae"
+                    ? "Dossier CVAE"
+                    : "Dossier CA3 période"
           }
         >
           <strong>
@@ -392,7 +454,11 @@ export function TaxScreen() {
               ? "Dossier IS"
               : dossier.kind === "liasse"
                 ? "Dossier liasse"
-                : "Dossier CA3"}{" "}
+                : dossier.kind === "cfe"
+                  ? "Dossier CFE"
+                  : dossier.kind === "cvae"
+                    ? "Dossier CVAE"
+                    : "Dossier CA3"}{" "}
             {dossier.periodKey}{" "}
             <span className="muted">
               ({dossier.periodFrom} → {dossier.periodTo}) · échéance{" "}
@@ -408,6 +474,11 @@ export function TaxScreen() {
                       tvaProfile.provider ? ` · ${tvaProfile.provider}` : ""
                     }.`
                   : " Configurez le connecteur TVA EDI dans Ma SAS."}
+              </>
+            ) : dossier.kind === "cfe" || dossier.kind === "cvae" ? (
+              <>
+                Brouillon local — reportez le montant de l’avis DGFiP. Paiement =
+                HITL hors app. Activez CFE/CVAE dans Ma SAS pour l’agenda.
               </>
             ) : (
               <>
@@ -575,11 +646,11 @@ export function TaxScreen() {
 
       {tab === "is" && (
         <section className="help-callout" aria-label="IS et liasse">
-          <strong>Acomptes IS &amp; liasse (brouillon)</strong>
+          <strong>IS, liasse, CFE &amp; CVAE (brouillon)</strong>
           <p className="hint">
-            Estimation locale sur le résultat comptable (barème PME indicatif
-            15&nbsp;% / 25&nbsp;%). Ce n’est pas un résultat fiscal ni une liasse
-            2065. Paiement et dépôt = confirmation humaine hors app.
+            IS : estimation locale sur le résultat comptable (PME 15&nbsp;% /
+            25&nbsp;%). CFE / CVAE : dossiers locaux si activés dans Ma SAS —
+            reportez l’avis, pas de calcul auto. Paiement / dépôt = HITL.
           </p>
           <div className="btn-row" style={{ marginTop: "0.75rem" }}>
             <button
@@ -598,12 +669,23 @@ export function TaxScreen() {
             >
               Préparer liasse
             </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={busy}
+              onClick={() => void prepareLocalTax("cfe")}
+            >
+              Préparer CFE
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={busy}
+              onClick={() => void prepareLocalTax("cvae")}
+            >
+              Préparer CVAE
+            </button>
           </div>
-          {(!dossier || (dossier.kind !== "is" && dossier.kind !== "liasse")) && (
-            <p className="hint" style={{ marginTop: "0.75rem" }}>
-              Ou utilisez « Préparer IS / liasse » depuis l’agenda Accueil.
-            </p>
-          )}
         </section>
       )}
 
