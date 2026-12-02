@@ -1570,3 +1570,89 @@ pub struct BrainChatResult {
     pub ui_actions: Vec<BrainUiAction>,
 }
 
+
+// —— Phase E4 : banque avancée (match relevé + SEPA HITL) ————————————————
+
+/// Candidat de lettrage relevé bancaire ↔ facture client ouverte (montant exact).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankMatchCandidate {
+    pub document_import_id: i64,
+    pub source_file_name: String,
+    pub amount_cents: i64,
+    pub bank_direction: String,
+    pub issue_date: Option<String>,
+    pub invoice_id: i64,
+    pub invoice_number: Option<String>,
+    pub invoice_remaining_cents: i64,
+    pub third_party_id: i64,
+    pub third_party_code: String,
+    pub third_party_name: String,
+    /// `high` si tiers OCR = client facture ; sinon `medium`.
+    pub confidence: String,
+    pub party_matched: bool,
+}
+
+/// Résultat d’acceptation d’un match banque (BQ postée + paiement lié, sans 2ᵉ BQ).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankMatchResult {
+    pub document_import_id: i64,
+    pub invoice_id: i64,
+    pub entry_id: i64,
+    pub payment: Payment,
+}
+
+/// Instantané léger rapprochement 512 (pas un lettrage multi-mouvements complet).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankReconciliationSnapshot {
+    pub bank_account: String,
+    pub ledger_debit_cents: i64,
+    pub ledger_credit_cents: i64,
+    pub ledger_balance_cents: i64,
+    pub pending_bank_imports: i64,
+    pub open_match_candidates: i64,
+    pub sepa_runs_count: i64,
+    pub notes: String,
+}
+
+/// Export SEPA credit transfer — **toujours** HITL (`hitl_confirmed` obligatoire).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SepaExportInput {
+    pub creditor_name: String,
+    pub creditor_iban: String,
+    #[serde(default)]
+    pub creditor_bic: Option<String>,
+    pub amount_cents: i64,
+    #[serde(default)]
+    pub remittance: Option<String>,
+    #[serde(default)]
+    pub execution_date: Option<String>,
+    /// Chemin fichier de sortie (sinon `sepa/` à côté du workspace).
+    #[serde(default)]
+    pub output_path: Option<String>,
+    /// Doit être `true` — aucun export silencieux.
+    pub hitl_confirmed: bool,
+    #[serde(default)]
+    pub invoice_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SepaOutboundRun {
+    pub id: i64,
+    pub created_at: String,
+    pub execution_date: String,
+    pub amount_cents: i64,
+    pub creditor_name: String,
+    pub creditor_iban: String,
+    pub creditor_bic: Option<String>,
+    pub remittance: Option<String>,
+    pub payload_path: String,
+    pub hitl_confirmed: bool,
+    pub status: String,
+    pub invoice_id: Option<i64>,
+    pub end_to_end_id: String,
+}

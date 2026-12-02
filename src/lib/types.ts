@@ -974,6 +974,7 @@ export type NavId =
   | "journaux"
   | "ecritures"
   | "import-docs"
+  | "banque"
   | "grand-livre"
   | "tva"
   | "immos"
@@ -1128,4 +1129,67 @@ export interface DsnExportRun {
   path?: string | null;
   checklistJson: string;
   createdAt: string;
+}
+
+/** Phase E4 — candidat lettrage relevé ↔ facture. */
+export interface BankMatchCandidate {
+  documentImportId: number;
+  sourceFileName: string;
+  amountCents: number;
+  bankDirection: string;
+  issueDate?: string | null;
+  invoiceId: number;
+  invoiceNumber?: string | null;
+  invoiceRemainingCents: number;
+  thirdPartyId: number;
+  thirdPartyCode: string;
+  thirdPartyName: string;
+  confidence: string;
+  partyMatched: boolean;
+}
+
+export interface BankMatchResult {
+  documentImportId: number;
+  invoiceId: number;
+  entryId: number;
+  payment: Payment;
+}
+
+export interface BankReconciliationSnapshot {
+  bankAccount: string;
+  ledgerDebitCents: number;
+  ledgerCreditCents: number;
+  ledgerBalanceCents: number;
+  pendingBankImports: number;
+  openMatchCandidates: number;
+  sepaRunsCount: number;
+  notes: string;
+}
+
+export interface SepaExportInput {
+  creditorName: string;
+  creditorIban: string;
+  creditorBic?: string | null;
+  amountCents: number;
+  remittance?: string | null;
+  executionDate?: string | null;
+  outputPath?: string | null;
+  hitlConfirmed: boolean;
+  invoiceId?: number | null;
+}
+
+export interface SepaOutboundRun {
+  id: number;
+  createdAt: string;
+  executionDate: string;
+  amountCents: number;
+  creditorName: string;
+  creditorIban: string;
+  creditorBic?: string | null;
+  remittance?: string | null;
+  payloadPath: string;
+  hitlConfirmed: boolean;
+  status: string;
+  invoiceId?: number | null;
+  endToEndId: string;
 }

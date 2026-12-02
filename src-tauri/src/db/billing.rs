@@ -4336,6 +4336,66 @@ pub fn list_payments(conn: &Connection, invoice_id: Option<i64>) -> DbResult<Vec
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
+/// Lie un paiement à une écriture BQ **déjà postée** (match relevé Phase E4).
+///
+/// Ne crée **pas** de nouvelle écriture — anti double-post 512/411.
+pub fn link_bank_payment(
+    conn: &Connection,
+    invoice_id: i64,
+    entry_id: i64,
+    amount_cents: i64,
+    paid_on: &str,
+    bank_ref: Option<&str>,
+) -> DbResult<Payment> {
+    let inv = get_invoice(conn, invoice_id)?;
+    if matches!(inv.status.as_str(), "draft" | "cancelled") {
+        return Err("Paiement réservé aux factures émises".into());
+    }
+    if inv.kind == "credit_note" {
+        return Err("Enregistrez plutôt un remboursement hors MVP paiement client".into());
+    }
+    if amount_cents <= 0 {
+        return Err("Montant de paiement invalide".into());
+    }
+    let remaining = inv.ttc_cents - inv.paid_cents;
+    if amount_cents > remaining {
+        return Err(format!(
+            "Montant trop élevé (reste dû {} centimes)",
+            remaining
+        )
+        .into());
+    }
+    let status: String = conn.query_row(
+        "SELECT status FROM entry WHERE id = ?1",
+        params![entry_id],
+        |r| r.get(0),
+    )?;
+    if status != "posted" {
+        return Err("Écriture banque non postée — impossible de lier le paiement".into());
+    }
+    let bank_ref = bank_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let lettre = soft_lettre_for_invoice(&inv);
+    apply_soft_lettre(conn, entry_id, &lettre, paid_on)?;
+    if let Some(vte_id) = inv.entry_id {
+        apply_soft_lettre(conn, vte_id, &lettre, paid_on)?;
+    }
+    conn.execute(
+        "INSERT INTO payment(invoice_id, paid_on, amount_cents, method, bank_ref, entry_id,
+                             fee_cents, fee_account, cession_entry_id)
+         VALUES (?1, ?2, ?3, 'virement', ?4, ?5, 0, NULL, NULL)",
+        params![invoice_id, paid_on, amount_cents, bank_ref, entry_id],
+    )?;
+    let payment_id = conn.last_insert_rowid();
+    refresh_invoice_payment_status(conn, invoice_id)?;
+    list_payments(conn, Some(invoice_id))?
+        .into_iter()
+        .find(|p| p.id == payment_id)
+        .ok_or_else(|| "Paiement introuvable après lien banque".into())
+}
+
 /// Enregistre un encaissement : paiement + écriture BQ **postée** (512/411) + lettrage soft.
 ///
 /// La BQ est validée immédiatement pour aligner le statut commercial `paid` /
