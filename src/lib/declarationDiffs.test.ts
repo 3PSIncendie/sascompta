@@ -64,6 +64,56 @@ describe("formatDeclarationDiff", () => {
     expect(label).toContain("2024");
   });
 
+  it("formats IS / liasse deltas", () => {
+    expect(
+      formatDeclarationDiff({
+        ...base,
+        kind: "is",
+        diff: {
+          previousPeriodKey: "2026-A3",
+          deltaSuggestedAcompteCents: 1_200,
+        },
+      }),
+    ).toContain("acompte proposé");
+    expect(
+      formatDeclarationDiff({
+        ...base,
+        kind: "liasse",
+        diff: {
+          previousPeriodKey: "2025-liasse",
+          deltaEstimatedIsCents: 5_000,
+          deltaResultatCents: 10_000,
+        },
+      }),
+    ).toContain("IS estimé");
+  });
+
+  it("formats CFE / CVAE enabled diffs", () => {
+    const cfe = formatDeclarationDiff({
+      ...base,
+      kind: "cfe",
+      diff: {
+        previousPeriodKey: "cfe-2025",
+        previousEnabled: true,
+        currentEnabled: true,
+      },
+    });
+    expect(cfe).toContain("CFE");
+    expect(cfe).toContain("avis");
+
+    const cvae = formatDeclarationDiff({
+      ...base,
+      kind: "cvae",
+      diff: {
+        previousPeriodKey: "cvae-2025",
+        previousEnabled: false,
+        currentEnabled: true,
+      },
+    });
+    expect(cvae).toContain("CVAE");
+    expect(cvae).toContain("off → on");
+  });
+
   it("returns null without usable delta", () => {
     expect(formatDeclarationDiff({ ...base, diff: null })).toBeNull();
     expect(formatDeclarationDiff({ ...base, diff: {} })).toBeNull();
@@ -103,9 +153,19 @@ describe("collectMissingPieces / match", () => {
     const dossiers = previewDeclarationDossiers();
     const hit = matchDossierForDeadline(dossiers, "tva", "2026-12-19");
     expect(hit?.kind).toBe("ca3");
-    expect(activeDeclarationDossiers(dossiers)).toHaveLength(3);
+    expect(activeDeclarationDossiers(dossiers).length).toBeGreaterThanOrEqual(6);
     expect(matchDossierForDeadline(dossiers, "is", "2026-12-15")?.kind).toBe(
       "is",
     );
+    expect(matchDossierForDeadline(dossiers, "cfe", "2026-12-15")?.kind).toBe(
+      "cfe",
+    );
+    expect(missingHasCfeAmount(dossiers)).toBe(true);
   });
 });
+
+function missingHasCfeAmount(dossiers: DeclarationDossier[]): boolean {
+  return collectMissingPieces(dossiers).some(
+    (m) => m.dossierKind === "cfe" && m.code === "AMOUNT",
+  );
+}

@@ -192,6 +192,26 @@ export function formatDeclarationDiff(
     return `Diff liasse${vs} : Δ IS estimé ${formatEuros(delta)}${resPart}`;
   }
 
+  if (dossier.kind === "cfe" || dossier.kind === "cvae") {
+    const label = dossier.kind === "cfe" ? "CFE" : "CVAE";
+    const prev = diff.previousEnabled;
+    const curr = diff.currentEnabled;
+    const prevBool = typeof prev === "boolean" ? prev : null;
+    const currBool = typeof curr === "boolean" ? curr : null;
+    if (prevBool === null && currBool === null) {
+      return prevKey
+        ? `Diff ${label}${vs} : dossier local (montant avis = HITL)`
+        : null;
+    }
+    if (prevBool !== null && currBool !== null && prevBool !== currBool) {
+      return `Diff ${label}${vs} : param ${prevBool ? "on" : "off"} → ${currBool ? "on" : "off"}`;
+    }
+    if (currBool === true) {
+      return `Diff ${label}${vs} : activé — reportez le montant de l’avis (HITL)`;
+    }
+    return `Diff ${label}${vs} : désactivé dans Ma SAS`;
+  }
+
   return null;
 }
 
@@ -349,10 +369,109 @@ export function previewDeclarationDossiers(): DeclarationDossier[] {
         suggestedAcompteCents: 21_281,
       },
       missing: [],
-      diff: null,
+      diff: {
+        previousPeriodKey: "2026-A3",
+        deltaSuggestedAcompteCents: 1_200,
+      },
       preparedAt: null,
       createdAt: "2026-12-01T09:10:00Z",
       updatedAt: "2026-12-01T09:10:00Z",
+    },
+    {
+      id: 4,
+      kind: "liasse",
+      periodKey: "2026-liasse",
+      periodFrom: "2026-01-01",
+      periodTo: "2026-12-31",
+      dueDate: "2027-05-15",
+      status: "open",
+      checklist: [
+        {
+          code: "RESULT",
+          label: "Résultat comptable",
+          ok: true,
+        },
+      ],
+      summary: {
+        resultatCents: 567_500,
+        estimatedIsCents: 85_125,
+      },
+      missing: [],
+      diff: {
+        previousPeriodKey: "2025-liasse",
+        deltaEstimatedIsCents: 5_000,
+        deltaResultatCents: 20_000,
+      },
+      preparedAt: null,
+      createdAt: "2026-12-01T09:12:00Z",
+      updatedAt: "2026-12-01T09:12:00Z",
+    },
+    {
+      id: 5,
+      kind: "cfe",
+      periodKey: "cfe-2026",
+      periodFrom: "2026-01-01",
+      periodTo: "2026-12-31",
+      dueDate: "2026-12-15",
+      status: "prepared",
+      checklist: [
+        {
+          code: "AMOUNT",
+          label: "Montant avis CFE",
+          ok: false,
+          detail: "à reporter depuis l’avis",
+        },
+      ],
+      summary: { enabled: true },
+      missing: [
+        {
+          code: "AMOUNT",
+          label: "Montant avis CFE",
+          detail: "à reporter depuis l’avis",
+          navTarget: "tva",
+        },
+      ],
+      diff: {
+        previousPeriodKey: "cfe-2025",
+        previousEnabled: true,
+        currentEnabled: true,
+      },
+      preparedAt: "2026-12-01T10:20:00Z",
+      createdAt: "2026-12-01T09:15:00Z",
+      updatedAt: "2026-12-01T10:20:00Z",
+    },
+    {
+      id: 6,
+      kind: "cvae",
+      periodKey: "cvae-2026-06",
+      periodFrom: "2026-01-01",
+      periodTo: "2026-06-30",
+      dueDate: "2026-06-15",
+      status: "open",
+      checklist: [
+        {
+          code: "AMOUNT",
+          label: "Montant CVAE",
+          ok: false,
+        },
+      ],
+      summary: { enabled: true },
+      missing: [
+        {
+          code: "AMOUNT",
+          label: "Montant CVAE",
+          detail: "saisie manuelle HITL",
+          navTarget: "tva",
+        },
+      ],
+      diff: {
+        previousPeriodKey: "cvae-2025-09",
+        previousEnabled: false,
+        currentEnabled: true,
+      },
+      preparedAt: null,
+      createdAt: "2026-12-01T09:16:00Z",
+      updatedAt: "2026-12-01T09:16:00Z",
     },
   ];
 }
