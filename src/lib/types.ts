@@ -316,6 +316,8 @@ export interface CustomerOrder {
   source?: CustomerOrderSource | string;
   documentImportId?: number | null;
   pdfPath?: string | null;
+  /** Facture créée par conversion (si déjà facturée). */
+  invoiceId?: number | null;
   lines: CustomerOrderLine[];
 }
 
@@ -378,6 +380,8 @@ export interface Invoice {
   thirdPartyName: string;
   quoteId: number | null;
   parentInvoiceId: number | null;
+  /** Commande client d’origine (conversion commande → facture). */
+  customerOrderId?: number | null;
   status: InvoiceStatus | string;
   issueDate: string;
   dueDate: string | null;

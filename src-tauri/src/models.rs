@@ -676,6 +676,9 @@ pub struct CustomerOrder {
     pub document_import_id: Option<i64>,
     #[serde(default)]
     pub pdf_path: Option<String>,
+    /// Facture créée par `convert_order_to_invoice` (si déjà convertie).
+    #[serde(default)]
+    pub invoice_id: Option<i64>,
     pub lines: Vec<CustomerOrderLine>,
 }
 
@@ -724,6 +727,9 @@ pub struct Invoice {
     pub third_party_name: String,
     pub quote_id: Option<i64>,
     pub parent_invoice_id: Option<i64>,
+    /// Commande client d’origine (conversion commande → facture).
+    #[serde(default)]
+    pub customer_order_id: Option<i64>,
     pub status: String,
     pub issue_date: String,
     pub due_date: Option<String>,

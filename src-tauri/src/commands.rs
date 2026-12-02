@@ -761,6 +761,15 @@ pub fn convert_quote_to_invoice(
 }
 
 #[tauri::command]
+pub fn convert_order_to_invoice(
+    state: State<'_, AppState>,
+    order_id: i64,
+) -> Result<Invoice, String> {
+    db::with_conn(&state, |c| db::billing::convert_order_to_invoice(c, order_id))
+        .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn build_invoice_entry_draft(
     state: State<'_, AppState>,
     invoice_id: i64,

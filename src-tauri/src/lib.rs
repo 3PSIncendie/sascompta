@@ -113,6 +113,7 @@ pub fn run() {
             commands::create_deposit_invoice,
             commands::export_invoice_pdf,
             commands::convert_quote_to_invoice,
+            commands::convert_order_to_invoice,
             commands::build_invoice_entry_draft,
             commands::list_payments,
             commands::record_payment,

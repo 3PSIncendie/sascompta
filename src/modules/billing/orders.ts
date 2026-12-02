@@ -97,6 +97,7 @@ export function previewOrders(): CustomerOrder[] {
       createdAt: now,
       updatedAt: now,
       source: "native",
+      invoiceId: null,
       lines: [
         {
           id: 1,
