@@ -42,6 +42,8 @@ import type {
   L4Delegation,
   L4DelegationOptInInput,
   L4DelegationStatus,
+  L4MonthlyReview,
+  L4PolicyUpdateInput,
   EinvoicePartyProfile,
   SetDocumentSequenceInput,
   EinvoiceQueueItem,
@@ -622,6 +624,17 @@ export const api = {
   listL4ValidatingJournal: (channel?: string | null) =>
     invoke<OrganismSendJournalEntry[]>("list_l4_validating_journal", {
       channel: channel ?? null,
+    }),
+  updateL4Policies: (input: L4PolicyUpdateInput) =>
+    invoke<L4Delegation>("update_l4_policies", { input }),
+  listL4MonthlyReview: (yearMonth?: string | null) =>
+    invoke<L4MonthlyReview>("list_l4_monthly_review", {
+      yearMonth: yearMonth ?? null,
+    }),
+  ackL4MonthlyReview: (yearMonth: string, hitlConfirmed: boolean) =>
+    invoke<L4MonthlyReview>("ack_l4_monthly_review", {
+      yearMonth,
+      hitlConfirmed,
     }),
 
   hectorRecheckImports: () =>

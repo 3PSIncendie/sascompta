@@ -1672,6 +1672,12 @@ pub struct L4Delegation {
     pub requires_connector_mode: String,
     pub last_validated_journal_id: Option<i64>,
     pub max_net_cents: Option<i64>,
+    /// Plafond |Δ net| vs période précédente (cents). None = pas de gate écart.
+    #[serde(default)]
+    pub max_delta_cents: Option<i64>,
+    /// Flag préparatif (pas d’actuator L4 tiers en F3).
+    #[serde(default)]
+    pub block_new_tiers: bool,
     pub notes: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -1703,7 +1709,50 @@ pub struct L4DelegationOptInInput {
     #[serde(default)]
     pub max_net_cents: Option<i64>,
     #[serde(default)]
+    pub max_delta_cents: Option<i64>,
+    #[serde(default)]
+    pub block_new_tiers: Option<bool>,
+    #[serde(default)]
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4PolicyUpdateInput {
+    pub channel: String,
+    pub kind: String,
+    pub hitl_confirmed: bool,
+    #[serde(default)]
+    pub max_net_cents: Option<i64>,
+    #[serde(default)]
+    pub max_delta_cents: Option<i64>,
+    #[serde(default)]
+    pub block_new_tiers: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4MonthlyReviewItem {
+    pub journal_id: i64,
+    pub action: String,
+    pub status: String,
+    pub created_at: String,
+    pub period_key: Option<String>,
+    pub net_cents: Option<i64>,
+    pub provider: Option<String>,
+    pub dossier_id: Option<i64>,
+    pub run_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4MonthlyReview {
+    pub year_month: String,
+    pub actions: Vec<L4MonthlyReviewItem>,
+    pub total_net_cents: i64,
+    pub review_acked: bool,
+    pub previous_month_pending: bool,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

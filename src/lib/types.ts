@@ -1194,7 +1194,7 @@ export interface SepaOutboundRun {
   endToEndId: string;
 }
 
-/** Phase F1 — délégation L4 opt-in (gate, pas d’auto-envoi). */
+/** Phase F — délégation L4 opt-in + politiques / revue (F3). */
 export interface L4Delegation {
   id: number;
   channel: string;
@@ -1206,6 +1206,8 @@ export interface L4Delegation {
   requiresConnectorMode: string;
   lastValidatedJournalId?: number | null;
   maxNetCents?: number | null;
+  maxDeltaCents?: number | null;
+  blockNewTiers?: boolean;
   notes?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1230,5 +1232,37 @@ export interface L4DelegationOptInInput {
   kind: string;
   hitlConfirmed: boolean;
   maxNetCents?: number | null;
+  maxDeltaCents?: number | null;
+  blockNewTiers?: boolean | null;
   notes?: string | null;
+}
+
+export interface L4PolicyUpdateInput {
+  channel: string;
+  kind: string;
+  hitlConfirmed: boolean;
+  maxNetCents?: number | null;
+  maxDeltaCents?: number | null;
+  blockNewTiers?: boolean | null;
+}
+
+export interface L4MonthlyReviewItem {
+  journalId: number;
+  action: string;
+  status: string;
+  createdAt: string;
+  periodKey?: string | null;
+  netCents?: number | null;
+  provider?: string | null;
+  dossierId?: number | null;
+  runId: number;
+}
+
+export interface L4MonthlyReview {
+  yearMonth: string;
+  actions: L4MonthlyReviewItem[];
+  totalNetCents: number;
+  reviewAcked: boolean;
+  previousMonthPending: boolean;
+  notes: string;
 }

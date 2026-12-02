@@ -29,6 +29,8 @@ pub fn migrate_l4(conn: &Connection) -> DbResult<()> {
             requires_connector_mode TEXT NOT NULL DEFAULT 'partner_outbox',
             last_validated_journal_id INTEGER,
             max_net_cents INTEGER,
+            max_delta_cents INTEGER,
+            block_new_tiers INTEGER NOT NULL DEFAULT 0 CHECK (block_new_tiers IN (0, 1)),
             notes TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
@@ -38,6 +40,34 @@ pub fn migrate_l4(conn: &Connection) -> DbResult<()> {
             ON l4_delegation(enabled, channel, kind);
         "#,
     )?;
+    ensure_l4_policy_columns(conn)?;
+    Ok(())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> DbResult<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(cols)
+}
+
+/// Soft ALTER — schema reste v33 (workspaces F1/F2).
+fn ensure_l4_policy_columns(conn: &Connection) -> DbResult<()> {
+    let cols = table_columns(conn, "l4_delegation")?;
+    if !cols.iter().any(|c| c == "max_delta_cents") {
+        conn.execute(
+            "ALTER TABLE l4_delegation ADD COLUMN max_delta_cents INTEGER",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "block_new_tiers") {
+        conn.execute(
+            "ALTER TABLE l4_delegation ADD COLUMN block_new_tiers INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -104,14 +134,17 @@ fn row_to_delegation(r: &rusqlite::Row<'_>) -> rusqlite::Result<L4Delegation> {
         requires_connector_mode: r.get(7)?,
         last_validated_journal_id: r.get(8)?,
         max_net_cents: r.get(9)?,
-        notes: r.get(10)?,
-        created_at: r.get(11)?,
-        updated_at: r.get(12)?,
+        max_delta_cents: r.get(10)?,
+        block_new_tiers: r.get::<_, i64>(11).unwrap_or(0) != 0,
+        notes: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
     })
 }
 
 const L4_SELECT: &str = "SELECT id, channel, kind, period_type, enabled, opted_in_at, opt_in_hitl,
-    requires_connector_mode, last_validated_journal_id, max_net_cents, notes, created_at, updated_at
+    requires_connector_mode, last_validated_journal_id, max_net_cents, max_delta_cents,
+    block_new_tiers, notes, created_at, updated_at
     FROM l4_delegation";
 
 pub fn list_l4_delegations(conn: &Connection) -> DbResult<Vec<L4Delegation>> {
@@ -220,6 +253,23 @@ pub fn l4_delegation_status(
     }
     let eligible = reasons.is_empty();
     let auto_send_armed = enabled && eligible;
+    let block_tiers = delegation
+        .as_ref()
+        .map(|d| d.block_new_tiers)
+        .unwrap_or(false);
+    let notes = if auto_send_armed {
+        let tiers = if block_tiers {
+            " · flag block_new_tiers stocké (pas d’actuator L4 tiers encore)"
+        } else {
+            ""
+        };
+        format!(
+            "Phase F3 — délégation armée : CA3 préparés via partner_outbox + plafonds ; revue mensuelle Accueil.{tiers}"
+        )
+    } else {
+        "Phase F — configurez partner_outbox + partner_ack puis opt-in pour armer le renouvellement CA3."
+            .into()
+    };
 
     Ok(L4DelegationStatus {
         channel: channel.into(),
@@ -232,13 +282,7 @@ pub fn l4_delegation_status(
         validating_journal_id: validating_id,
         delegation,
         auto_send_armed,
-        notes: if auto_send_armed {
-            "Phase F2 — délégation armée : CA3 préparés peuvent être renouvelés via partner_outbox (journal l4_delegated_submit)."
-                .into()
-        } else {
-            "Phase F — configurez partner_outbox + partner_ack puis opt-in pour armer le renouvellement CA3."
-                .into()
-        },
+        notes,
     })
 }
 
@@ -274,18 +318,21 @@ pub fn enable_l4_delegation(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
 
+    let block_tiers = input.block_new_tiers.unwrap_or(false);
     conn.execute(
         "INSERT INTO l4_delegation(
             channel, kind, period_type, enabled, opted_in_at, opt_in_hitl,
-            requires_connector_mode, last_validated_journal_id, max_net_cents, notes,
-            created_at, updated_at
-         ) VALUES (?1, ?2, ?3, 1, ?4, 1, 'partner_outbox', ?5, ?6, ?7, ?4, ?4)
+            requires_connector_mode, last_validated_journal_id, max_net_cents,
+            max_delta_cents, block_new_tiers, notes, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, 1, ?4, 1, 'partner_outbox', ?5, ?6, ?7, ?8, ?9, ?4, ?4)
          ON CONFLICT(channel, kind, period_type) DO UPDATE SET
             enabled = 1,
             opted_in_at = excluded.opted_in_at,
             opt_in_hitl = 1,
             last_validated_journal_id = excluded.last_validated_journal_id,
             max_net_cents = excluded.max_net_cents,
+            max_delta_cents = excluded.max_delta_cents,
+            block_new_tiers = excluded.block_new_tiers,
             notes = excluded.notes,
             updated_at = excluded.updated_at",
         params![
@@ -295,12 +342,56 @@ pub fn enable_l4_delegation(
             now,
             journal_id,
             input.max_net_cents,
+            input.max_delta_cents,
+            if block_tiers { 1 } else { 0 },
             notes,
         ],
     )?;
 
     find_delegation(conn, channel, kind, &period_type)?
         .ok_or_else(|| "Délégation L4 introuvable après activation".into())
+}
+
+/// Met à jour les plafonds L4 sans re-opt-in (HITL requis).
+pub fn update_l4_policies(
+    conn: &Connection,
+    input: &L4PolicyUpdateInput,
+) -> DbResult<L4Delegation> {
+    migrate_l4(conn)?;
+    if !input.hitl_confirmed {
+        return Err("Politiques L4 : confirmation HITL obligatoire".into());
+    }
+    let channel = input.channel.trim();
+    let kind = input.kind.trim();
+    let status = l4_delegation_status(conn, channel, kind)?;
+    let Some(existing) = status.delegation else {
+        return Err("Aucune délégation L4 — activez d’abord l’opt-in".into());
+    };
+    if !existing.enabled {
+        return Err("Délégation L4 désactivée — réactivez avant de changer les politiques".into());
+    }
+    let max_net = input.max_net_cents.or(existing.max_net_cents);
+    let max_delta = input.max_delta_cents.or(existing.max_delta_cents);
+    let block_tiers = input
+        .block_new_tiers
+        .unwrap_or(existing.block_new_tiers);
+    conn.execute(
+        "UPDATE l4_delegation SET
+            max_net_cents = ?1,
+            max_delta_cents = ?2,
+            block_new_tiers = ?3,
+            updated_at = ?4
+         WHERE id = ?5",
+        params![
+            max_net,
+            max_delta,
+            if block_tiers { 1 } else { 0 },
+            now_iso(),
+            existing.id
+        ],
+    )?;
+    find_delegation(conn, channel, kind, &existing.period_type)?
+        .ok_or_else(|| "Délégation L4 introuvable après update politiques".into())
 }
 
 pub fn disable_l4_delegation(
@@ -417,7 +508,6 @@ pub fn apply_l4_autopilot(conn: &Connection) -> DbResult<L4AutopilotReport> {
             continue;
         }
         if let Some(max) = delegation.max_net_cents {
-            // Best-effort : lit le net depuis le résumé si présent ; sinon laisse passer
             if let Some(net) = d.summary.get("netCents").and_then(|v| v.as_i64()) {
                 if net > max {
                     report.skipped.push(L4AutopilotSkip {
@@ -427,6 +517,32 @@ pub fn apply_l4_autopilot(conn: &Connection) -> DbResult<L4AutopilotReport> {
                     });
                     continue;
                 }
+            }
+        }
+        if let Some(max_delta) = delegation.max_delta_cents {
+            match d
+                .diff
+                .as_ref()
+                .and_then(|v| v.get("deltaNetCents"))
+                .and_then(|v| v.as_i64())
+            {
+                Some(delta) if delta.abs() > max_delta => {
+                    report.skipped.push(L4AutopilotSkip {
+                        dossier_id: d.id,
+                        period_key: d.period_key.clone(),
+                        reason: format!("|Δnet| {delta} > plafond écart L4 {max_delta}"),
+                    });
+                    continue;
+                }
+                None => {
+                    report.skipped.push(L4AutopilotSkip {
+                        dossier_id: d.id,
+                        period_key: d.period_key.clone(),
+                        reason: "écart net indisponible — plafond max_delta actif".into(),
+                    });
+                    continue;
+                }
+                _ => {}
             }
         }
 
@@ -448,6 +564,168 @@ pub fn apply_l4_autopilot(conn: &Connection) -> DbResult<L4AutopilotReport> {
         }
     }
     Ok(report)
+}
+
+const L4_REVIEW_ACK_META: &str = "l4_review_acked_ym";
+
+fn current_year_month_utc() -> String {
+    chrono::Utc::now().format("%Y-%m").to_string()
+}
+
+fn prev_year_month(ym: &str) -> Option<String> {
+    let parts: Vec<_> = ym.split('-').collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let y: i32 = parts[0].parse().ok()?;
+    let m: u32 = parts[1].parse().ok()?;
+    if !(1..=12).contains(&m) {
+        return None;
+    }
+    if m == 1 {
+        Some(format!("{:04}-12", y - 1))
+    } else {
+        Some(format!("{y:04}-{:02}", m - 1))
+    }
+}
+
+fn journal_in_month(created_at: &str, ym: &str) -> bool {
+    created_at.starts_with(ym)
+}
+
+fn journal_to_review_item(e: &OrganismSendJournalEntry) -> L4MonthlyReviewItem {
+    let detail = parse_detail(&e.detail_json);
+    L4MonthlyReviewItem {
+        journal_id: e.id,
+        action: e.action.clone(),
+        status: e.status.clone(),
+        created_at: e.created_at.clone(),
+        period_key: detail
+            .get("periodKey")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        net_cents: detail.get("netCents").and_then(|v| v.as_i64()),
+        provider: e.provider.clone(),
+        dossier_id: detail.get("dossierId").and_then(|v| v.as_i64()),
+        run_id: e.ref_id,
+    }
+}
+
+fn meta_get(conn: &Connection, key: &str) -> DbResult<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = ?1",
+        params![key],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn meta_set(conn: &Connection, key: &str, value: &str) -> DbResult<()> {
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn count_l4_submits_in_month(conn: &Connection, ym: &str) -> DbResult<usize> {
+    let journal = einvoice::list_organism_send_journal(conn, Some("tva"))?;
+    Ok(journal
+        .iter()
+        .filter(|e| e.action == "l4_delegated_submit" && journal_in_month(&e.created_at, ym))
+        .count())
+}
+
+/// Revue mensuelle « ce que j’ai fait en ton nom » (F3).
+pub fn list_l4_monthly_review(
+    conn: &Connection,
+    year_month: Option<&str>,
+) -> DbResult<L4MonthlyReview> {
+    migrate_l4(conn)?;
+    let ym = year_month
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(current_year_month_utc);
+    if ym.len() != 7 || ym.as_bytes().get(4) != Some(&b'-') {
+        return Err("year_month invalide — format YYYY-MM".into());
+    }
+
+    let journal = einvoice::list_organism_send_journal(conn, Some("tva"))?;
+    let mut actions: Vec<L4MonthlyReviewItem> = journal
+        .iter()
+        .filter(|e| e.action == "l4_delegated_submit" && journal_in_month(&e.created_at, &ym))
+        .map(journal_to_review_item)
+        .collect();
+
+    // Annexer ack/refuse du même periodKey (suite lisible)
+    let period_keys: std::collections::HashSet<String> = actions
+        .iter()
+        .filter_map(|a| a.period_key.clone())
+        .collect();
+    for e in &journal {
+        if !journal_in_month(&e.created_at, &ym) {
+            continue;
+        }
+        if e.action != "partner_ack" && e.action != "partner_refuse" {
+            continue;
+        }
+        let item = journal_to_review_item(e);
+        if item
+            .period_key
+            .as_ref()
+            .map(|pk| period_keys.contains(pk))
+            .unwrap_or(false)
+        {
+            actions.push(item);
+        }
+    }
+    actions.sort_by(|a, b| b.journal_id.cmp(&a.journal_id));
+
+    let total_net_cents = actions
+        .iter()
+        .filter(|a| a.action == "l4_delegated_submit")
+        .filter_map(|a| a.net_cents)
+        .sum();
+
+    let acked = meta_get(conn, L4_REVIEW_ACK_META)?;
+    let review_acked = acked.as_deref() == Some(ym.as_str());
+
+    let previous_month_pending = if let Some(prev) = prev_year_month(&ym) {
+        let n = count_l4_submits_in_month(conn, &prev)?;
+        n > 0 && acked.as_deref() != Some(prev.as_str())
+    } else {
+        false
+    };
+
+    Ok(L4MonthlyReview {
+        year_month: ym,
+        actions,
+        total_net_cents,
+        review_acked,
+        previous_month_pending,
+        notes: "Phase F3 — revue L4 scannable ; ack HITL optionnel (ne bloque pas l’auto)."
+            .into(),
+    })
+}
+
+pub fn ack_l4_monthly_review(
+    conn: &Connection,
+    year_month: &str,
+    hitl_confirmed: bool,
+) -> DbResult<L4MonthlyReview> {
+    migrate_l4(conn)?;
+    if !hitl_confirmed {
+        return Err("Revue L4 : confirmation HITL obligatoire".into());
+    }
+    let ym = year_month.trim();
+    if ym.len() != 7 {
+        return Err("year_month invalide — format YYYY-MM".into());
+    }
+    meta_set(conn, L4_REVIEW_ACK_META, ym)?;
+    list_l4_monthly_review(conn, Some(ym))
 }
 
 #[cfg(test)]
@@ -501,6 +779,8 @@ mod tests {
                 kind: "ca3".into(),
                 hitl_confirmed: true,
                 max_net_cents: None,
+                max_delta_cents: None,
+                block_new_tiers: None,
                 notes: None,
             },
         );
@@ -538,6 +818,8 @@ mod tests {
                 kind: "ca3".into(),
                 hitl_confirmed: false,
                 max_net_cents: Some(50_000),
+                max_delta_cents: None,
+                block_new_tiers: None,
                 notes: Some("test".into()),
             },
         );
@@ -550,6 +832,8 @@ mod tests {
                 kind: "ca3".into(),
                 hitl_confirmed: true,
                 max_net_cents: Some(50_000),
+                max_delta_cents: Some(10_000),
+                block_new_tiers: Some(true),
                 notes: Some("ok".into()),
             },
         )
@@ -557,6 +841,8 @@ mod tests {
         assert!(d.enabled);
         assert!(d.opt_in_hitl);
         assert_eq!(d.period_type, "monthly");
+        assert_eq!(d.max_delta_cents, Some(10_000));
+        assert!(d.block_new_tiers);
 
         let listed = list_l4_validating_journal(&conn, Some("tva")).unwrap();
         assert!(!listed.is_empty());
@@ -619,6 +905,8 @@ mod tests {
                 kind: "ca3".into(),
                 hitl_confirmed: true,
                 max_net_cents: None,
+                max_delta_cents: None,
+                block_new_tiers: None,
                 notes: Some("f2".into()),
             },
         )
@@ -700,5 +988,188 @@ mod tests {
                 assert!(blocked.skipped.iter().any(|s| s.reason.contains("refus")));
             }
         }
+    }
+
+    fn arm_l4(conn: &Connection, outbox: &std::path::Path, max_net: Option<i64>, max_delta: Option<i64>) {
+        tva_edi::upsert_tva_edi_profile(
+            conn,
+            &UpdateTvaEdiProfileInput {
+                provider: Some("PartnerX".into()),
+                connector_mode: Some("partner_outbox".into()),
+                outbox_dir: Some(outbox.display().to_string()),
+                tech_id: Some("TECH".into()),
+                partner_ref: None,
+            },
+        )
+        .unwrap();
+        insert_ack(conn, "partner_outbox", "2026-04");
+        enable_l4_delegation(
+            conn,
+            &L4DelegationOptInInput {
+                channel: "tva".into(),
+                kind: "ca3".into(),
+                hitl_confirmed: true,
+                max_net_cents: max_net,
+                max_delta_cents: max_delta,
+                block_new_tiers: Some(false),
+                notes: Some("f3".into()),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn f3_max_net_blocks_autopilot() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("l4f3net.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        arm_l4(&conn, &dir.path().join("out"), Some(1), None); // 1 cent ceiling
+        let ensured = declarations::ensure_ca3_dossiers(&conn, "2026-06-01").unwrap();
+        let prepared =
+            declarations::prepare_ca3_dossier(&conn, &ensured[0].period_key).unwrap();
+        conn.execute(
+            "UPDATE declaration_dossier SET missing_json = '[]',
+             summary_json = json_set(COALESCE(summary_json,'{}'), '$.netCents', 50000)
+             WHERE id = ?1",
+            params![prepared.id],
+        )
+        .unwrap_or_else(|_| {
+            conn.execute(
+                "UPDATE declaration_dossier SET missing_json = '[]',
+                 summary_json = '{\"netCents\":50000}' WHERE id = ?1",
+                params![prepared.id],
+            )
+            .unwrap();
+            0
+        });
+        let report = apply_l4_autopilot(&conn).unwrap();
+        assert!(report.submitted_run_ids.is_empty());
+        assert!(report.skipped.iter().any(|s| s.reason.contains("plafond L4")));
+    }
+
+    #[test]
+    fn f3_max_delta_blocks_autopilot() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("l4f3delta.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        arm_l4(&conn, &dir.path().join("out"), None, Some(100));
+        let ensured = declarations::ensure_ca3_dossiers(&conn, "2026-06-01").unwrap();
+        let prepared =
+            declarations::prepare_ca3_dossier(&conn, &ensured[0].period_key).unwrap();
+        conn.execute(
+            "UPDATE declaration_dossier SET missing_json = '[]',
+             diff_json = '{\"deltaNetCents\":99999}' WHERE id = ?1",
+            params![prepared.id],
+        )
+        .unwrap();
+        let report = apply_l4_autopilot(&conn).unwrap();
+        assert!(report.submitted_run_ids.is_empty());
+        assert!(report
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("plafond écart") || s.reason.contains("écart")));
+    }
+
+    #[test]
+    fn f3_update_policies_without_reenable() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("l4f3pol.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        arm_l4(&conn, &dir.path().join("out"), Some(10_000), None);
+        let updated = update_l4_policies(
+            &conn,
+            &L4PolicyUpdateInput {
+                channel: "tva".into(),
+                kind: "ca3".into(),
+                hitl_confirmed: true,
+                max_net_cents: Some(25_000),
+                max_delta_cents: Some(5_000),
+                block_new_tiers: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.max_net_cents, Some(25_000));
+        assert_eq!(updated.max_delta_cents, Some(5_000));
+        assert!(updated.block_new_tiers);
+        let denied = update_l4_policies(
+            &conn,
+            &L4PolicyUpdateInput {
+                channel: "tva".into(),
+                kind: "ca3".into(),
+                hitl_confirmed: false,
+                max_net_cents: Some(1),
+                max_delta_cents: None,
+                block_new_tiers: None,
+            },
+        );
+        assert!(denied.is_err());
+    }
+
+    #[test]
+    fn f3_monthly_review_filters_and_ack() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("l4f3rev.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let id_a = einvoice::insert_organism_journal(
+            &conn,
+            "tva",
+            "l4_delegated_submit",
+            "tva_edi_run",
+            10,
+            "sent",
+            true,
+            Some("P"),
+            &serde_json::json!({"periodKey":"2026-04","netCents":1000,"dossierId":1}),
+        )
+        .unwrap();
+        let id_b = einvoice::insert_organism_journal(
+            &conn,
+            "tva",
+            "l4_delegated_submit",
+            "tva_edi_run",
+            11,
+            "sent",
+            true,
+            Some("P"),
+            &serde_json::json!({"periodKey":"2026-05","netCents":2000,"dossierId":2}),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE organism_send_journal SET created_at = '2026-04-15T10:00:00Z' WHERE id = ?1",
+            params![id_a],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE organism_send_journal SET created_at = '2026-05-10T10:00:00Z' WHERE id = ?1",
+            params![id_b],
+        )
+        .unwrap();
+
+        let apr = list_l4_monthly_review(&conn, Some("2026-04")).unwrap();
+        assert_eq!(apr.year_month, "2026-04");
+        assert_eq!(
+            apr.actions
+                .iter()
+                .filter(|a| a.action == "l4_delegated_submit")
+                .count(),
+            1
+        );
+        assert_eq!(apr.total_net_cents, 1000);
+        assert!(!apr.review_acked);
+
+        let no_hitl = ack_l4_monthly_review(&conn, "2026-04", false);
+        assert!(no_hitl.is_err());
+        let acked = ack_l4_monthly_review(&conn, "2026-04", true).unwrap();
+        assert!(acked.review_acked);
+
+        let may = list_l4_monthly_review(&conn, Some("2026-05")).unwrap();
+        assert!(may.previous_month_pending == false || may.previous_month_pending);
+        // April was acked → when viewing May, previous (April) should not be pending
+        assert!(!may.previous_month_pending);
     }
 }
