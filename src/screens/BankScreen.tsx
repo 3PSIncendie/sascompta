@@ -22,9 +22,10 @@ function previewSnapshot(): BankReconciliationSnapshot {
     ledgerCreditCents: 12_000_00,
     ledgerBalanceCents: 33_000_00,
     pendingBankImports: 1,
-    openMatchCandidates: 1,
+    openMatchCandidates: 2,
     sepaRunsCount: 0,
-    notes: "Aperçu — instantané 512 vs file relevés.",
+    pendingBankMovements: 3,
+    notes: "Aperçu — instantané 512 vs file relevés OFX/CSV multi-mouvements.",
   };
 }
 
@@ -32,7 +33,7 @@ function previewCandidates(): BankMatchCandidate[] {
   return [
     {
       documentImportId: 42,
-      sourceFileName: "releve-avril.pdf",
+      sourceFileName: "releve-avril.ofx",
       amountCents: 1_200_00,
       bankDirection: "credit",
       issueDate: "2026-04-15",
@@ -44,6 +45,25 @@ function previewCandidates(): BankMatchCandidate[] {
       thirdPartyName: "Client Gamma",
       confidence: "high",
       partyMatched: true,
+      movementIndex: 0,
+      movementLabel: "Client Gamma — Facture F2026-0012",
+    },
+    {
+      documentImportId: 42,
+      sourceFileName: "releve-avril.ofx",
+      amountCents: 89_99,
+      bankDirection: "credit",
+      issueDate: "2026-04-20",
+      invoiceId: 8,
+      invoiceNumber: "F2026-0018",
+      invoiceRemainingCents: 89_99,
+      thirdPartyId: 3,
+      thirdPartyCode: "C002",
+      thirdPartyName: "Autre client",
+      confidence: "medium",
+      partyMatched: false,
+      movementIndex: 2,
+      movementLabel: "Autre client",
     },
   ];
 }
@@ -119,9 +139,16 @@ export function BankScreen({ organization }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const res = await api.applyBankMatch(c.documentImportId, c.invoiceId);
+      const res = await api.applyBankMatch(
+        c.documentImportId,
+        c.invoiceId,
+        c.movementIndex ?? null,
+      );
+      const pendingBit = res.importStillPending
+        ? " Relevé encore en revue (autres mouvements)."
+        : "";
       setStatus(
-        `Lettré : BQ #${res.entryId} + paiement ${formatEuros(res.payment.amountCents)} sur facture #${res.invoiceId}.`,
+        `Lettré : BQ #${res.entryId} + paiement ${formatEuros(res.payment.amountCents)} sur facture #${res.invoiceId}.${pendingBit}`,
       );
       await refresh();
     } catch (e) {
@@ -186,8 +213,8 @@ export function BankScreen({ organization }: Props) {
           <div>
             <h1>Banque</h1>
             <p className="muted">
-              Lettrage relevés ↔ factures (HITL) et export SEPA pain.001 — jamais
-              auto. Debiteur : {organization.name}
+              Lettrage relevés OFX/CSV multi-mouvements ↔ factures (HITL) et export
+              SEPA pain.001 — jamais auto. Debiteur : {organization.name}
               {organization.iban ? ` · ${organization.iban}` : " · IBAN Ma SAS manquant"}.
             </p>
           </div>
@@ -212,6 +239,9 @@ export function BankScreen({ organization }: Props) {
               {formatEuros(snap.ledgerCreditCents)})
             </li>
             <li>Relevés en revue : {snap.pendingBankImports}</li>
+            <li>
+              Mouvements pending : {snap.pendingBankMovements ?? "—"}
+            </li>
             <li>Candidats de lettrage : {snap.openMatchCandidates}</li>
             <li>Exports SEPA : {snap.sepaRunsCount}</li>
           </ul>
@@ -222,13 +252,13 @@ export function BankScreen({ organization }: Props) {
         <h2>Propositions de lettrage</h2>
         {candidates.length === 0 ? (
           <p className="muted">
-            Aucun match exact montant relevé pending ↔ reste dû facture.
+            Aucun match exact montant mouvement pending ↔ reste dû facture.
           </p>
         ) : (
           <table className="data-table">
             <thead>
               <tr>
-                <th>Relevé</th>
+                <th>Relevé / mouvement</th>
                 <th>Facture</th>
                 <th>Client</th>
                 <th>Montant</th>
@@ -238,8 +268,21 @@ export function BankScreen({ organization }: Props) {
             </thead>
             <tbody>
               {candidates.map((c) => (
-                <tr key={`${c.documentImportId}-${c.invoiceId}`}>
-                  <td>{c.sourceFileName}</td>
+                <tr
+                  key={`${c.documentImportId}-${c.movementIndex ?? "x"}-${c.invoiceId}`}
+                >
+                  <td>
+                    {c.sourceFileName}
+                    {c.movementIndex != null ? (
+                      <>
+                        <br />
+                        <span className="muted">
+                          mvt #{c.movementIndex}
+                          {c.movementLabel ? ` — ${c.movementLabel}` : ""}
+                        </span>
+                      </>
+                    ) : null}
+                  </td>
                   <td>{c.invoiceNumber ?? `#${c.invoiceId}`}</td>
                   <td>
                     {c.thirdPartyCode} — {c.thirdPartyName}

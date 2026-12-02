@@ -711,6 +711,8 @@ fn guess_mime(path: &Path) -> String {
         "jpg" | "jpeg" => "image/jpeg".into(),
         "webp" => "image/webp".into(),
         "tif" | "tiff" => "image/tiff".into(),
+        "ofx" | "qfx" => "application/x-ofx".into(),
+        "csv" => "text/csv".into(),
         other => format!("application/octet-stream:{other}"),
     }
 }
@@ -756,7 +758,19 @@ pub fn normalize_extracted_text(text: &str) -> String {
     s
 }
 
+fn is_bank_statement_text_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "ofx" | "qfx" | "csv"
+    )
+}
+
 /// Extraction locale : couche texte PDF d’abord. OCR cloud non requis.
+/// OFX/QFX/CSV : lecture texte pour parse multi-mouvements (SC-181).
 pub fn extract_text(path: &Path) -> (String, String) {
     if is_pdf(path) {
         match pdf_extract::extract_text(path) {
@@ -779,6 +793,15 @@ pub fn extract_text(path: &Path) -> (String, String) {
         // Lot 1 : pas de Tesseract embarqué ; l’utilisateur complète à la revue.
         // Point d’extension OCR local (Tesseract) sans API payante.
         return (String::new(), "image_pending_ocr".into());
+    }
+    if is_bank_statement_text_file(path) {
+        match super::bank_statement_parse::read_text_file(path) {
+            Ok(text) if !text.trim().is_empty() => {
+                // `manual` = déjà autorisé par le CHECK SQLite (évite rebuild table).
+                return (normalize_extracted_text(&text), "manual".into());
+            }
+            _ => return (String::new(), "none".into()),
+        }
     }
     (String::new(), "none".into())
 }
@@ -1684,6 +1707,13 @@ pub fn classify_document_with_org(
             }
             "bank_statement" => {
                 let mut v: f64 = 0.0;
+                if lower.contains("ofxheader")
+                    || lower.contains("<stmttrn")
+                    || lower.contains("<banktranlist")
+                    || lower.contains("<ofx")
+                {
+                    v += 0.9;
+                }
                 if lower.contains("relevé de compte")
                     || lower.contains("releve de compte")
                     || lower.contains("relevé bancaire")
@@ -1707,6 +1737,16 @@ pub fn classify_document_with_org(
                 }
                 if lower.contains("bic") && lower.contains("iban") {
                     v += 0.1;
+                }
+                // CSV bancaire typique (en-têtes)
+                if (lower.contains("date") && lower.contains("libell"))
+                    && (lower.contains("débit")
+                        || lower.contains("debit")
+                        || lower.contains("crédit")
+                        || lower.contains("credit")
+                        || lower.contains("montant"))
+                {
+                    v += 0.7;
                 }
                 v.min(0.95)
             }
@@ -1926,7 +1966,7 @@ fn build_extraction_payload(
     } else if is_order {
         "Commande client détectée : à la confirmation, une fiche Commercial → Commandes sera créée (numéro externe conservé). Aucune écriture comptable."
     } else if is_bank {
-        "Relevé : une écriture BQ brouillon par mouvement saisi (pièce jointe = le relevé). Vérifiez sens, montant et contrepartie (souvent 471 en attente)."
+        "Relevé : OFX/CSV multi-mouvements → lettrage unitaire Banque (HITL). Sinon un brouillon BQ par mouvement saisi (souvent 471 en attente)."
     } else if credit_note_hint {
         "Le PDF semble être un avoir (note de crédit). Cochez « Avoir » en revue pour inverser l’écriture — la sélection manuelle prime."
     } else {
@@ -2295,6 +2335,24 @@ fn analyze_text_pipeline(
         matched.as_ref(),
         org.as_ref(),
     );
+    // SC-181 : OFX/CSV → mouvements unitaires (jamais de post auto).
+    if super::bank_statement_parse::looks_like_ofx(text)
+        || super::bank_statement_parse::looks_like_bank_csv(text)
+    {
+        let hint = Path::new(origin);
+        if let Ok(parsed) =
+            super::bank_statement_parse::parse_bank_statement_text(text, hint)
+        {
+            if !parsed.movements.is_empty() {
+                doc_type = "bank_statement".into();
+                confidence = confidence.max(0.92);
+                super::bank_statement_parse::enrich_extraction_with_movements(
+                    &mut payload,
+                    &parsed,
+                );
+            }
+        }
+    }
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("sourceFingerprint".into(), json!(fingerprint));
         obj.insert("sourceOriginPath".into(), json!(origin));

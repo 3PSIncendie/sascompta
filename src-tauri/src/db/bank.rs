@@ -1,10 +1,14 @@
-//! Phase E4 — banque avancée : match relevé ↔ facture + export SEPA pain.001 HITL.
+//! Phase E4 / SC-181 — banque avancée : match relevé ↔ facture + export SEPA pain.001 HITL.
 //!
 //! - `match_bank` : relevé `bank_statement` pending + facture ouverte, montant exact ;
 //!   acceptation = BQ 512/411 postée + paiement lié (**sans** 2ᵉ écriture BQ).
+//! - SC-181 : OFX/CSV multi-mouvements → un candidat / proposition par mouvement pending.
 //! - SEPA sortant : fichier local pain.001.001.03, **jamais** sans `hitl_confirmed`.
 //! - Jamais d’auto L2 sur match ou SEPA.
 
+use super::bank_statement_parse::{
+    movements_from_extraction, write_movements_to_extraction,
+};
 use super::{billing, documents, ledger, tax, DbResult};
 use crate::models::*;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -101,7 +105,49 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+struct MovementMatchSlice {
+    amount_cents: i64,
+    direction: String,
+    issue_date: Option<String>,
+    label: Option<String>,
+    name: Option<String>,
+    movement_index: Option<i64>,
+}
+
+fn match_slices_for_doc(doc: &DocumentImport) -> Vec<MovementMatchSlice> {
+    let movements = movements_from_extraction(&doc.extraction);
+    if !movements.is_empty() {
+        return movements
+            .into_iter()
+            .filter(|m| m.status == "pending" && m.amount_cents > 0)
+            .map(|m| MovementMatchSlice {
+                amount_cents: m.amount_cents,
+                direction: m.direction.clone(),
+                issue_date: m.date.clone(),
+                label: m.label.clone(),
+                name: m.name.clone(),
+                movement_index: Some(m.index),
+            })
+            .collect();
+    }
+    let amount = bank_amount_cents(&doc.extraction);
+    if amount <= 0 {
+        return Vec::new();
+    }
+    vec![MovementMatchSlice {
+        amount_cents: amount,
+        direction: bank_direction_hint(&doc.extraction),
+        issue_date: json_str(&doc.extraction, "issueDate").map(|s| s.to_string()),
+        label: json_str(&doc.extraction, "invoiceNumber").map(|s| s.to_string()),
+        name: json_str(&doc.extraction, "matchedThirdPartyName")
+            .or_else(|| json_str(&doc.extraction, "supplierName"))
+            .map(|s| s.to_string()),
+        movement_index: None,
+    }]
+}
+
 /// Liste les candidats exacts relevé pending ↔ reste dû facture (crédits clients).
+/// Un candidat par **mouvement** (OFX/CSV multi-lignes) ou mono-ligne legacy.
 pub fn list_bank_match_candidates(conn: &Connection) -> DbResult<Vec<BankMatchCandidate>> {
     let docs = documents::list_document_imports(conn, Some("pending_review"))?;
     let invoices = billing::list_invoices(conn)?;
@@ -111,65 +157,68 @@ pub fn list_bank_match_candidates(conn: &Connection) -> DbResult<Vec<BankMatchCa
         if doc.doc_type != "bank_statement" {
             continue;
         }
-        let amount = bank_amount_cents(&doc.extraction);
-        if amount <= 0 {
-            continue;
-        }
-        let direction = bank_direction_hint(&doc.extraction);
-        // Match client = encaissement = crédit (entrée). On ignore les sorties.
-        if direction == "debit" {
-            // Sauf si l’utilisateur a forcé un montant qui matche clairement une facture
-            // et que le sens OCR par défaut (debit) est souvent faux — on autorise
-            // quand même si amount matche un reste dû (confidence medium).
-        }
         let matched_tp = json_i64(&doc.extraction, "matchedThirdPartyId");
-        let matched_name = json_str(&doc.extraction, "matchedThirdPartyName")
+        let doc_matched_name = json_str(&doc.extraction, "matchedThirdPartyName")
             .or_else(|| json_str(&doc.extraction, "supplierName"))
             .map(|s| s.to_lowercase());
-        let issue_date = json_str(&doc.extraction, "issueDate").map(|s| s.to_string());
 
-        for inv in &invoices {
-            if inv.kind == "credit_note" {
-                continue;
+        for slice in match_slices_for_doc(&doc) {
+            let direction = slice.direction.to_lowercase();
+            let mov_name = slice
+                .name
+                .as_ref()
+                .or(slice.label.as_ref())
+                .map(|s| s.to_lowercase());
+            let matched_name = mov_name.or_else(|| doc_matched_name.clone());
+
+            for inv in &invoices {
+                if inv.kind == "credit_note" {
+                    continue;
+                }
+                if !matches!(
+                    inv.status.as_str(),
+                    "issued" | "sent" | "partially_paid"
+                ) {
+                    continue;
+                }
+                let remaining = inv.ttc_cents - inv.paid_cents;
+                if remaining <= 0 || remaining != slice.amount_cents {
+                    continue;
+                }
+                // Direction debit stricte sans indice de tiers → ignorer (évite faux positifs sorties).
+                if direction == "debit" && matched_tp.is_none() && matched_name.is_none() {
+                    continue;
+                }
+                let party_matched = matched_tp == Some(inv.third_party_id)
+                    || matched_name
+                        .as_ref()
+                        .map(|n| {
+                            inv.third_party_name.to_lowercase().contains(n)
+                                || n.contains(&inv.third_party_name.to_lowercase())
+                        })
+                        .unwrap_or(false);
+                if direction == "debit" && !party_matched && matched_tp.is_none() {
+                    continue;
+                }
+                let confidence = if party_matched { "high" } else { "medium" };
+                out.push(BankMatchCandidate {
+                    document_import_id: doc.id,
+                    source_file_name: doc.source_file_name.clone(),
+                    amount_cents: slice.amount_cents,
+                    bank_direction: "credit".into(),
+                    issue_date: slice.issue_date.clone(),
+                    invoice_id: inv.id,
+                    invoice_number: inv.number.clone(),
+                    invoice_remaining_cents: remaining,
+                    third_party_id: inv.third_party_id,
+                    third_party_code: inv.third_party_code.clone(),
+                    third_party_name: inv.third_party_name.clone(),
+                    confidence: confidence.into(),
+                    party_matched,
+                    movement_index: slice.movement_index,
+                    movement_label: slice.label.clone().or(slice.name.clone()),
+                });
             }
-            if !matches!(
-                inv.status.as_str(),
-                "issued" | "sent" | "partially_paid"
-            ) {
-                continue;
-            }
-            let remaining = inv.ttc_cents - inv.paid_cents;
-            if remaining <= 0 || remaining != amount {
-                continue;
-            }
-            // Direction debit stricte sans indice de tiers → ignorer (évite faux positifs sorties).
-            if direction == "debit" && matched_tp.is_none() && matched_name.is_none() {
-                continue;
-            }
-            let party_matched = matched_tp == Some(inv.third_party_id)
-                || matched_name
-                    .as_ref()
-                    .map(|n| {
-                        inv.third_party_name.to_lowercase().contains(n)
-                            || n.contains(&inv.third_party_name.to_lowercase())
-                    })
-                    .unwrap_or(false);
-            let confidence = if party_matched { "high" } else { "medium" };
-            out.push(BankMatchCandidate {
-                document_import_id: doc.id,
-                source_file_name: doc.source_file_name.clone(),
-                amount_cents: amount,
-                bank_direction: "credit".into(),
-                issue_date: issue_date.clone(),
-                invoice_id: inv.id,
-                invoice_number: inv.number.clone(),
-                invoice_remaining_cents: remaining,
-                third_party_id: inv.third_party_id,
-                third_party_code: inv.third_party_code.clone(),
-                third_party_name: inv.third_party_name.clone(),
-                confidence: confidence.into(),
-                party_matched,
-            });
         }
     }
 
@@ -177,24 +226,39 @@ pub fn list_bank_match_candidates(conn: &Connection) -> DbResult<Vec<BankMatchCa
         b.party_matched
             .cmp(&a.party_matched)
             .then(a.document_import_id.cmp(&b.document_import_id))
+            .then(
+                a.movement_index
+                    .unwrap_or(-1)
+                    .cmp(&b.movement_index.unwrap_or(-1)),
+            )
             .then(a.invoice_id.cmp(&b.invoice_id))
     });
     Ok(out)
 }
 
-/// Applique le match : BQ 512/411 postée + import confirmé + paiement lié (pas de 2ᵉ BQ).
+/// Applique le match : BQ 512/411 postée + paiement lié (pas de 2ᵉ BQ).
+/// Multi-lignes : lettre un mouvement (`movement_index`) ; le relevé reste en revue
+/// tant qu’il reste des mouvements `pending`. Mono-ligne : confirme l’import.
 pub fn apply_bank_match(
     conn: &Connection,
     import_id: i64,
     invoice_id: i64,
+    movement_index: Option<i64>,
 ) -> DbResult<BankMatchResult> {
     let doc = documents::get_document_import(conn, import_id)?;
     if doc.doc_type != "bank_statement" {
         return Err("Match banque réservé aux relevés (bank_statement)".into());
     }
-    if doc.status != "pending_review" || doc.entry_id.is_some() {
+    if doc.status != "pending_review" {
         return Err("Relevé déjà confirmé ou non en revue — match impossible".into());
     }
+    let mut movements = movements_from_extraction(&doc.extraction);
+    let multi = !movements.is_empty();
+    // Mono-ligne legacy : une seule confirmation (entry_id déjà posé = interdit).
+    if !multi && doc.entry_id.is_some() {
+        return Err("Relevé déjà confirmé ou non en revue — match impossible".into());
+    }
+
     let inv = billing::get_invoice(conn, invoice_id)?;
     if matches!(inv.status.as_str(), "draft" | "cancelled" | "paid") {
         return Err("Facture non éligible au lettrage banque".into());
@@ -203,25 +267,76 @@ pub fn apply_bank_match(
         return Err("Match banque non applicable aux avoirs".into());
     }
     let remaining = inv.ttc_cents - inv.paid_cents;
-    let amount = bank_amount_cents(&doc.extraction);
-    if amount <= 0 || amount != remaining {
-        return Err(format!(
-            "Montant relevé ({amount}) ≠ reste dû facture ({remaining})"
-        )
-        .into());
-    }
 
-    let entry_date = json_str(&doc.extraction, "issueDate")
-        .map(|s| s.to_string())
-        .unwrap_or_else(today_ymd);
-    let piece = json_str(&doc.extraction, "invoiceNumber")
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("BQ-IMP-{}", doc.id));
+    let (amount, entry_date, piece_hint, resolved_index) = if multi {
+        let idx = match movement_index {
+            Some(i) => i,
+            None if movements.iter().filter(|m| m.status == "pending").count() == 1 => {
+                movements
+                    .iter()
+                    .find(|m| m.status == "pending")
+                    .map(|m| m.index)
+                    .unwrap()
+            }
+            None => {
+                return Err(
+                    "Relevé multi-lignes : précisez movementIndex pour le lettrage".into(),
+                );
+            }
+        };
+        let mov = movements
+            .iter()
+            .find(|m| m.index == idx)
+            .ok_or_else(|| format!("Mouvement #{idx} introuvable sur le relevé"))?;
+        if mov.status != "pending" {
+            return Err(format!("Mouvement #{idx} déjà traité ({})", mov.status).into());
+        }
+        if mov.amount_cents <= 0 || mov.amount_cents != remaining {
+            return Err(format!(
+                "Montant mouvement ({}) ≠ reste dû facture ({remaining})",
+                mov.amount_cents
+            )
+            .into());
+        }
+        let date = mov
+            .date
+            .clone()
+            .or_else(|| json_str(&doc.extraction, "issueDate").map(|s| s.to_string()))
+            .unwrap_or_else(today_ymd);
+        let piece = mov
+            .fitid
+            .clone()
+            .or_else(|| mov.label.clone())
+            .unwrap_or_else(|| format!("BQ-IMP-{}-{}", doc.id, idx));
+        (mov.amount_cents, date, piece, Some(idx))
+    } else {
+        let amount = bank_amount_cents(&doc.extraction);
+        if amount <= 0 || amount != remaining {
+            return Err(format!(
+                "Montant relevé ({amount}) ≠ reste dû facture ({remaining})"
+            )
+            .into());
+        }
+        let entry_date = json_str(&doc.extraction, "issueDate")
+            .map(|s| s.to_string())
+            .unwrap_or_else(today_ymd);
+        let piece = json_str(&doc.extraction, "invoiceNumber")
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("BQ-IMP-{}", doc.id));
+        (amount, entry_date, piece, None)
+    };
+
     let inv_label = inv
         .number
         .clone()
         .unwrap_or_else(|| format!("FAC-{}", inv.id));
-    let label = format!("Encaissement {inv_label} (relevé {})", doc.source_file_name);
+    let label = match resolved_index {
+        Some(i) => format!(
+            "Encaissement {inv_label} (relevé {} · mvt #{i})",
+            doc.source_file_name
+        ),
+        None => format!("Encaissement {inv_label} (relevé {})", doc.source_file_name),
+    };
 
     let lines = vec![
         EntryLineInput {
@@ -254,7 +369,7 @@ pub fn apply_bank_match(
         &CreateEntryInput {
             journal_code: "BQ".into(),
             entry_date: entry_date.clone(),
-            piece_ref: piece.clone(),
+            piece_ref: piece_hint.clone(),
             label: label.clone(),
             lines,
         },
@@ -281,7 +396,38 @@ pub fn apply_bank_match(
     };
 
     let mut extraction = doc.extraction.clone();
-    if let Some(obj) = extraction.as_object_mut() {
+    let mut still_pending = false;
+    if multi {
+        if let Some(idx) = resolved_index {
+            if let Some(mov) = movements.iter_mut().find(|m| m.index == idx) {
+                mov.status = "matched".into();
+                mov.matched_invoice_id = Some(invoice_id);
+                mov.entry_id = Some(entry.id);
+            }
+        }
+        write_movements_to_extraction(&mut extraction, &movements);
+        still_pending = movements.iter().any(|m| m.status == "pending");
+        if let Some(obj) = extraction.as_object_mut() {
+            obj.insert("lastMatchedInvoiceId".into(), json!(invoice_id));
+            obj.insert("lastMatchedEntryId".into(), json!(entry.id));
+            obj.insert("lastMatchedMovementIndex".into(), json!(resolved_index));
+            if let Some(ref num) = entry.ecriture_num {
+                obj.insert("lastMatchedEcritureNum".into(), json!(num));
+            }
+            if !still_pending {
+                obj.insert("confirmedDocType".into(), json!("bank_statement"));
+                obj.insert("confirmedHtCents".into(), json!(amount));
+                obj.insert("confirmedJournal".into(), json!("BQ"));
+                obj.insert("confirmedEntryId".into(), json!(entry.id));
+                obj.insert("confirmedBankDirection".into(), json!("credit"));
+                obj.insert("confirmedMatchInvoiceId".into(), json!(invoice_id));
+                obj.insert("confirmedVatMode".into(), json!("sans"));
+                if let Some(ref num) = entry.ecriture_num {
+                    obj.insert("confirmedEcritureNum".into(), json!(num));
+                }
+            }
+        }
+    } else if let Some(obj) = extraction.as_object_mut() {
         obj.insert("confirmedDocType".into(), json!("bank_statement"));
         obj.insert("confirmedHtCents".into(), json!(amount));
         obj.insert("confirmedJournal".into(), json!("BQ"));
@@ -293,17 +439,28 @@ pub fn apply_bank_match(
             obj.insert("confirmedEcritureNum".into(), json!(num));
         }
     }
+
     let now = now_iso();
-    let updated = tx.execute(
-        "UPDATE document_import SET
-            doc_type = 'bank_statement',
-            extraction_json = ?1,
-            status = 'confirmed',
-            entry_id = ?2,
-            confirmed_at = ?3
-         WHERE id = ?4 AND status = 'pending_review' AND entry_id IS NULL",
-        params![extraction.to_string(), entry.id, now, import_id],
-    )?;
+    let updated = if still_pending {
+        tx.execute(
+            "UPDATE document_import SET
+                doc_type = 'bank_statement',
+                extraction_json = ?1
+             WHERE id = ?2 AND status = 'pending_review'",
+            params![extraction.to_string(), import_id],
+        )?
+    } else {
+        tx.execute(
+            "UPDATE document_import SET
+                doc_type = 'bank_statement',
+                extraction_json = ?1,
+                status = 'confirmed',
+                entry_id = ?2,
+                confirmed_at = ?3
+             WHERE id = ?4 AND status = 'pending_review'",
+            params![extraction.to_string(), entry.id, now, import_id],
+        )?
+    };
     if updated != 1 {
         return Err(
             "Confirmation concurrente — aucun double post n'a été créé".into(),
@@ -316,7 +473,7 @@ pub fn apply_bank_match(
         entry.id,
         amount,
         &entry_date,
-        Some(&piece),
+        Some(&piece_hint),
     )?;
     tx.commit()?;
 
@@ -325,6 +482,8 @@ pub fn apply_bank_match(
         invoice_id,
         entry_id: entry.id,
         payment,
+        movement_index: resolved_index,
+        import_still_pending: still_pending,
     })
 }
 
@@ -343,10 +502,20 @@ fn account_512_totals(conn: &Connection) -> DbResult<(i64, i64)> {
 
 pub fn bank_reconciliation_snapshot(conn: &Connection) -> DbResult<BankReconciliationSnapshot> {
     let (debit, credit) = account_512_totals(conn)?;
-    let pending = documents::list_document_imports(conn, Some("pending_review"))?
+    let pending_docs: Vec<_> = documents::list_document_imports(conn, Some("pending_review"))?
         .into_iter()
         .filter(|d| d.doc_type == "bank_statement")
-        .count() as i64;
+        .collect();
+    let pending = pending_docs.len() as i64;
+    let mut pending_movements: i64 = 0;
+    for d in &pending_docs {
+        let movs = movements_from_extraction(&d.extraction);
+        if movs.is_empty() {
+            pending_movements += 1;
+        } else {
+            pending_movements += movs.iter().filter(|m| m.status == "pending").count() as i64;
+        }
+    }
     let matches = list_bank_match_candidates(conn)?.len() as i64;
     let sepa_n: i64 = conn
         .query_row(
@@ -363,7 +532,8 @@ pub fn bank_reconciliation_snapshot(conn: &Connection) -> DbResult<BankReconcili
         pending_bank_imports: pending,
         open_match_candidates: matches,
         sepa_runs_count: sepa_n,
-        notes: "Instantané 512 posté vs file relevés — pas un rapprochement multi-lignes OFX complet."
+        pending_bank_movements: pending_movements,
+        notes: "Instantané 512 posté vs file relevés — OFX/CSV multi-mouvements lettrables unitairement (HITL)."
             .into(),
     })
 }
@@ -658,6 +828,7 @@ pub fn list_sepa_payables_hint(conn: &Connection) -> DbResult<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::bank_statement_parse;
     use crate::db::{create_demo_workspace, open_connection, SCHEMA_VERSION};
     use tempfile::tempdir;
 
@@ -747,10 +918,11 @@ mod tests {
             "expected high-confidence match, got {cands:?}"
         );
 
-        let result = apply_bank_match(&conn, import_id, issued.id).unwrap();
+        let result = apply_bank_match(&conn, import_id, issued.id, None).unwrap();
         assert_eq!(result.invoice_id, issued.id);
         assert_eq!(result.payment.amount_cents, remaining);
         assert_eq!(result.payment.entry_id, Some(result.entry_id));
+        assert!(!result.import_still_pending);
 
         let doc = documents::get_document_import(&conn, import_id).unwrap();
         assert_eq!(doc.status, "confirmed");
@@ -773,8 +945,128 @@ mod tests {
         assert_eq!(inv.paid_cents, remaining);
 
         // Re-match impossible
-        let err = apply_bank_match(&conn, import_id, issued.id).unwrap_err();
+        let err = apply_bank_match(&conn, import_id, issued.id, None).unwrap_err();
         assert!(err.to_string().contains("confirmé") || err.to_string().contains("revue"));
+    }
+
+    #[test]
+    fn ofx_multi_movements_match_one_keeps_import_pending() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("e4-ofx.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = billing::list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .expect("demo draft invoice");
+        let issued = billing::issue_invoice(&conn, draft.id).unwrap();
+        let vte = issued.entry_id.unwrap();
+        ledger::post_entry(&conn, vte).unwrap();
+        let remaining = issued.ttc_cents;
+
+        let ofx = format!(
+            r#"OFXHEADER:100
+<OFX>
+<BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>CREDIT
+<DTPOSTED>20260415120000
+<TRNAMT>{euros:.2}
+<FITID>M0
+<NAME>{name}
+<MEMO>Facture match
+</STMTTRN>
+<STMTTRN>
+<TRNTYPE>DEBIT
+<DTPOSTED>20260416120000
+<TRNAMT>-12.34
+<FITID>M1
+<NAME>URSSAF
+</STMTTRN>
+<STMTTRN>
+<TRNTYPE>CREDIT
+<DTPOSTED>20260420120000
+<TRNAMT>50.00
+<FITID>M2
+<NAME>Autre
+</STMTTRN>
+</BANKTRANLIST>
+</OFX>"#,
+            euros = remaining as f64 / 100.0,
+            name = issued.third_party_name
+        );
+        let parsed = bank_statement_parse::parse_bank_statement_text(
+            &ofx,
+            Path::new("releve.ofx"),
+        )
+        .unwrap();
+        assert_eq!(parsed.movements.len(), 3);
+
+        let mut ext = json!({
+            "docType": "bank_statement",
+            "vatMode": "sans",
+            "journalCode": "BQ",
+            "bankStatementFormat": "ofx",
+        });
+        bank_statement_parse::enrich_extraction_with_movements(&mut ext, &parsed);
+        let import_path = dir.path().join("releve.ofx");
+        fs::write(&import_path, &ofx).unwrap();
+        conn.execute(
+            "INSERT INTO document_import(
+                doc_type, source_file_name, stored_path, mime_type,
+                extraction_method, extraction_json, confidence, status,
+                entry_id, created_at, confirmed_at, source_fingerprint, source_origin_path
+             ) VALUES ('bank_statement', 'releve.ofx', ?1, 'application/x-ofx',
+                       'manual', ?2, 0.95, 'pending_review', NULL, ?3, NULL, NULL, NULL)",
+            params![
+                import_path.display().to_string(),
+                ext.to_string(),
+                now_iso()
+            ],
+        )
+        .unwrap();
+        let import_id = conn.last_insert_rowid();
+
+        let cands = list_bank_match_candidates(&conn).unwrap();
+        let hit = cands
+            .iter()
+            .find(|c| {
+                c.document_import_id == import_id
+                    && c.invoice_id == issued.id
+                    && c.movement_index == Some(0)
+            })
+            .expect("expected movement #0 match");
+        assert_eq!(hit.amount_cents, remaining);
+
+        let result =
+            apply_bank_match(&conn, import_id, issued.id, Some(0)).unwrap();
+        assert!(result.import_still_pending);
+        assert_eq!(result.movement_index, Some(0));
+
+        let doc = documents::get_document_import(&conn, import_id).unwrap();
+        assert_eq!(doc.status, "pending_review");
+        assert!(doc.entry_id.is_none());
+        let movs = bank_statement_parse::movements_from_extraction(&doc.extraction);
+        assert_eq!(movs[0].status, "matched");
+        assert_eq!(movs[1].status, "pending");
+        assert_eq!(movs[2].status, "pending");
+
+        let snap = bank_reconciliation_snapshot(&conn).unwrap();
+        assert!(snap.pending_bank_movements >= 2);
+
+        // Re-lettrer le même mouvement → erreur (mouvement traité et/ou facture payée)
+        let err = apply_bank_match(&conn, import_id, issued.id, Some(0))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("déjà traité")
+                || err.contains("reste dû")
+                || err.contains("non éligible")
+                || err.contains("payé"),
+            "unexpected rematch error: {err}"
+        );
     }
 
     #[test]

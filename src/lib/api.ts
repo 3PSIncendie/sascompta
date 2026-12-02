@@ -601,10 +601,15 @@ export const api = {
 
   listBankMatchCandidates: () =>
     invoke<BankMatchCandidate[]>("list_bank_match_candidates"),
-  applyBankMatch: (documentImportId: number, invoiceId: number) =>
+  applyBankMatch: (
+    documentImportId: number,
+    invoiceId: number,
+    movementIndex?: number | null,
+  ) =>
     invoke<BankMatchResult>("apply_bank_match", {
       documentImportId,
       invoiceId,
+      movementIndex: movementIndex ?? null,
     }),
   bankReconciliationSnapshot: () =>
     invoke<BankReconciliationSnapshot>("bank_reconciliation_snapshot"),
