@@ -28,8 +28,9 @@ describe("brain helpers", () => {
     expect(ctx.openProposalCount).toBe(2);
   });
 
-  it("default settings are OpenAI-compatible", () => {
-    expect(DEFAULT_BRAIN_SETTINGS.apiBase).toContain("openai.com");
+  it("default settings target Claude (Anthropic)", () => {
+    expect(DEFAULT_BRAIN_SETTINGS.apiBase).toContain("anthropic.com");
+    expect(DEFAULT_BRAIN_SETTINGS.apiModel).toMatch(/^claude-/);
     expect(DEFAULT_BRAIN_SETTINGS.hasApiKey).toBe(false);
   });
 

@@ -63,8 +63,8 @@ export interface BrainChatResult {
 }
 
 export const DEFAULT_BRAIN_SETTINGS: BrainSettings = {
-  apiBase: "https://api.openai.com/v1",
-  apiModel: "gpt-4o-mini",
+  apiBase: "https://api.anthropic.com/v1",
+  apiModel: "claude-sonnet-5-5",
   hasApiKey: false,
   ttsEnabled: false,
 };
@@ -85,7 +85,7 @@ export function previewBrainMessages(): BrainMessage[] {
       id: 1,
       role: "assistant",
       content:
-        "Bonjour — je suis Hector, votre comptable privé. Posez-moi une question sur la TVA, une facture, l’inbox ou la clôture, ou demandez-moi d’ouvrir un écran / préparer un dossier. Dites « bonjour Hector » à tout moment pour m’appeler. Sans clé API (Ma SAS → Hector), je reste en orientation locale, sans inventer de soldes, et je ne poste jamais seul au ledger.",
+        "Bonjour — je suis Hector, votre comptable privé. Posez-moi une question sur la TVA, une facture, l’inbox ou la clôture, ou demandez-moi d’ouvrir un écran / préparer un dossier. Dites « bonjour Hector » à tout moment pour m’appeler. Sans clé API Claude (Ma SAS → Hector), je reste en orientation locale, sans inventer de soldes, et je ne poste jamais seul au ledger.",
       mode: "text",
       meta: { degraded: true },
       createdAt: now,
