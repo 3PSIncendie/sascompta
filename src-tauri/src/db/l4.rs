@@ -1,13 +1,15 @@
-//! Phase F1 — délégation L4 opt-in (gate only, **aucun** auto-envoi).
+//! Phase F — délégation L4 opt-in + auto CA3 borné (F2).
 //!
 //! L4 n’existe pas sans connecteur réel (`partner_outbox`) + journal d’audit.
-//! Pas d’autonomie marketing : le niveau global reste L0–L2 ; ici on configure
-//! une délégation consciente par canal / kind / period_type.
+//! Pas d’autonomie marketing : le niveau global reste L0–L2.
+//! F2 : si délégation armée, renouvelle CA3 préparés via outbox + journal
+//! `l4_delegated_submit` (jamais paiement / SEPA / local_stub).
 
-use super::{einvoice, tva_edi, DbResult};
+use super::{declarations, einvoice, tva_edi, DbResult};
 use crate::models::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
+use tva_edi::TvaEdiSubmitKind;
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -206,7 +208,18 @@ pub fn l4_delegation_status(
 
     let delegation = find_delegation(conn, channel, kind, &period_type)?;
     let enabled = delegation.as_ref().map(|d| d.enabled).unwrap_or(false);
+    // Regime drift : row period_type must match current org regime
+    let regime_ok = delegation
+        .as_ref()
+        .map(|d| d.period_type == period_type)
+        .unwrap_or(true);
+    if enabled && !regime_ok {
+        reasons.push(
+            "Régime TVA / period_type a changé — réactivez la délégation L4".into(),
+        );
+    }
     let eligible = reasons.is_empty();
+    let auto_send_armed = enabled && eligible;
 
     Ok(L4DelegationStatus {
         channel: channel.into(),
@@ -218,8 +231,14 @@ pub fn l4_delegation_status(
         connector_mode: Some(mode),
         validating_journal_id: validating_id,
         delegation,
-        auto_send_armed: false, // F1 : jamais
-        notes: "Phase F1 — config consciente uniquement ; renouvellement auto = F2.".into(),
+        auto_send_armed,
+        notes: if auto_send_armed {
+            "Phase F2 — délégation armée : CA3 préparés peuvent être renouvelés via partner_outbox (journal l4_delegated_submit)."
+                .into()
+        } else {
+            "Phase F — configurez partner_outbox + partner_ack puis opt-in pour armer le renouvellement CA3."
+                .into()
+        },
     })
 }
 
@@ -311,9 +330,124 @@ pub fn list_l4_validating_journal(
     let journal = einvoice::list_organism_send_journal(conn, Some(ch))?;
     Ok(journal
         .into_iter()
-        .filter(|e| journal_is_validating_ack(e, period_type))
+        .filter(|e| {
+            journal_is_validating_ack(e, period_type) || e.action == "l4_delegated_submit"
+        })
         .take(40)
         .collect())
+}
+
+fn latest_terminal_outcome_is_refuse(conn: &Connection, period_type: &str) -> DbResult<bool> {
+    let journal = einvoice::list_organism_send_journal(conn, Some("tva"))?;
+    for e in journal {
+        let detail = parse_detail(&e.detail_json);
+        let pk = detail
+            .get("periodKey")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let pt = match period_type_from_key(pk) {
+            Some(pt) => pt,
+            None => continue,
+        };
+        if pt != period_type {
+            continue;
+        }
+        if e.action == "partner_refuse" || e.status == "refused" {
+            return Ok(true);
+        }
+        if e.action == "partner_ack" && e.status == "accepted" {
+            return Ok(false);
+        }
+        if e.action == "l4_delegated_submit" || e.action == "submit" {
+            // envoi en cours — pas un refuse
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+/// Renouvelle les CA3 préparés si délégation L4 armée (F2).
+/// N’écrit jamais de paiement / SEPA ; ack partenaire reste HITL.
+pub fn apply_l4_autopilot(conn: &Connection) -> DbResult<L4AutopilotReport> {
+    migrate_l4(conn)?;
+    let mut report = L4AutopilotReport::default();
+    let status = l4_delegation_status(conn, "tva", "ca3")?;
+    if !status.auto_send_armed {
+        return Ok(report);
+    }
+    let Some(delegation) = status.delegation.clone() else {
+        return Ok(report);
+    };
+    if latest_terminal_outcome_is_refuse(conn, &status.period_type)? {
+        report.skipped.push(L4AutopilotSkip {
+            dossier_id: 0,
+            period_key: String::new(),
+            reason: "Dernier résultat partenaire = refus — reprise HITL requise".into(),
+        });
+        return Ok(report);
+    }
+
+    let dossiers = declarations::list_dossiers(conn, Some("ca3"))?;
+    for d in dossiers {
+        if d.status != "prepared" {
+            continue;
+        }
+        let Some(pt) = period_type_from_key(&d.period_key) else {
+            report.skipped.push(L4AutopilotSkip {
+                dossier_id: d.id,
+                period_key: d.period_key.clone(),
+                reason: "period_key non reconnue".into(),
+            });
+            continue;
+        };
+        if pt != status.period_type.as_str() {
+            report.skipped.push(L4AutopilotSkip {
+                dossier_id: d.id,
+                period_key: d.period_key.clone(),
+                reason: format!("period_type {pt} ≠ délégation {}", status.period_type),
+            });
+            continue;
+        }
+        if !d.missing.is_empty() {
+            report.skipped.push(L4AutopilotSkip {
+                dossier_id: d.id,
+                period_key: d.period_key.clone(),
+                reason: format!("{} pièce(s) manquante(s)", d.missing.len()),
+            });
+            continue;
+        }
+        if let Some(max) = delegation.max_net_cents {
+            // Best-effort : lit le net depuis le résumé si présent ; sinon laisse passer
+            if let Some(net) = d.summary.get("netCents").and_then(|v| v.as_i64()) {
+                if net > max {
+                    report.skipped.push(L4AutopilotSkip {
+                        dossier_id: d.id,
+                        period_key: d.period_key.clone(),
+                        reason: format!("net {net} > plafond L4 {max}"),
+                    });
+                    continue;
+                }
+            }
+        }
+
+        report.attempted += 1;
+        match tva_edi::tva_edi_submit_core(
+            conn,
+            d.id,
+            TvaEdiSubmitKind::L4Delegated {
+                delegation_id: delegation.id,
+                validating_journal_id: status.validating_journal_id,
+            },
+        ) {
+            Ok(run) => report.submitted_run_ids.push(run.id),
+            Err(e) => report.skipped.push(L4AutopilotSkip {
+                dossier_id: d.id,
+                period_key: d.period_key.clone(),
+                reason: e.to_string(),
+            }),
+        }
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -457,5 +591,114 @@ mod tests {
             .blocking_reasons
             .iter()
             .any(|r| r.contains("partner_ack")));
+    }
+
+    #[test]
+    fn f2_autopilot_submits_prepared_ca3_via_l4_delegated_submit() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("l4f2.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let outbox = dir.path().join("tva-out");
+        tva_edi::upsert_tva_edi_profile(
+            &conn,
+            &UpdateTvaEdiProfileInput {
+                provider: Some("PartnerX".into()),
+                connector_mode: Some("partner_outbox".into()),
+                outbox_dir: Some(outbox.display().to_string()),
+                tech_id: Some("TECH".into()),
+                partner_ref: None,
+            },
+        )
+        .unwrap();
+        insert_ack(&conn, "partner_outbox", "2026-04");
+        enable_l4_delegation(
+            &conn,
+            &L4DelegationOptInInput {
+                channel: "tva".into(),
+                kind: "ca3".into(),
+                hitl_confirmed: true,
+                max_net_cents: None,
+                notes: Some("f2".into()),
+            },
+        )
+        .unwrap();
+        let armed = l4_delegation_status(&conn, "tva", "ca3").unwrap();
+        assert!(armed.auto_send_armed);
+
+        let ensured =
+            declarations::ensure_ca3_dossiers(&conn, "2026-06-01").unwrap();
+        assert!(!ensured.is_empty());
+        let prepared =
+            declarations::prepare_ca3_dossier(&conn, &ensured[0].period_key).unwrap();
+        assert_eq!(prepared.status, "prepared");
+        // Dossier « prêt » : pièces manquantes levées (sinon L4 skippe volontairement)
+        conn.execute(
+            "UPDATE declaration_dossier SET missing_json = '[]' WHERE id = ?1",
+            params![prepared.id],
+        )
+        .unwrap();
+
+        // Public path still requires HITL
+        let denied = tva_edi::tva_edi_submit(
+            &conn,
+            &TvaEdiSubmitInput {
+                dossier_id: prepared.id,
+                hitl_confirmed: false,
+            },
+        );
+        assert!(denied.is_err());
+
+        let report = apply_l4_autopilot(&conn).unwrap();
+        assert!(
+            !report.submitted_run_ids.is_empty(),
+            "expected submit: {:?}",
+            report.skipped
+        );
+        let journal = einvoice::list_organism_send_journal(&conn, Some("tva")).unwrap();
+        assert!(journal.iter().any(|j| j.action == "l4_delegated_submit"));
+        assert!(outbox.exists());
+
+        // Second pass: already sent → skip / no duplicate
+        let again = apply_l4_autopilot(&conn).unwrap();
+        assert!(again.submitted_run_ids.is_empty());
+
+        // Refuse blocks further auto
+        let run_id = report.submitted_run_ids[0];
+        tva_edi::tva_edi_record_result(
+            &conn,
+            &TvaEdiRecordResultInput {
+                run_id,
+                outcome: "refused".into(),
+                hitl_confirmed: true,
+                note: Some("test refuse".into()),
+            },
+        )
+        .unwrap();
+        // prepare another period and ensure refuse blocks
+        let ensured2 =
+            declarations::ensure_ca3_dossiers(&conn, "2026-07-01").unwrap();
+        let next = ensured2
+            .iter()
+            .find(|d| d.period_key != prepared.period_key)
+            .cloned()
+            .or_else(|| ensured2.first().cloned());
+        if let Some(d) = next {
+            if d.period_key != prepared.period_key {
+                let p2 = declarations::prepare_ca3_dossier(&conn, &d.period_key).unwrap();
+                conn.execute(
+                    "UPDATE declaration_dossier SET missing_json = '[]' WHERE id = ?1",
+                    params![p2.id],
+                )
+                .unwrap();
+                let blocked = apply_l4_autopilot(&conn).unwrap();
+                assert!(
+                    blocked.submitted_run_ids.is_empty(),
+                    "refuse must block L4 auto for {:?}",
+                    p2.period_key
+                );
+                assert!(blocked.skipped.iter().any(|s| s.reason.contains("refus")));
+            }
+        }
     }
 }

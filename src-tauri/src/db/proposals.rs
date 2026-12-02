@@ -322,6 +322,9 @@ pub fn sync_proposals(conn: &Connection) -> DbResult<ProposalInbox> {
     resolve_stale_open(conn, &active_keys)?;
 
     let auto_applied = apply_l2_autopilot(conn)?;
+    // Phase F2 — CA3 délégué (sibling de L2 ; jamais via l2_allowed)
+    let l4 = crate::db::l4::apply_l4_autopilot(conn).unwrap_or_default();
+    let auto_applied = auto_applied + l4.submitted_run_ids.len() as i32;
     let open = list_open_actionable(conn)?;
     let health = ledger_health(conn)?;
     let autonomy_level = get_autonomy_level(conn)?;

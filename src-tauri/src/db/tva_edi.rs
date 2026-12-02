@@ -237,6 +237,18 @@ fn write_partner_packet(
     Ok(json_path)
 }
 
+/// Soumission CA3 — HITL explicite ou délégation L4 (Phase F2).
+#[derive(Debug, Clone)]
+pub enum TvaEdiSubmitKind {
+    /// Confirmation humaine à chaque envoi (Phase D).
+    Hitl,
+    /// Renouvellement délégué : opt-in L4 déjà HITL ; journal `l4_delegated_submit`.
+    L4Delegated {
+        delegation_id: i64,
+        validating_journal_id: Option<i64>,
+    },
+}
+
 /// Soumission CA3 HITL via connecteur TVA EDI (stub ou outbox partenaire).
 pub fn tva_edi_submit(conn: &Connection, input: &TvaEdiSubmitInput) -> DbResult<TvaEdiRun> {
     if !input.hitl_confirmed {
@@ -244,6 +256,15 @@ pub fn tva_edi_submit(conn: &Connection, input: &TvaEdiSubmitInput) -> DbResult<
             "Confirmation HITL requise — aucun dépôt TVA / EDI automatique (Phase D)".into(),
         );
     }
+    tva_edi_submit_core(conn, input.dossier_id, TvaEdiSubmitKind::Hitl)
+}
+
+/// Cœur partagé HITL / L4 — L4 n’accepte que `partner_outbox` et journalise `l4_delegated_submit`.
+pub fn tva_edi_submit_core(
+    conn: &Connection,
+    dossier_id: i64,
+    kind: TvaEdiSubmitKind,
+) -> DbResult<TvaEdiRun> {
     migrate_tva_edi(conn)?;
     let profile = get_tva_edi_profile(conn)?;
     if profile.provider.as_deref().unwrap_or("").trim().is_empty() {
@@ -251,7 +272,7 @@ pub fn tva_edi_submit(conn: &Connection, input: &TvaEdiSubmitInput) -> DbResult<
             "Configurez un opérateur / partenaire TVA EDI dans Ma SAS avant envoi".into(),
         );
     }
-    let dossier = declarations::get_dossier(conn, input.dossier_id)?;
+    let dossier = declarations::get_dossier(conn, dossier_id)?;
     if dossier.kind != "ca3" {
         return Err("Seul un dossier CA3 peut être soumis au connecteur TVA EDI".into());
     }
@@ -279,6 +300,13 @@ pub fn tva_edi_submit(conn: &Connection, input: &TvaEdiSubmitInput) -> DbResult<
     }
 
     let mode = normalize_mode(Some(&profile.connector_mode));
+    let is_l4 = matches!(kind, TvaEdiSubmitKind::L4Delegated { .. });
+    if is_l4 && mode != "partner_outbox" {
+        return Err(
+            "Délégation L4 : seul partner_outbox est autorisé (pas local_stub)".into(),
+        );
+    }
+
     let org = crate::db::load_organization(conn)?;
     let report = tax::vat_report(conn, &dossier.period_from, &dossier.period_to)?;
     let now = now_iso();
@@ -286,10 +314,11 @@ pub fn tva_edi_submit(conn: &Connection, input: &TvaEdiSubmitInput) -> DbResult<
 
     let (status, summary, payload_path) = if mode == "partner_outbox" {
         let path = write_partner_packet(&profile, &dossier, &report, &org, &now)?;
+        let tag = if is_l4 { "L4 délégué" } else { "HITL" };
         (
             "sent".to_string(),
             format!(
-                "TVA partner_outbox « {} » — paquet CA3 {} (HITL, pas de réseau)",
+                "TVA partner_outbox « {} » — paquet CA3 {} ({tag}, pas de réseau)",
                 provider.as_deref().unwrap_or("?"),
                 path.display()
             ),
@@ -307,6 +336,7 @@ pub fn tva_edi_submit(conn: &Connection, input: &TvaEdiSubmitInput) -> DbResult<
         )
     };
 
+    // hitl_confirmed=1 : HITL explicite ou opt-in L4 antérieur (jamais silent)
     conn.execute(
         "INSERT INTO tva_edi_run(
             dossier_id, period_key, status, mode, payload_path, summary,
@@ -324,18 +354,43 @@ pub fn tva_edi_submit(conn: &Connection, input: &TvaEdiSubmitInput) -> DbResult<
     )?;
     let run_id = conn.last_insert_rowid();
 
-    let detail = serde_json::json!({
-        "mode": mode,
-        "dossierId": dossier.id,
-        "periodKey": dossier.period_key,
-        "netCents": report.net_cents,
-        "payloadPath": payload_path,
-        "techId": profile.tech_id,
-    });
+    let (journal_action, mut detail) = match &kind {
+        TvaEdiSubmitKind::Hitl => (
+            "submit",
+            serde_json::json!({
+                "mode": mode,
+                "dossierId": dossier.id,
+                "periodKey": dossier.period_key,
+                "netCents": report.net_cents,
+                "payloadPath": payload_path,
+                "techId": profile.tech_id,
+            }),
+        ),
+        TvaEdiSubmitKind::L4Delegated {
+            delegation_id,
+            validating_journal_id,
+        } => (
+            "l4_delegated_submit",
+            serde_json::json!({
+                "mode": mode,
+                "dossierId": dossier.id,
+                "periodKey": dossier.period_key,
+                "netCents": report.net_cents,
+                "payloadPath": payload_path,
+                "techId": profile.tech_id,
+                "delegated": true,
+                "l4DelegationId": delegation_id,
+                "validatingJournalId": validating_journal_id,
+            }),
+        ),
+    };
+    if let serde_json::Value::Object(ref mut map) = detail {
+        map.insert("submitKind".into(), serde_json::json!(journal_action));
+    }
     einvoice::insert_organism_journal(
         conn,
         "tva",
-        "submit",
+        journal_action,
         "tva_edi_run",
         run_id,
         if mode == "partner_outbox" {
