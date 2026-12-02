@@ -863,12 +863,16 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
         },
     )?;
     let today = today_ymd();
-    // Phase C : dossiers CA3 / social / clôture / e-facture générés à J−N (idempotent).
+    // Phase C / E : dossiers fisc + banque-calendrier générés à J−N (idempotent).
     let _ = declarations::ensure_ca3_dossiers(conn, &today)?;
     let _ = declarations::ensure_social_dossiers(conn, &today)?;
     let _ = declarations::ensure_closing_dossiers(conn, &today)?;
     let _ = declarations::ensure_einvoice_dossiers(conn, &today)?;
-    for item in build_deadline_seeds(&today, &fy.end_date, &org.vat_regime) {
+    let _ = declarations::ensure_is_dossiers(conn, &today)?;
+    let _ = declarations::ensure_liasse_dossiers(conn, &today)?;
+    let _ = declarations::ensure_cfe_dossiers(conn, &today)?;
+    let _ = declarations::ensure_cvae_dossiers(conn, &today)?;
+    for item in build_deadline_seeds(&today, &fy, &org) {
         // Ne garder que soon / overdue dans la file « à traiter »
         if item.severity == "info" {
             continue;
@@ -947,6 +951,65 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
                 }
             }
         }
+        if item.kind == "is" {
+            if let Ok(period) = declarations::is_acompte_period_for_due(&item.due_date) {
+                payload["periodKey"] = json!(period.period_key);
+                payload["periodFrom"] = json!(period.period_from);
+                payload["periodTo"] = json!(period.period_to);
+                impact["periodKey"] = json!(period.period_key);
+                if let Ok(Some(dossier)) =
+                    declarations::get_dossier_by_key(conn, "is", &period.period_key)
+                {
+                    payload["dossierId"] = json!(dossier.id);
+                    impact["dossierId"] = json!(dossier.id);
+                    impact["missingCount"] = json!(dossier.missing.len());
+                }
+            }
+        }
+        if item.kind == "liasse" {
+            let period = declarations::liasse_period_for_fy(&fy, &item.due_date);
+            payload["periodKey"] = json!(period.period_key);
+            payload["periodFrom"] = json!(period.period_from);
+            payload["periodTo"] = json!(period.period_to);
+            impact["periodKey"] = json!(period.period_key);
+            if let Ok(Some(dossier)) =
+                declarations::get_dossier_by_key(conn, "liasse", &period.period_key)
+            {
+                payload["dossierId"] = json!(dossier.id);
+                impact["dossierId"] = json!(dossier.id);
+                impact["missingCount"] = json!(dossier.missing.len());
+            }
+        }
+        if item.kind == "cfe" {
+            if let Ok(period) = declarations::cfe_period_for_due(&item.due_date) {
+                payload["periodKey"] = json!(period.period_key);
+                payload["periodFrom"] = json!(period.period_from);
+                payload["periodTo"] = json!(period.period_to);
+                impact["periodKey"] = json!(period.period_key);
+                if let Ok(Some(dossier)) =
+                    declarations::get_dossier_by_key(conn, "cfe", &period.period_key)
+                {
+                    payload["dossierId"] = json!(dossier.id);
+                    impact["dossierId"] = json!(dossier.id);
+                    impact["missingCount"] = json!(dossier.missing.len());
+                }
+            }
+        }
+        if item.kind == "cvae" {
+            if let Ok(period) = declarations::cvae_period_for_due(&item.due_date) {
+                payload["periodKey"] = json!(period.period_key);
+                payload["periodFrom"] = json!(period.period_from);
+                payload["periodTo"] = json!(period.period_to);
+                impact["periodKey"] = json!(period.period_key);
+                if let Ok(Some(dossier)) =
+                    declarations::get_dossier_by_key(conn, "cvae", &period.period_key)
+                {
+                    payload["dossierId"] = json!(dossier.id);
+                    impact["dossierId"] = json!(dossier.id);
+                    impact["missingCount"] = json!(dossier.missing.len());
+                }
+            }
+        }
         upsert_open_proposal(
             conn,
             &ProposalSeed {
@@ -982,7 +1045,13 @@ struct DeadlineSeed {
     nav: String,
 }
 
-fn build_deadline_seeds(today: &str, fy_end: &str, vat_regime: &str) -> Vec<DeadlineSeed> {
+fn build_deadline_seeds(
+    today: &str,
+    fy: &FiscalYear,
+    org: &Organization,
+) -> Vec<DeadlineSeed> {
+    let fy_end = fy.end_date.as_str();
+    let vat_regime = org.vat_regime.as_str();
     let mut items = Vec::new();
     let regime = vat_regime.to_lowercase();
     if regime.contains("franchise") {
@@ -1080,6 +1149,65 @@ fn build_deadline_seeds(today: &str, fy_end: &str, vat_regime: &str) -> Vec<Dead
                     .into(),
             severity: severity_for(today, &receive_due),
             nav: "einvoice".into(),
+        });
+    }
+
+    // Phase E — IS / liasse (toujours) + CFE / CVAE si params Ma SAS.
+    let is_due = declarations::next_is_acompte_due(today);
+    items.push(DeadlineSeed {
+        id: format!("is-acompte-{is_due}"),
+        kind: "is".into(),
+        proposal_type: "prepare_is".into(),
+        title: "Préparer l’acompte IS (estimation simplifiée)".into(),
+        due_date: is_due.clone(),
+        detail: "Dossier local : résultat → IS PME indicatif. Paiement = HITL hors app."
+            .into(),
+        severity: severity_for(today, &is_due),
+        nav: "tva".into(),
+    });
+
+    if let Ok(liasse_due) = declarations::liasse_due_for_fy_end(fy_end) {
+        items.push(DeadlineSeed {
+            id: format!("liasse-{liasse_due}"),
+            kind: "liasse".into(),
+            proposal_type: "prepare_liasse".into(),
+            title: "Préparer la liasse / solde IS (brouillon)".into(),
+            due_date: liasse_due.clone(),
+            detail: format!(
+                "Synthèse annuelle locale ({}) — pas une liasse 2065 certifiée.",
+                fy.label
+            ),
+            severity: severity_for(today, &liasse_due),
+            nav: "tva".into(),
+        });
+    }
+
+    if org.cfe_enabled {
+        let cfe_due = declarations::next_cfe_due(today);
+        items.push(DeadlineSeed {
+            id: format!("cfe-{cfe_due}"),
+            kind: "cfe".into(),
+            proposal_type: "prepare_cfe".into(),
+            title: "Préparer la CFE (avis / paiement)".into(),
+            due_date: cfe_due.clone(),
+            detail: "Dossier local — reportez le montant de l’avis. Paiement = HITL."
+                .into(),
+            severity: severity_for(today, &cfe_due),
+            nav: "tva".into(),
+        });
+    }
+
+    if org.cvae_enabled {
+        let cvae_due = declarations::next_cvae_due(today);
+        items.push(DeadlineSeed {
+            id: format!("cvae-{cvae_due}"),
+            kind: "cvae".into(),
+            proposal_type: "prepare_cvae".into(),
+            title: "Préparer la CVAE (acompte / solde)".into(),
+            due_date: cvae_due.clone(),
+            detail: "Dossier local si CVAE activée (Ma SAS). Paiement HITL.".into(),
+            severity: severity_for(today, &cvae_due),
+            nav: "tva".into(),
         });
     }
 
@@ -1646,6 +1774,82 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             }
             Ok(())
         }
+        "prepare_is" => {
+            if auto {
+                return Err("Deadline : pas d’auto".into());
+            }
+            let due = p
+                .payload
+                .get("dueDate")
+                .and_then(|v| v.as_str())
+                .or_else(|| p.impact.get("dueDate").and_then(|v| v.as_str()));
+            if let Some(due) = due {
+                declarations::prepare_is_for_due_date(conn, due)?;
+            } else if let Some(period_key) = p.payload.get("periodKey").and_then(|v| v.as_str()) {
+                let _ = declarations::ensure_is_dossiers(conn, &today_ymd())?;
+                declarations::prepare_is_dossier(conn, period_key)?;
+            } else {
+                let _ = declarations::ensure_is_dossiers(conn, &today_ymd())?;
+            }
+            Ok(())
+        }
+        "prepare_liasse" => {
+            if auto {
+                return Err("Deadline : pas d’auto".into());
+            }
+            let due = p
+                .payload
+                .get("dueDate")
+                .and_then(|v| v.as_str())
+                .or_else(|| p.impact.get("dueDate").and_then(|v| v.as_str()));
+            if let Some(due) = due {
+                declarations::prepare_liasse_for_due_date(conn, due)?;
+            } else if let Some(period_key) = p.payload.get("periodKey").and_then(|v| v.as_str()) {
+                let _ = declarations::ensure_liasse_dossiers(conn, &today_ymd())?;
+                declarations::prepare_liasse_dossier(conn, period_key)?;
+            } else {
+                let _ = declarations::ensure_liasse_dossiers(conn, &today_ymd())?;
+            }
+            Ok(())
+        }
+        "prepare_cfe" => {
+            if auto {
+                return Err("Deadline : pas d’auto".into());
+            }
+            let due = p
+                .payload
+                .get("dueDate")
+                .and_then(|v| v.as_str())
+                .or_else(|| p.impact.get("dueDate").and_then(|v| v.as_str()));
+            if let Some(due) = due {
+                declarations::prepare_cfe_for_due_date(conn, due)?;
+            } else if let Some(period_key) = p.payload.get("periodKey").and_then(|v| v.as_str()) {
+                let _ = declarations::ensure_cfe_dossiers(conn, &today_ymd())?;
+                declarations::prepare_cfe_dossier(conn, period_key)?;
+            } else {
+                let _ = declarations::ensure_cfe_dossiers(conn, &today_ymd())?;
+            }
+            Ok(())
+        }
+        "prepare_cvae" => {
+            if auto {
+                return Err("Deadline : pas d’auto".into());
+            }
+            let due = p
+                .payload
+                .get("dueDate")
+                .and_then(|v| v.as_str())
+                .or_else(|| p.impact.get("dueDate").and_then(|v| v.as_str()));
+            if let Some(due) = due {
+                declarations::prepare_cvae_for_due_date(conn, due)?;
+            } else if let Some(period_key) = p.payload.get("periodKey").and_then(|v| v.as_str()) {
+                let _ = declarations::ensure_cvae_dossiers(conn, &today_ymd())?;
+                declarations::prepare_cvae_dossier(conn, period_key)?;
+            } else {
+                let _ = declarations::ensure_cvae_dossiers(conn, &today_ymd())?;
+            }
+            Ok(())
+        }
         "correct_integrity" => {
             if auto {
                 return Err("Intégrité : pas d’auto".into());
@@ -2118,7 +2322,30 @@ mod tests {
 
     #[test]
     fn deadline_seeds_include_dsn_cloture_einvoice() {
-        let seeds = build_deadline_seeds("2026-08-20", "2026-12-31", "reel_mensuel");
+        let fy = FiscalYear {
+            id: 1,
+            label: "2026".into(),
+            start_date: "2026-01-01".into(),
+            end_date: "2026-12-31".into(),
+            status: "open".into(),
+        };
+        let org = Organization {
+            id: 1,
+            name: "Demo".into(),
+            siren: "123456782".into(),
+            siret: None,
+            legal_form: "SAS".into(),
+            vat_regime: "reel_mensuel".into(),
+            address: None,
+            capital_cents: 0,
+            email: None,
+            iban: None,
+            bic: None,
+            invoice_billing_notes: None,
+            cfe_enabled: false,
+            cvae_enabled: false,
+        };
+        let seeds = build_deadline_seeds("2026-08-20", &fy, &org);
         let kinds: Vec<_> = seeds.iter().map(|s| s.kind.as_str()).collect();
         assert!(kinds.contains(&"tva"));
         assert!(kinds.contains(&"dsn"));
@@ -2126,6 +2353,10 @@ mod tests {
         assert!(kinds.contains(&"einvoice"));
         assert!(kinds.contains(&"ag"));
         assert!(kinds.contains(&"depot"));
+        assert!(kinds.contains(&"is"));
+        assert!(kinds.contains(&"liasse"));
+        assert!(!kinds.contains(&"cfe"));
+        assert!(!kinds.contains(&"cvae"));
         let dsn = seeds.iter().find(|s| s.kind == "dsn").unwrap();
         assert_eq!(dsn.proposal_type, "prepare_dsn");
         assert_eq!(dsn.nav, "paie");
@@ -2135,5 +2366,43 @@ mod tests {
         let einv = seeds.iter().find(|s| s.kind == "einvoice").unwrap();
         assert_eq!(einv.nav, "einvoice");
         assert_eq!(einv.proposal_type, "einvoice_queue");
+        let is = seeds.iter().find(|s| s.kind == "is").unwrap();
+        assert_eq!(is.proposal_type, "prepare_is");
+        assert_eq!(is.nav, "tva");
+        assert_eq!(is.due_date, "2026-09-15");
+    }
+
+    #[test]
+    fn deadline_seeds_include_cfe_cvae_when_enabled() {
+        let fy = FiscalYear {
+            id: 1,
+            label: "2026".into(),
+            start_date: "2026-01-01".into(),
+            end_date: "2026-12-31".into(),
+            status: "open".into(),
+        };
+        let org = Organization {
+            id: 1,
+            name: "Demo".into(),
+            siren: "123456782".into(),
+            siret: None,
+            legal_form: "SAS".into(),
+            vat_regime: "reel_mensuel".into(),
+            address: None,
+            capital_cents: 0,
+            email: None,
+            iban: None,
+            bic: None,
+            invoice_billing_notes: None,
+            cfe_enabled: true,
+            cvae_enabled: true,
+        };
+        let seeds = build_deadline_seeds("2026-11-20", &fy, &org);
+        let kinds: Vec<_> = seeds.iter().map(|s| s.kind.as_str()).collect();
+        assert!(kinds.contains(&"cfe"));
+        assert!(kinds.contains(&"cvae"));
+        let cfe = seeds.iter().find(|s| s.kind == "cfe").unwrap();
+        assert_eq!(cfe.proposal_type, "prepare_cfe");
+        assert_eq!(cfe.due_date, "2026-12-15");
     }
 }

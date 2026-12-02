@@ -629,6 +629,8 @@ export function DeadlineBadge({ workspace }: { workspace: WorkspaceInfo }) {
       today,
       fiscalYearEnd: workspace.fiscalYear.endDate,
       vatRegime: workspace.organization.vatRegime,
+      cfeEnabled: !!workspace.organization.cfeEnabled,
+      cvaeEnabled: !!workspace.organization.cvaeEnabled,
     }).filter((i) => !progress.dismissedReminders.includes(i.id)),
   ).length;
   if (count === 0) return null;

@@ -233,8 +233,9 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
             <p className="eyebrow">Agenda du dirigeant</p>
             <h1>Échéances &amp; dossiers à préparer</h1>
             <p>
-              CA3, DSN, clôture, e-facture : l’agenda ouvre le brouillon déjà
-              disponible. Les 5 étapes débutant restent en bas si vous démarrez.
+              CA3, IS / liasse, CFE / CVAE, DSN, clôture, e-facture et lettrage
+              banque : l’agenda ouvre le brouillon déjà disponible. Les 5 étapes
+              débutant restent en bas si vous démarrez.
             </p>
             {doneCount < GUIDE_STEPS.length && (
               <p className="hint">
@@ -282,6 +283,12 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
         </p>
         <ul>
           <li>Devis → factures → VTE ; relances ; encaissements BQ</li>
+          <li>
+            IS / liasse / CFE / CVAE (params Ma SAS) — dossiers locaux HITL
+          </li>
+          <li>
+            Banque : lettrage relevés + SEPA pain.001 (jamais auto)
+          </li>
           <li>
             Factur-X local + file PDP stub (SasCompta n’est pas une PDP)
           </li>

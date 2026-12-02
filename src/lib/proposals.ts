@@ -142,6 +142,12 @@ export function acceptActionLabelFr(p: Proposal): string {
   if (p.type === "einvoice_queue") {
     return "Préparer e-facture";
   }
+  if (p.type === "prepare_is") return "Préparer IS";
+  if (p.type === "prepare_liasse") return "Préparer liasse";
+  if (p.type === "prepare_cfe") return "Préparer CFE";
+  if (p.type === "prepare_cvae") return "Préparer CVAE";
+  if (p.type === "prepare_ca3") return "Préparer CA3";
+  if (p.type === "prepare_dsn") return "Préparer DSN";
   if (p.domain === "import") {
     const docType =
       (typeof p.impact.docType === "string" && p.impact.docType) ||

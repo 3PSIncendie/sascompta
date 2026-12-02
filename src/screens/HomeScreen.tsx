@@ -27,7 +27,11 @@ import {
 } from "../lib/proposals";
 import { savePrepareContext } from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
-import type { NavId, WorkspaceInfo } from "../lib/types";
+import type {
+  BankReconciliationSnapshot,
+  NavId,
+  WorkspaceInfo,
+} from "../lib/types";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -44,6 +48,9 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
   );
   const [kpis, setKpis] = useState<HomeKpis | null>(null);
   const [inbox, setInbox] = useState<ProposalInbox | null>(null);
+  const [bankSnap, setBankSnap] = useState<BankReconciliationSnapshot | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -78,24 +85,37 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
         if (!cancelled) {
           setKpis(previewHomeKpis());
           setInbox(previewProposalInbox());
+          setBankSnap({
+            bankAccount: "512",
+            ledgerDebitCents: 0,
+            ledgerCreditCents: 0,
+            ledgerBalanceCents: 0,
+            pendingBankImports: 1,
+            openMatchCandidates: 1,
+            sepaRunsCount: 0,
+            notes: "Aperçu — file banque.",
+          });
           setLoading(false);
         }
         return;
       }
       try {
-        const [monthPack, fyPack, nextInbox] = await Promise.all([
+        const [monthPack, fyPack, nextInbox, snap] = await Promise.all([
           api.annualStatements(month),
           api.annualStatements(fyToDate),
           api.syncProposals(),
+          api.bankReconciliationSnapshot().catch(() => null),
         ]);
         if (!cancelled) {
           setKpis(mergeHomeKpis(monthPack, fyPack));
           setInbox(nextInbox);
+          setBankSnap(snap);
         }
       } catch (e) {
         if (!cancelled) {
           setKpis(null);
           setInbox(null);
+          setBankSnap(null);
           setError(String(e));
         }
       } finally {
@@ -124,47 +144,54 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
         return;
       }
       await api.acceptProposal(p.id);
-      if (
-        p.type === "prepare_ca3" ||
-        p.type === "prepare_dsn" ||
-        p.type === "close_checklist" ||
-        p.type === "einvoice_queue"
-      ) {
+      const prepareTypes = new Set([
+        "prepare_ca3",
+        "prepare_dsn",
+        "close_checklist",
+        "einvoice_queue",
+        "prepare_is",
+        "prepare_liasse",
+        "prepare_cfe",
+        "prepare_cvae",
+      ]);
+      if (prepareTypes.has(p.type)) {
         const due =
           (p.payload?.dueDate as string | undefined) ??
           (p.impact?.dueDate as string | undefined);
         const periodKey = p.payload?.periodKey as string | undefined;
         try {
+          const input = {
+            dueDate: due ?? null,
+            periodKey: periodKey ?? null,
+          };
           const dossier =
             p.type === "prepare_ca3"
-              ? await api.prepareCa3Dossier({
-                  dueDate: due ?? null,
-                  periodKey: periodKey ?? null,
-                })
+              ? await api.prepareCa3Dossier(input)
               : p.type === "prepare_dsn"
-                ? await api.prepareSocialDossier({
-                    dueDate: due ?? null,
-                    periodKey: periodKey ?? null,
-                  })
+                ? await api.prepareSocialDossier(input)
                 : p.type === "einvoice_queue"
-                  ? await api.prepareEinvoiceDossier({
-                      dueDate: due ?? null,
-                      periodKey: periodKey ?? null,
-                    })
-                  : await api.prepareClosingDossier({
-                      dueDate: due ?? null,
-                      periodKey: periodKey ?? null,
-                    });
+                  ? await api.prepareEinvoiceDossier(input)
+                  : p.type === "prepare_is"
+                    ? await api.prepareIsDossier(input)
+                    : p.type === "prepare_liasse"
+                      ? await api.prepareLiasseDossier(input)
+                      : p.type === "prepare_cfe"
+                        ? await api.prepareCfeDossier(input)
+                        : p.type === "prepare_cvae"
+                          ? await api.prepareCvaeDossier(input)
+                          : await api.prepareClosingDossier(input);
           savePrepareContext(dossier);
-          setStatus(
-            p.type === "prepare_ca3"
-              ? `Dossier CA3 ${dossier.periodKey} préparé — ouvrez TVA pour relire.`
-              : p.type === "prepare_dsn"
-                ? `Dossier social ${dossier.periodKey} préparé — ouvrez Paie pour relire.`
-                : p.type === "einvoice_queue"
-                  ? `Dossier e-facture ${dossier.periodKey} préparé — file local_ready + e-reporting brouillon.`
-                  : `Dossier clôture ${dossier.periodKey} préparé — ouvrez Clôture pour relire.`,
-          );
+          const labels: Record<string, string> = {
+            prepare_ca3: `Dossier CA3 ${dossier.periodKey} préparé — ouvrez TVA pour relire.`,
+            prepare_dsn: `Dossier social ${dossier.periodKey} préparé — ouvrez Paie pour relire.`,
+            einvoice_queue: `Dossier e-facture ${dossier.periodKey} préparé — file local_ready + e-reporting brouillon.`,
+            prepare_is: `Dossier IS ${dossier.periodKey} préparé — estimation simplifiée (HITL).`,
+            prepare_liasse: `Dossier liasse ${dossier.periodKey} préparé — brouillon local.`,
+            prepare_cfe: `Dossier CFE ${dossier.periodKey} préparé — montant avis = HITL.`,
+            prepare_cvae: `Dossier CVAE ${dossier.periodKey} préparé — paiement HITL.`,
+            close_checklist: `Dossier clôture ${dossier.periodKey} préparé — ouvrez Clôture pour relire.`,
+          };
+          setStatus(labels[p.type] ?? `Accepté : ${p.title}`);
         } catch {
           setStatus(`Accepté : ${p.title}`);
         }
@@ -500,13 +527,45 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
           <div>
             <h2>Diffs &amp; pièces manquantes</h2>
             <p className="muted">
-              Depuis la dernière déclaration préparée (CA3, social, clôture,
-              e-facture) — Ouvrir ou Envoyer (HITL). Aucun envoi automatique.
+              Depuis la dernière déclaration préparée (CA3, IS / liasse, CFE /
+              CVAE, social, clôture, e-facture) — Ouvrir ou Envoyer (HITL).
+              Aucun envoi automatique.
             </p>
           </div>
         </header>
         <DeclarationDossiersPanel onNavigate={onNavigate} variant="home" />
       </section>
+
+      {bankSnap &&
+        (bankSnap.pendingBankImports > 0 ||
+          bankSnap.openMatchCandidates > 0 ||
+          bankSnap.sepaRunsCount > 0) && (
+          <section className="panel" aria-label="Banque — file à traiter">
+            <header className="page-head">
+              <div>
+                <h2>Banque</h2>
+                <p className="muted">
+                  Instantané 512 et lettrage relevés — SEPA toujours HITL.
+                </p>
+              </div>
+              <button type="button" onClick={() => onNavigate("banque")}>
+                Ouvrir Banque
+              </button>
+            </header>
+            <ul className="plain-list">
+              <li>
+                Relevés en revue : <strong>{bankSnap.pendingBankImports}</strong>
+              </li>
+              <li>
+                Candidats de lettrage :{" "}
+                <strong>{bankSnap.openMatchCandidates}</strong>
+              </li>
+              <li>
+                Exports SEPA : <strong>{bankSnap.sepaRunsCount}</strong>
+              </li>
+            </ul>
+          </section>
+        )}
 
       <section
         className="panel"
@@ -521,8 +580,8 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
             <div>
               <h2>Prochaines échéances</h2>
               <p className="muted">
-                Issues du calendrier local (TVA, AG, dépôt). Les plus proches
-                apparaissent aussi dans « À traiter ».
+                Calendrier local (TVA, IS, CFE/CVAE, AG, dépôt). Les plus
+                proches apparaissent aussi dans « À traiter ».
               </p>
             </div>
           </header>
