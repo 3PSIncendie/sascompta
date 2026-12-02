@@ -1,6 +1,7 @@
 [package]
+
 name = "sascompta"
-version = "0.6.31"
+version = "0.6.32"
 description = "Comptabilité SAS française — desktop"
 authors = ["SasCompta"]
 edition = "2021"
