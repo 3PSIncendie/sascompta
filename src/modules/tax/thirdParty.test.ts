@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   createActionLabel,
+  excludeWorkspaceSelfCustomers,
+  partyMatchesOrganization,
   submitActionLabel,
   suggestThirdPartyCode,
   toCreateThirdPartyInput,
   validateCreateThirdParty,
 } from "./thirdParty";
+
+const org3psi = {
+  name: "3PSI",
+  siren: "933627960",
+  siret: "93362796000018",
+};
 
 describe("thirdParty helpers", () => {
   it("suggère le prochain code client / fournisseur", () => {
@@ -118,5 +126,59 @@ describe("thirdParty helpers", () => {
       address: "12 rue du Port, 75001 Paris",
       routingId: null,
     });
+  });
+
+  it("refuse Ma SAS / 3PSI comme client (nom ou SIRET)", () => {
+    expect(
+      partyMatchesOrganization(org3psi, "3PSI SAS", null),
+    ).toBe(true);
+    expect(
+      partyMatchesOrganization(org3psi, "Autre", "93362796000018"),
+    ).toBe(true);
+    expect(
+      partyMatchesOrganization(org3psi, "Client Gamma", "12345678200045"),
+    ).toBe(false);
+    expect(
+      validateCreateThirdParty({
+        code: "C003",
+        name: "3PSI",
+        kind: "customer",
+        siret: "",
+        email: "",
+        organization: org3psi,
+      }),
+    ).toMatch(/Ma SAS|client/i);
+    expect(
+      validateCreateThirdParty({
+        code: "F003",
+        name: "3PSI",
+        kind: "supplier",
+        siret: "",
+        email: "",
+        organization: org3psi,
+      }),
+    ).toBeNull();
+    const filtered = excludeWorkspaceSelfCustomers(
+      [
+        {
+          kind: "customer" as const,
+          name: "3PSI",
+          siret: "93362796000018",
+        },
+        {
+          kind: "customer" as const,
+          name: "Client Gamma",
+          siret: null,
+        },
+        {
+          kind: "supplier" as const,
+          name: "3PSI",
+          siret: "93362796000018",
+        },
+      ],
+      org3psi,
+    );
+    expect(filtered).toHaveLength(2);
+    expect(filtered.map((t) => t.name)).toEqual(["Client Gamma", "3PSI"]);
   });
 });

@@ -474,6 +474,7 @@ export function OrdersScreen({
                   kind="customer"
                   required
                   emptyLabel="Choisir…"
+                  organization={organization}
                 />
               </div>
               <label className="field">

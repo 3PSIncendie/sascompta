@@ -175,7 +175,7 @@ export const HELP: Record<string, HelpTopic> = {
   tiers: {
     term: "Tiers",
     plain:
-      "Un client ou un fournisseur suivi à part. Utile pour savoir qui vous doit de l’argent, ou à qui vous devez.",
+      "Un client ou un fournisseur suivi à part. Utile pour savoir qui vous doit de l’argent, ou à qui vous devez. La société du workspace (Ma SAS, ex. 3PSI) n’est jamais un client — c’est vous.",
   },
   bilan: {
     term: "Bilan",

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { isTauriRuntime } from "../lib/updater";
-import type { ThirdParty } from "../lib/types";
+import type { Organization, ThirdParty } from "../lib/types";
 import {
   kindLabel,
   modalTitle,
@@ -24,6 +24,8 @@ export type NewThirdPartyModalProps = {
   lockKind?: boolean;
   /** Allow both kinds in the form (TVA & tiers, lignes d’écritures). */
   allowAnyKind?: boolean;
+  /** Ma SAS — refuse de créer « moi » en client. */
+  organization?: Pick<Organization, "name" | "siren" | "siret"> | null;
 };
 
 type FormState = {
@@ -71,18 +73,30 @@ export function NewThirdPartyModal({
   defaultKind = "customer",
   lockKind = false,
   allowAnyKind = false,
+  organization = null,
 }: NewThirdPartyModalProps) {
   const [form, setForm] = useState<FormState>(() =>
     emptyForm(existing, defaultKind),
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [org, setOrg] = useState<Pick<
+    Organization,
+    "name" | "siren" | "siret"
+  > | null>(organization ?? null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     setBusy(false);
     setForm(emptyForm(existing, defaultKind));
+    setOrg(organization ?? null);
+    if (!organization && isTauriRuntime()) {
+      void api
+        .getWorkspaceInfo()
+        .then((w) => setOrg(w.organization))
+        .catch(() => setOrg(null));
+    }
     // Reset only when the dialog opens — not on every parent list refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -116,7 +130,10 @@ export function NewThirdPartyModal({
     e.preventDefault();
     e.stopPropagation();
     setError(null);
-    const validation = validateCreateThirdParty(form);
+    const validation = validateCreateThirdParty({
+      ...form,
+      organization: org,
+    });
     if (validation) {
       setError(validation);
       return;

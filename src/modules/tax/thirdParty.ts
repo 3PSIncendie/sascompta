@@ -1,6 +1,76 @@
-import type { CreateThirdPartyInput, ThirdParty } from "../../lib/types";
+import type {
+  CreateThirdPartyInput,
+  Organization,
+  ThirdParty,
+} from "../../lib/types";
 
 export type ThirdPartyKind = "customer" | "supplier";
+
+/** Chiffres seuls (SIREN/SIRET). */
+export function digitsOnly(value: string): string {
+  return value.replace(/\D/g, "");
+}
+
+/** Raison sociale normalisée pour comparer Ma SAS vs un tiers. */
+export function normalizePartyName(value: string): string {
+  let out = value.trim().toLowerCase().replace(/\s+/g, " ");
+  for (const suf of [" sasu", " sas", " sarl", " eurl", " sci", " sa"]) {
+    if (out.endsWith(suf) && out.length > suf.length + 1) {
+      out = out.slice(0, -suf.length).trimEnd();
+      break;
+    }
+  }
+  return out;
+}
+
+/** Match SIRET/SIREN ou raison sociale contre la société du workspace. */
+export function partyMatchesOrganization(
+  org: Pick<Organization, "name" | "siren" | "siret">,
+  name?: string | null,
+  siret?: string | null,
+): boolean {
+  const partyDigits = siret ? digitsOnly(siret) : "";
+  const siren = digitsOnly(org.siren);
+  if (partyDigits.length >= 9 && siren.length === 9 && partyDigits.startsWith(siren)) {
+    return true;
+  }
+  if (org.siret) {
+    const orgDigits = digitsOnly(org.siret);
+    if (
+      partyDigits &&
+      orgDigits &&
+      (partyDigits === orgDigits ||
+        (partyDigits.length >= 9 &&
+          orgDigits.length >= 9 &&
+          partyDigits.slice(0, 9) === orgDigits.slice(0, 9)))
+    ) {
+      return true;
+    }
+  }
+  if (name) {
+    const a = normalizePartyName(name);
+    const b = normalizePartyName(org.name);
+    if (a.length >= 2 && a === b) return true;
+  }
+  return false;
+}
+
+/** Client = société du workspace (« moi ») — à exclure des listes. */
+export function isWorkspaceSelfCustomer(
+  org: Pick<Organization, "name" | "siren" | "siret"> | null | undefined,
+  tp: Pick<ThirdParty, "kind" | "name" | "siret">,
+): boolean {
+  if (!org || tp.kind !== "customer") return false;
+  return partyMatchesOrganization(org, tp.name, tp.siret);
+}
+
+export function excludeWorkspaceSelfCustomers<T extends Pick<ThirdParty, "kind" | "name" | "siret">>(
+  tiers: T[],
+  org: Pick<Organization, "name" | "siren" | "siret"> | null | undefined,
+): T[] {
+  if (!org) return tiers;
+  return tiers.filter((t) => !isWorkspaceSelfCustomer(org, t));
+}
 
 export function kindLabel(kind: ThirdPartyKind): string {
   return kind === "customer" ? "Client" : "Fournisseur";
@@ -42,16 +112,13 @@ export function suggestThirdPartyCode(
   return `${prefix}${String(max + 1).padStart(3, "0")}`;
 }
 
-export function digitsOnly(value: string): string {
-  return value.replace(/\D/g, "");
-}
-
 export function validateCreateThirdParty(input: {
   code: string;
   name: string;
   kind: string;
   siret: string;
   email: string;
+  organization?: Pick<Organization, "name" | "siren" | "siret"> | null;
 }): string | null {
   if (!input.code.trim()) {
     return "Indiquez un code tiers (ex. C003).";
@@ -69,6 +136,13 @@ export function validateCreateThirdParty(input: {
   const email = input.email.trim();
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return "Adresse e-mail invalide.";
+  }
+  if (
+    input.kind === "customer" &&
+    input.organization &&
+    partyMatchesOrganization(input.organization, input.name, input.siret)
+  ) {
+    return "La société du workspace (Ma SAS) ne peut pas être un client — c’est vous.";
   }
   return null;
 }
