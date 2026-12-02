@@ -362,24 +362,40 @@ fn list_open_actionable(conn: &Connection) -> DbResult<Vec<Proposal>> {
     Ok(out)
 }
 
-/// Hector : une proposition groupée « purge non-comptable » si bruit en file Import.
+/// Hector : une proposition groupée « purge non-comptable » si bruit / devis parasites.
 fn sync_hector_purge_proposal(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
     let noise = documents::scan_non_comptable_imports(conn, false)?;
-    if noise.is_empty() {
+    let orphan_imported = super::billing::list_quotes(conn)?
+        .into_iter()
+        .filter(|q| q.source == "import")
+        .filter(|q| {
+            // Déjà couverts via document_import confirmé lié.
+            !noise.iter().any(|d| d.quote_id == Some(q.id))
+        })
+        .collect::<Vec<_>>();
+    if noise.is_empty() && orphan_imported.is_empty() {
         return Ok(());
     }
     let mut ids: Vec<i64> = noise.iter().map(|d| d.id).collect();
     ids.sort_unstable();
+    let mut quote_ids: Vec<i64> = orphan_imported.iter().map(|q| q.id).collect();
+    quote_ids.sort_unstable();
+    let total = noise.len() + orphan_imported.len();
     // Clé liée aux ids : une purge acceptée n’empêche pas une nouvelle vague de bruit.
     let key = format!(
-        "hector:purge-non-comptable:{}",
+        "hector:purge-non-comptable:{}:q{}",
         ids.iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("-"),
+        quote_ids
+            .iter()
             .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join("-")
     );
     active.push(key.clone());
-    let names: Vec<String> = noise
+    let mut names: Vec<String> = noise
         .iter()
         .take(8)
         .map(|d| {
@@ -390,8 +406,11 @@ fn sync_hector_purge_proposal(conn: &Connection, active: &mut Vec<String>) -> Db
             )
         })
         .collect();
-    let more = if noise.len() > 8 {
-        format!("… +{} autre(s)", noise.len() - 8)
+    for q in orphan_imported.iter().take(8usize.saturating_sub(names.len())) {
+        names.push(format!("{} (devis importé {})", q.number, q.id));
+    }
+    let more = if total > names.len() {
+        format!("… +{} autre(s)", total - names.len())
     } else {
         String::new()
     };
@@ -404,21 +423,19 @@ fn sync_hector_purge_proposal(conn: &Connection, active: &mut Vec<String>) -> Db
         conn,
         &ProposalSeed {
             proposal_type: "purge_non_comptable".into(),
-            title: format!(
-                "Hector — purger {} import(s) non comptable(s)",
-                noise.len()
-            ),
+            title: format!("Hector — purger {total} import(s) non comptable(s) / devis parasites"),
             rationale: format!(
-                "Recontrôle Hector : {} pièce(s) en revue ne sont pas des éléments comptables \
-                 (facture ACH/VTE, ticket, relevé, frais). Accepter = purge non-comptable + \
-                 exclusion anti-réimport (watch/compagnon). Aucune écriture ledger. \
-                 Les pièces validées et les devis/commandes restent.",
-                noise.len()
+                "Recontrôle Hector : {total} pièce(s) ne sont pas des éléments comptables \
+                 (facture ACH/VTE, ticket, relevé, frais) ou sont des devis PDF importés \
+                 (parasites). Accepter = purge + exclusion anti-réimport (watch/compagnon). \
+                 Aucune écriture ledger. Les pièces validées (hors devis importés) et les \
+                 commandes restent ; les devis natifs SasCompta ne sont pas touchés."
             ),
             rationale_detail: Some(list),
             impact: json!({
                 "documentImportIds": ids,
-                "count": noise.len(),
+                "importedQuoteIds": quote_ids,
+                "count": total,
                 "action": "purge_non_comptable",
                 "hitl": true,
             }),
@@ -428,11 +445,12 @@ fn sync_hector_purge_proposal(conn: &Connection, active: &mut Vec<String>) -> Db
             domain: "import".into(),
             payload: json!({
                 "documentImportIds": ids,
+                "importedQuoteIds": quote_ids,
                 "action": "purge_non_comptable",
             }),
             nav_target: Some("import-docs".into()),
             risk_if_ignored: Some(
-                "Bruit de dossier / PDF hors compta restent dans Import et polluent la revue."
+                "Bruit de dossier / devis PDF parasites restent dans Import (et Commercial) et faussent la revue / les chiffres."
                     .into(),
             ),
         },
@@ -443,8 +461,8 @@ fn sync_hector_purge_proposal(conn: &Connection, active: &mut Vec<String>) -> Db
 fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
     let docs = documents::list_document_imports(conn, Some("pending_review"))?;
     for doc in docs {
-        // Bruit non comptable : couvert par la proposition Hector groupée, pas un post ledger.
-        if documents::is_non_comptable_noise(&doc.doc_type) {
+        // Bruit / devis PDF importés : couverts par la proposition Hector groupée.
+        if documents::is_purge_candidate(&doc.doc_type) {
             continue;
         }
         let key = format!("import:{}", doc.id);
@@ -1592,10 +1610,25 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            if ids.is_empty() {
+            let quote_ids: Vec<i64> = p
+                .payload
+                .get("importedQuoteIds")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_i64())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() && quote_ids.is_empty() {
                 return Err("Purge non-comptable : aucune pièce listée".into());
             }
             let _ = documents::purge_non_comptable_imports(conn, &ids)?;
+            for qid in quote_ids {
+                let _ = super::billing::purge_imported_quote(conn, qid);
+            }
+            // Ceinture : tout devis source=import restant.
+            let _ = documents::purge_orphan_imported_quotes(conn)?;
             Ok(())
         }
         other => Err(format!("Type de proposition non géré : {other}").into()),

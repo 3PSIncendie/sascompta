@@ -347,7 +347,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         );
       } else {
         setStatus(
-          "Recontrôle Hector : aucun import non comptable en revue. Les pièces validées et les devis/commandes restent.",
+          "Recontrôle Hector : aucun import non comptable / devis parasite. Les pièces validées (hors devis importés) et les commandes restent ; devis natifs intacts.",
         );
       }
     } catch (e) {
