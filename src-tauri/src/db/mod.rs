@@ -235,22 +235,18 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v31 = organization.cfe_enabled / cvae_enabled (Phase E3 calendrier fiscal)
     // v19 = devis client importé → fiche Commercial / Devis + liens import↔quote
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
-    // v21 = réouverture de tous les exercices (import 2026 / stance « tous ouverts »)
+    // v21 = (historique) stance temporaire « tous ouverts » — retirée en v31
     // v22 = affacturage factures (payment.fee_cents / fee_account / cession_entry_id)
     // v23 = propositions inbox + autonomie L0–L2 (Phase A comptable privé)
     // v24 = cerveau chat (messages locaux + réglages LLM chiffrés)
     // v25 = exclusions import (anti-réimport après suppression) + filtre auto watch/compagnon
+    // v31 = fin stance « tous ouverts » : réouverture HITL via reopen_fiscal_year (UI Clôture)
 
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
     documents::backfill_imported_customer_invoices(conn)?;
 
     // Mono-SAS : la société du workspace n’est pas un client — désactive les « moi » déjà créés.
     let _ = tax::purge_workspace_self_customers(conn)?;
-
-    // Stance temporaire : garder tous les exercices ouverts (pas de blocage import/UI).
-    // Idempotent — no-op si déjà ouverts. La clôture manuelle reste possible en session
-    // mais une FY clôturée est rouverte à la prochaine ouverture du workspace.
-    closing::reopen_all_fiscal_years(conn)?;
 
     if version < SCHEMA_VERSION {
         conn.execute(

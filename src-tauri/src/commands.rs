@@ -499,6 +499,14 @@ pub fn close_fiscal_year(state: State<'_, AppState>) -> Result<CloseYearResult, 
 }
 
 #[tauri::command]
+pub fn reopen_fiscal_year(
+    state: State<'_, AppState>,
+    fiscal_year_id: i64,
+) -> Result<FiscalYear, String> {
+    db::with_conn(&state, |c| db::closing::reopen_fiscal_year(c, fiscal_year_id)).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_fiscal_years(state: State<'_, AppState>) -> Result<Vec<FiscalYear>, String> {
     db::with_conn(&state, |c| {
         let mut stmt = c.prepare(
