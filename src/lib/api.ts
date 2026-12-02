@@ -289,6 +289,8 @@ export const api = {
   generateDueReminders: () => invoke<Reminder[]>("generate_due_reminders"),
   markReminderSent: (id: number) =>
     invoke<Reminder>("mark_reminder_sent", { id }),
+  exportReminderPdf: (id: number, path: string) =>
+    invoke<void>("export_reminder_pdf", { id, path }),
 
   listDocumentSequences: () =>
     invoke<DocumentSequenceInfo[]>("list_document_sequences"),

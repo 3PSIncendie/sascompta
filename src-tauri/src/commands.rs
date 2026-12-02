@@ -1024,6 +1024,18 @@ pub fn mark_reminder_sent(
 }
 
 #[tauri::command]
+pub fn export_reminder_pdf(
+    state: State<'_, AppState>,
+    id: i64,
+    path: String,
+) -> Result<(), String> {
+    db::with_conn(&state, |c| {
+        db::billing::export_reminder_pdf(c, id, std::path::Path::new(&path))
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_document_sequences(
     state: State<'_, AppState>,
 ) -> Result<Vec<DocumentSequenceInfo>, String> {
