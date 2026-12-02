@@ -1,4 +1,5 @@
 [package]
+
 name = "sascompta"
 version = "0.6.32"
 description = "Comptabilité SAS française — desktop"
