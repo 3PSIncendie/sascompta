@@ -557,41 +557,54 @@ fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResul
 fn sync_bank_match_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
     let candidates = bank::list_bank_match_candidates(conn)?;
     for c in candidates {
-        let key = format!("match_bank:{}:{}", c.document_import_id, c.invoice_id);
+        let key = match c.movement_index {
+            Some(i) => format!(
+                "match_bank:{}:mvt{}:{}",
+                c.document_import_id, i, c.invoice_id
+            ),
+            None => format!("match_bank:{}:{}", c.document_import_id, c.invoice_id),
+        };
         active.push(key.clone());
         let inv_label = c
             .invoice_number
             .clone()
             .unwrap_or_else(|| format!("#{}", c.invoice_id));
         let euros = format!("{:.2}", c.amount_cents as f64 / 100.0);
+        let mvt_bit = match (c.movement_index, c.movement_label.as_ref()) {
+            (Some(i), Some(l)) => format!(" · mouvement #{i} « {l} »"),
+            (Some(i), None) => format!(" · mouvement #{i}"),
+            _ => String::new(),
+        };
         upsert_open_proposal(
             conn,
             &ProposalSeed {
                 proposal_type: "match_bank".into(),
                 title: format!(
-                    "Lettrer relevé « {} » → facture {inv_label} ({euros} €)",
+                    "Lettrer relevé « {} »{mvt_bit} → facture {inv_label} ({euros} €)",
                     c.source_file_name
                 ),
                 rationale: format!(
-                    "Montant exact ({euros} €) entre relevé en revue et reste dû de {inv_label} \
+                    "Montant exact ({euros} €) entre mouvement de relevé en revue et reste dû de {inv_label} \
                      ({}) — client {}. Accepter poste BQ 512/411 + lie le paiement \
                      (sans double écriture). Jamais d’auto L2.",
                     c.third_party_code, c.third_party_name
                 ),
                 rationale_detail: Some(format!(
-                    "Import #{} · facture #{} · confiance {}{}",
+                    "Import #{}{} · facture #{} · confiance {}{}",
                     c.document_import_id,
+                    mvt_bit,
                     c.invoice_id,
                     c.confidence,
                     if c.party_matched {
-                        " · tiers OCR = client"
+                        " · tiers = client"
                     } else {
-                        " · tiers OCR non confirmé"
+                        " · tiers non confirmé"
                     }
                 )),
                 impact: json!({
                     "documentImportId": c.document_import_id,
                     "invoiceId": c.invoice_id,
+                    "movementIndex": c.movement_index,
                     "amountCents": c.amount_cents,
                     "thirdParty": c.third_party_name,
                     "accounts": ["512", "411"],
@@ -604,6 +617,7 @@ fn sync_bank_match_proposals(conn: &Connection, active: &mut Vec<String>) -> DbR
                 payload: json!({
                     "documentImportId": c.document_import_id,
                     "invoiceId": c.invoice_id,
+                    "movementIndex": c.movement_index,
                     "action": "match_bank",
                 }),
                 nav_target: Some("banque".into()),
@@ -1884,7 +1898,8 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
                 .get("invoiceId")
                 .and_then(|v| v.as_i64())
                 .ok_or_else(|| "Proposition match_bank sans invoiceId".to_string())?;
-            let _ = bank::apply_bank_match(conn, import_id, invoice_id)?;
+            let movement_index = p.payload.get("movementIndex").and_then(|v| v.as_i64());
+            let _ = bank::apply_bank_match(conn, import_id, invoice_id, movement_index)?;
             Ok(())
         }
         "purge_non_comptable" => {

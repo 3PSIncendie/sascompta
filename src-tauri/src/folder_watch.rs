@@ -26,7 +26,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const STABLE_WAIT: Duration = Duration::from_millis(400);
 const PREFS_FILE: &str = "folder-watch.json";
 
-const WATCH_EXTS: &[&str] = &["pdf", "png", "jpg", "jpeg", "webp", "tif", "tiff"];
+const WATCH_EXTS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "webp", "tif", "tiff", "ofx", "qfx", "csv",
+];
 
 /// Dossiers à ne pas parcourir (scan + poll récursifs).
 const SKIP_DIR_NAMES: &[&str] = &[".git", "node_modules", "__MACOSX", ".DS_Store"];

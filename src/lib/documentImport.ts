@@ -250,7 +250,7 @@ export const DOC_TYPE_REGISTRY: DocTypeMeta[] = [
     id: "bank_statement",
     label: "Relevé bancaire",
     shortHelp:
-      "Un mouvement → brouillon BQ (512 ↔ contrepartie, souvent 471). Le PDF reste en pièce jointe.",
+      "OFX/CSV multi-lignes → lettrage unitaire dans Banque (HITL). PDF : un mouvement saisi → brouillon BQ.",
     postingSupported: true,
     defaultJournal: "BQ",
     defaultHtAccount: "471",
@@ -885,7 +885,7 @@ export function previewDocumentImports(): DocumentImport[] {
         bankDirection: "debit",
         postingSupported: true,
         notes:
-          "Relevé : saisissez un mouvement (montant + sens). Multi-lignes auto = suite.",
+          "Relevé PDF : un mouvement saisi ici. OFX/CSV multi-lignes → lettrage unitaire dans Banque (HITL).",
         rawTextPreview: "RELEVÉ DE COMPTE\nIBAN FR76…\nNouveau solde",
       },
       confidence: 0.78,

@@ -1591,6 +1591,11 @@ pub struct BankMatchCandidate {
     /// `high` si tiers OCR = client facture ; sinon `medium`.
     pub confidence: String,
     pub party_matched: bool,
+    /// Index du mouvement dans `bankMovements` (OFX/CSV multi-lignes) ; `None` = mono-ligne legacy.
+    #[serde(default)]
+    pub movement_index: Option<i64>,
+    #[serde(default)]
+    pub movement_label: Option<String>,
 }
 
 /// Résultat d’acceptation d’un match banque (BQ postée + paiement lié, sans 2ᵉ BQ).
@@ -1601,9 +1606,15 @@ pub struct BankMatchResult {
     pub invoice_id: i64,
     pub entry_id: i64,
     pub payment: Payment,
+    /// Index mouvement lettré (multi-lignes) ; `None` si mono-ligne.
+    #[serde(default)]
+    pub movement_index: Option<i64>,
+    /// `true` si le relevé reste en revue (autres mouvements pending).
+    #[serde(default)]
+    pub import_still_pending: bool,
 }
 
-/// Instantané léger rapprochement 512 (pas un lettrage multi-mouvements complet).
+/// Instantané léger rapprochement 512 (+ file multi-mouvements OFX/CSV).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BankReconciliationSnapshot {
@@ -1614,6 +1625,9 @@ pub struct BankReconciliationSnapshot {
     pub pending_bank_imports: i64,
     pub open_match_candidates: i64,
     pub sepa_runs_count: i64,
+    /// Mouvements OFX/CSV encore `pending` (tous relevés en revue).
+    #[serde(default)]
+    pub pending_bank_movements: i64,
     pub notes: String,
 }
 

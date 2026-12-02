@@ -1814,9 +1814,10 @@ pub fn apply_bank_match(
     state: State<'_, AppState>,
     document_import_id: i64,
     invoice_id: i64,
+    movement_index: Option<i64>,
 ) -> Result<BankMatchResult, String> {
     db::with_conn(&state, |c| {
-        db::bank::apply_bank_match(c, document_import_id, invoice_id)
+        db::bank::apply_bank_match(c, document_import_id, invoice_id, movement_index)
     })
     .map_err(map_err)
 }

@@ -257,8 +257,20 @@ export function DocumentImportScreen({ onNavigate }: Props) {
       filters: [
         {
           name: "Documents / images",
-          extensions: ["pdf", "png", "jpg", "jpeg", "webp", "tif", "tiff"],
+          extensions: [
+            "pdf",
+            "png",
+            "jpg",
+            "jpeg",
+            "webp",
+            "tif",
+            "tiff",
+            "ofx",
+            "qfx",
+            "csv",
+          ],
         },
+        { name: "Relevés banque", extensions: ["ofx", "qfx", "csv"] },
       ],
     });
     if (!path || Array.isArray(path)) return;
@@ -955,6 +967,57 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                         </select>
                       </label>
                     )}
+
+                    {form.docType === "bank_statement" &&
+                      Array.isArray(
+                        (selected.extraction as { bankMovements?: unknown })
+                          ?.bankMovements,
+                      ) &&
+                      (
+                        (selected.extraction as { bankMovements: unknown[] })
+                          .bankMovements?.length ?? 0
+                      ) > 0 && (
+                        <div className="field span-2">
+                          <span className="field-caption">
+                            Mouvements OFX/CSV (
+                            {
+                              (
+                                selected.extraction as {
+                                  bankMovements: unknown[];
+                                }
+                              ).bankMovements.length
+                            }
+                            ) — lettrage unitaire dans Banque (HITL, jamais auto)
+                          </span>
+                          <ul className="plain-list muted">
+                            {(
+                              selected.extraction as {
+                                bankMovements: Array<{
+                                  index?: number;
+                                  date?: string;
+                                  amountCents?: number;
+                                  direction?: string;
+                                  label?: string;
+                                  status?: string;
+                                }>;
+                              }
+                            ).bankMovements
+                              .slice(0, 12)
+                              .map((m) => (
+                                <li key={m.index ?? JSON.stringify(m)}>
+                                  #{m.index ?? "?"}{" "}
+                                  {m.date ?? "—"} ·{" "}
+                                  {((m.amountCents ?? 0) / 100).toFixed(2)} € ·{" "}
+                                  {m.direction === "credit"
+                                    ? "entrée"
+                                    : "sortie"}
+                                  {m.label ? ` · ${m.label}` : ""} ·{" "}
+                                  {m.status ?? "pending"}
+                                </li>
+                              ))}
+                          </ul>
+                        </div>
+                      )}
 
                     <label>
                       Journal

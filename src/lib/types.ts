@@ -1146,6 +1146,9 @@ export interface BankMatchCandidate {
   thirdPartyName: string;
   confidence: string;
   partyMatched: boolean;
+  /** Index mouvement OFX/CSV ; absent = mono-ligne legacy. */
+  movementIndex?: number | null;
+  movementLabel?: string | null;
 }
 
 export interface BankMatchResult {
@@ -1153,6 +1156,8 @@ export interface BankMatchResult {
   invoiceId: number;
   entryId: number;
   payment: Payment;
+  movementIndex?: number | null;
+  importStillPending?: boolean;
 }
 
 export interface BankReconciliationSnapshot {
@@ -1163,6 +1168,7 @@ export interface BankReconciliationSnapshot {
   pendingBankImports: number;
   openMatchCandidates: number;
   sepaRunsCount: number;
+  pendingBankMovements?: number;
   notes: string;
 }
 

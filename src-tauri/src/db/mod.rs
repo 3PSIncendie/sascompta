@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod bank;
+pub mod bank_statement_parse;
 pub mod billing;
 pub mod brain;
 pub mod chart;
@@ -25,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 33;
+pub const SCHEMA_VERSION: i32 = 34;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -239,6 +240,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v31 = organization.cfe_enabled / cvae_enabled (Phase E3 calendrier fiscal)
     // v32 = sepa_outbound_run + match_bank (Phase E4 banque avancée)
     // v33 = l4_delegation (Phase F1 délégation L4 opt-in, gate only)
+    // v34 = OFX/CSV multi-mouvements (SC-181) — parse dans extraction_json, pas de table
     // v19 = devis client importé → fiche Commercial / Devis + liens import↔quote
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
     // v21 = (historique) stance temporaire « tous ouverts » — retirée en v31
