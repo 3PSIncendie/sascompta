@@ -1800,6 +1800,63 @@ pub fn refresh_cvae_dossier(
     .map_err(map_err)
 }
 
+// —— Phase E4 banque / SEPA ————————————————————————————————————————————
+
+#[tauri::command]
+pub fn list_bank_match_candidates(
+    state: State<'_, AppState>,
+) -> Result<Vec<BankMatchCandidate>, String> {
+    db::with_conn(&state, db::bank::list_bank_match_candidates).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn apply_bank_match(
+    state: State<'_, AppState>,
+    document_import_id: i64,
+    invoice_id: i64,
+) -> Result<BankMatchResult, String> {
+    db::with_conn(&state, |c| {
+        db::bank::apply_bank_match(c, document_import_id, invoice_id)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn bank_reconciliation_snapshot(
+    state: State<'_, AppState>,
+) -> Result<BankReconciliationSnapshot, String> {
+    db::with_conn(&state, db::bank::bank_reconciliation_snapshot).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_sepa_runs(state: State<'_, AppState>) -> Result<Vec<SepaOutboundRun>, String> {
+    db::with_conn(&state, db::bank::list_sepa_runs).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_sepa_payables_hint(
+    state: State<'_, AppState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    db::with_conn(&state, db::bank::list_sepa_payables_hint).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_sepa_credit_transfer(
+    state: State<'_, AppState>,
+    input: SepaExportInput,
+) -> Result<SepaOutboundRun, String> {
+    let path = state
+        .path
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| "Aucun workspace ouvert".to_string())?;
+    db::with_conn(&state, |c| {
+        db::bank::export_sepa_credit_transfer(c, &path, &input)
+    })
+    .map_err(map_err)
+}
+
 #[tauri::command]
 pub fn list_proposals(
     state: State<'_, AppState>,

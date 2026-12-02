@@ -1,0 +1,391 @@
+import { useEffect, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { PageChrome } from "../components/PageChrome";
+import { api } from "../lib/api";
+import { formatEuros, parseEurosToCents } from "../lib/money";
+import { isTauriRuntime } from "../lib/updater";
+import type {
+  BankMatchCandidate,
+  BankReconciliationSnapshot,
+  Organization,
+  SepaOutboundRun,
+} from "../lib/types";
+
+const PREVIEW =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).has("preview");
+
+function previewSnapshot(): BankReconciliationSnapshot {
+  return {
+    bankAccount: "512",
+    ledgerDebitCents: 45_000_00,
+    ledgerCreditCents: 12_000_00,
+    ledgerBalanceCents: 33_000_00,
+    pendingBankImports: 1,
+    openMatchCandidates: 1,
+    sepaRunsCount: 0,
+    notes: "Aperçu — instantané 512 vs file relevés.",
+  };
+}
+
+function previewCandidates(): BankMatchCandidate[] {
+  return [
+    {
+      documentImportId: 42,
+      sourceFileName: "releve-avril.pdf",
+      amountCents: 1_200_00,
+      bankDirection: "credit",
+      issueDate: "2026-04-15",
+      invoiceId: 7,
+      invoiceNumber: "F2026-0012",
+      invoiceRemainingCents: 1_200_00,
+      thirdPartyId: 2,
+      thirdPartyCode: "C001",
+      thirdPartyName: "Client Gamma",
+      confidence: "high",
+      partyMatched: true,
+    },
+  ];
+}
+
+interface Props {
+  organization: Organization;
+}
+
+export function BankScreen({ organization }: Props) {
+  const [snap, setSnap] = useState<BankReconciliationSnapshot | null>(null);
+  const [candidates, setCandidates] = useState<BankMatchCandidate[]>([]);
+  const [runs, setRuns] = useState<SepaOutboundRun[]>([]);
+  const [hints, setHints] = useState<Record<string, unknown>[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [creditorName, setCreditorName] = useState("");
+  const [creditorIban, setCreditorIban] = useState("");
+  const [creditorBic, setCreditorBic] = useState("");
+  const [amountEur, setAmountEur] = useState("");
+  const [remittance, setRemittance] = useState("");
+  const [execDate, setExecDate] = useState(
+    () => new Date().toISOString().slice(0, 10),
+  );
+  const [hitl, setHitl] = useState(false);
+
+  async function refresh() {
+    setError(null);
+    if (PREVIEW || !isTauriRuntime()) {
+      setSnap(previewSnapshot());
+      setCandidates(previewCandidates());
+      setRuns([]);
+      setHints([]);
+      return;
+    }
+    try {
+      const [s, c, r, h] = await Promise.all([
+        api.bankReconciliationSnapshot(),
+        api.listBankMatchCandidates(),
+        api.listSepaRuns(),
+        api.listSepaPayablesHint(),
+      ]);
+      setSnap(s);
+      setCandidates(c);
+      setRuns(r);
+      setHints(h);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  async function onAcceptMatch(c: BankMatchCandidate) {
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(
+        `Match aperçu : relevé #${c.documentImportId} → ${c.invoiceNumber ?? c.invoiceId}`,
+      );
+      setCandidates((prev) =>
+        prev.filter(
+          (x) =>
+            !(
+              x.documentImportId === c.documentImportId &&
+              x.invoiceId === c.invoiceId
+            ),
+        ),
+      );
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.applyBankMatch(c.documentImportId, c.invoiceId);
+      setStatus(
+        `Lettré : BQ #${res.entryId} + paiement ${formatEuros(res.payment.amountCents)} sur facture #${res.invoiceId}.`,
+      );
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExportSepa() {
+    const cents = parseEurosToCents(amountEur);
+    if (cents <= 0) {
+      setError("Montant SEPA invalide.");
+      return;
+    }
+    if (!creditorName.trim() || !creditorIban.trim()) {
+      setError("Nom et IBAN créditeur requis.");
+      return;
+    }
+    if (!hitl) {
+      setError("Confirmation HITL obligatoire avant export SEPA.");
+      return;
+    }
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus("Export SEPA (aperçu) — fichier pain.001 disponible en bureau.");
+      return;
+    }
+    const path = await save({
+      defaultPath: `sepa-${execDate || "export"}.xml`,
+      filters: [{ name: "SEPA XML", extensions: ["xml"] }],
+    });
+    if (!path) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const run = await api.exportSepaCreditTransfer({
+        creditorName: creditorName.trim(),
+        creditorIban: creditorIban.trim(),
+        creditorBic: creditorBic.trim() || null,
+        amountCents: cents,
+        remittance: remittance.trim() || null,
+        executionDate: execDate || null,
+        outputPath: String(path),
+        hitlConfirmed: true,
+        invoiceId: null,
+      });
+      setStatus(`SEPA exporté (HITL) : ${run.payloadPath}`);
+      setHitl(false);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <PageChrome
+      className="panel"
+      header={
+        <header className="panel-head">
+          <div>
+            <h1>Banque</h1>
+            <p className="muted">
+              Lettrage relevés ↔ factures (HITL) et export SEPA pain.001 — jamais
+              auto. Debiteur : {organization.name}
+              {organization.iban ? ` · ${organization.iban}` : " · IBAN Ma SAS manquant"}.
+            </p>
+          </div>
+          <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}>
+            Actualiser
+          </button>
+        </header>
+      }
+    >
+      {error && <p className="error">{error}</p>}
+      {status && <p className="ok">{status}</p>}
+
+      {snap && (
+        <section className="stack gap">
+          <h2>Instantané 512</h2>
+          <p className="muted">{snap.notes}</p>
+          <ul className="plain-list">
+            <li>
+              Solde ledger {snap.bankAccount} :{" "}
+              <strong>{formatEuros(snap.ledgerBalanceCents)}</strong> (D{" "}
+              {formatEuros(snap.ledgerDebitCents)} / C{" "}
+              {formatEuros(snap.ledgerCreditCents)})
+            </li>
+            <li>Relevés en revue : {snap.pendingBankImports}</li>
+            <li>Candidats de lettrage : {snap.openMatchCandidates}</li>
+            <li>Exports SEPA : {snap.sepaRunsCount}</li>
+          </ul>
+        </section>
+      )}
+
+      <section className="stack gap">
+        <h2>Propositions de lettrage</h2>
+        {candidates.length === 0 ? (
+          <p className="muted">
+            Aucun match exact montant relevé pending ↔ reste dû facture.
+          </p>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Relevé</th>
+                <th>Facture</th>
+                <th>Client</th>
+                <th>Montant</th>
+                <th>Confiance</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {candidates.map((c) => (
+                <tr key={`${c.documentImportId}-${c.invoiceId}`}>
+                  <td>{c.sourceFileName}</td>
+                  <td>{c.invoiceNumber ?? `#${c.invoiceId}`}</td>
+                  <td>
+                    {c.thirdPartyCode} — {c.thirdPartyName}
+                  </td>
+                  <td>{formatEuros(c.amountCents)}</td>
+                  <td>
+                    {c.confidence}
+                    {c.partyMatched ? " · tiers OK" : ""}
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={busy}
+                      onClick={() => void onAcceptMatch(c)}
+                    >
+                      Lettrer (HITL)
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="stack gap">
+        <h2>Export SEPA sortant</h2>
+        <p className="muted">
+          Fichier local pain.001.001.03 — confirmation humaine obligatoire. Aucun
+          envoi réseau.
+        </p>
+        {hints.length > 0 && (
+          <p className="muted">
+            Soldes 401 suggérés :{" "}
+            {hints
+              .slice(0, 4)
+              .map((h) => {
+                const name = String(h.thirdPartyName ?? "");
+                const cents = Number(h.payableCents ?? 0);
+                return `${name} (${formatEuros(cents)})`;
+              })
+              .join(" · ")}
+          </p>
+        )}
+        <div className="form-grid">
+          <label>
+            Créditeur
+            <input
+              value={creditorName}
+              onChange={(e) => setCreditorName(e.target.value)}
+              placeholder="URSSAF / fournisseur"
+            />
+          </label>
+          <label>
+            IBAN
+            <input
+              value={creditorIban}
+              onChange={(e) => setCreditorIban(e.target.value)}
+              placeholder="FR76…"
+            />
+          </label>
+          <label>
+            BIC
+            <input
+              value={creditorBic}
+              onChange={(e) => setCreditorBic(e.target.value)}
+              placeholder="optionnel"
+            />
+          </label>
+          <label>
+            Montant (€)
+            <input
+              value={amountEur}
+              onChange={(e) => setAmountEur(e.target.value)}
+              placeholder="123,45"
+            />
+          </label>
+          <label>
+            Date d’exécution
+            <input
+              type="date"
+              value={execDate}
+              onChange={(e) => setExecDate(e.target.value)}
+            />
+          </label>
+          <label>
+            Libellé
+            <input
+              value={remittance}
+              onChange={(e) => setRemittance(e.target.value)}
+              placeholder="Cotisations / facture…"
+            />
+          </label>
+        </div>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={hitl}
+            onChange={(e) => setHitl(e.target.checked)}
+          />
+          Je confirme l’export SEPA (HITL) — fichier local uniquement
+        </label>
+        <button
+          type="button"
+          className="btn primary"
+          disabled={busy || !hitl}
+          onClick={() => void onExportSepa()}
+        >
+          Exporter pain.001
+        </button>
+      </section>
+
+      <section className="stack gap">
+        <h2>Historique SEPA</h2>
+        {runs.length === 0 ? (
+          <p className="muted">Aucun export pour l’instant.</p>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Créditeur</th>
+                <th>Montant</th>
+                <th>Fichier</th>
+                <th>HITL</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.executionDate}</td>
+                  <td>
+                    {r.creditorName}
+                    <br />
+                    <span className="muted">{r.creditorIban}</span>
+                  </td>
+                  <td>{formatEuros(r.amountCents)}</td>
+                  <td className="muted">{r.payloadPath}</td>
+                  <td>{r.hitlConfirmed ? "oui" : "non"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </PageChrome>
+  );
+}

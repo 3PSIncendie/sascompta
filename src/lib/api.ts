@@ -5,6 +5,9 @@ import type {
   Attachment,
   AuxBalanceReport,
   BalanceReport,
+  BankMatchCandidate,
+  BankMatchResult,
+  BankReconciliationSnapshot,
   CloseYearResult,
   ClosingChecklist,
   ClosingEventInfo,
@@ -63,6 +66,8 @@ import type {
   CustomerOrder,
   CreateCustomerOrderInput,
   Reminder,
+  SepaExportInput,
+  SepaOutboundRun,
   SocialRateTable,
   ThirdParty,
   UpdateEinvoiceProfileInput,
@@ -588,6 +593,21 @@ export const api = {
     }),
   refreshCvaeDossier: (periodKey: string) =>
     invoke<DeclarationDossier>("refresh_cvae_dossier", { periodKey }),
+
+  listBankMatchCandidates: () =>
+    invoke<BankMatchCandidate[]>("list_bank_match_candidates"),
+  applyBankMatch: (documentImportId: number, invoiceId: number) =>
+    invoke<BankMatchResult>("apply_bank_match", {
+      documentImportId,
+      invoiceId,
+    }),
+  bankReconciliationSnapshot: () =>
+    invoke<BankReconciliationSnapshot>("bank_reconciliation_snapshot"),
+  listSepaRuns: () => invoke<SepaOutboundRun[]>("list_sepa_runs"),
+  listSepaPayablesHint: () =>
+    invoke<Record<string, unknown>[]>("list_sepa_payables_hint"),
+  exportSepaCreditTransfer: (input: SepaExportInput) =>
+    invoke<SepaOutboundRun>("export_sepa_credit_transfer", { input }),
 
   hectorRecheckImports: () =>
     invoke<ProposalInbox>("hector_recheck_imports"),

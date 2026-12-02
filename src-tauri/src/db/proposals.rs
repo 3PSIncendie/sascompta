@@ -5,7 +5,7 @@
 //! zéro écriture / envoi sans OK. L2 n’auto-applique que le faible risque listé
 //! (jamais si confiance OCR basse ; jamais de paiement).
 
-use super::{billing, declarations, documents, hr, ledger, statements, DbResult};
+use super::{bank, billing, declarations, documents, hr, ledger, statements, DbResult};
 use crate::models::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -310,6 +310,7 @@ pub fn sync_proposals(conn: &Connection) -> DbResult<ProposalInbox> {
 
     sync_import_proposals(conn, &mut active_keys)?;
     sync_hector_purge_proposal(conn, &mut active_keys)?;
+    sync_bank_match_proposals(conn, &mut active_keys)?;
     sync_invoice_post_proposals(conn, &mut active_keys)?;
     sync_reminder_proposals(conn, &mut active_keys)?;
     sync_payroll_od_proposals(conn, &mut active_keys)?;
@@ -340,8 +341,8 @@ fn list_open_actionable(conn: &Connection) -> DbResult<Vec<Proposal>> {
             OR (status = 'snoozed' AND (snooze_until IS NULL OR snooze_until < ?1))
          ORDER BY
            CASE domain
-             WHEN 'integrity' THEN 0 WHEN 'import' THEN 1 WHEN 'billing' THEN 2
-             WHEN 'hr' THEN 3 WHEN 'deadline' THEN 4 ELSE 5 END,
+             WHEN 'integrity' THEN 0 WHEN 'import' THEN 1 WHEN 'bank' THEN 2
+             WHEN 'billing' THEN 3 WHEN 'hr' THEN 4 WHEN 'deadline' THEN 5 ELSE 6 END,
            CASE confidence WHEN 'low' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
            created_at ASC, id ASC"
     ))?;
@@ -541,6 +542,70 @@ fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResul
                 payload: json!({ "documentImportId": doc.id }),
                 nav_target: Some("import-docs".into()),
                 risk_if_ignored: Some(risk.into()),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Phase E4 — propositions de lettrage relevé ↔ facture (jamais auto L2).
+fn sync_bank_match_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
+    let candidates = bank::list_bank_match_candidates(conn)?;
+    for c in candidates {
+        let key = format!("match_bank:{}:{}", c.document_import_id, c.invoice_id);
+        active.push(key.clone());
+        let inv_label = c
+            .invoice_number
+            .clone()
+            .unwrap_or_else(|| format!("#{}", c.invoice_id));
+        let euros = format!("{:.2}", c.amount_cents as f64 / 100.0);
+        upsert_open_proposal(
+            conn,
+            &ProposalSeed {
+                proposal_type: "match_bank".into(),
+                title: format!(
+                    "Lettrer relevé « {} » → facture {inv_label} ({euros} €)",
+                    c.source_file_name
+                ),
+                rationale: format!(
+                    "Montant exact ({euros} €) entre relevé en revue et reste dû de {inv_label} \
+                     ({}) — client {}. Accepter poste BQ 512/411 + lie le paiement \
+                     (sans double écriture). Jamais d’auto L2.",
+                    c.third_party_code, c.third_party_name
+                ),
+                rationale_detail: Some(format!(
+                    "Import #{} · facture #{} · confiance {}{}",
+                    c.document_import_id,
+                    c.invoice_id,
+                    c.confidence,
+                    if c.party_matched {
+                        " · tiers OCR = client"
+                    } else {
+                        " · tiers OCR non confirmé"
+                    }
+                )),
+                impact: json!({
+                    "documentImportId": c.document_import_id,
+                    "invoiceId": c.invoice_id,
+                    "amountCents": c.amount_cents,
+                    "thirdParty": c.third_party_name,
+                    "accounts": ["512", "411"],
+                    "hitl": true,
+                }),
+                confidence: c.confidence.clone(),
+                provenance: "Banque — match relevé / facture".into(),
+                provenance_key: key,
+                domain: "bank".into(),
+                payload: json!({
+                    "documentImportId": c.document_import_id,
+                    "invoiceId": c.invoice_id,
+                    "action": "match_bank",
+                }),
+                nav_target: Some("banque".into()),
+                risk_if_ignored: Some(
+                    "Encaissement non lettré : 411 ouvert et relevé hors Grand livre."
+                        .into(),
+                ),
             },
         )?;
     }
@@ -1593,6 +1658,24 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             if auto {
                 return Err("Conseil Hector : pas d’auto".into());
             }
+            Ok(())
+        }
+        "match_bank" => {
+            // Phase E4 : lettrage relevé ↔ facture — HITL forever, jamais L2.
+            if auto {
+                return Err("Match banque : pas d’auto (HITL)".into());
+            }
+            let import_id = p
+                .payload
+                .get("documentImportId")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "Proposition match_bank sans documentImportId".to_string())?;
+            let invoice_id = p
+                .payload
+                .get("invoiceId")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "Proposition match_bank sans invoiceId".to_string())?;
+            let _ = bank::apply_bank_match(conn, import_id, invoice_id)?;
             Ok(())
         }
         "purge_non_comptable" => {

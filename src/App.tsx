@@ -12,6 +12,7 @@ import { ChartScreen } from "./screens/ChartScreen";
 import { JournalsScreen } from "./screens/JournalsScreen";
 import { EntriesScreen } from "./screens/EntriesScreen";
 import { DocumentImportScreen } from "./screens/DocumentImportScreen";
+import { BankScreen } from "./screens/BankScreen";
 import { LedgerScreen } from "./screens/LedgerScreen";
 import { TaxScreen } from "./screens/TaxScreen";
 import { AssetsScreen } from "./screens/AssetsScreen";
@@ -37,6 +38,7 @@ const PREVIEW_NAV_IDS: NavId[] = [
   "journaux",
   "ecritures",
   "import-docs",
+  "banque",
   "grand-livre",
   "tva",
   "immos",
@@ -169,6 +171,9 @@ export default function App() {
       {nav === "ecritures" && <EntriesScreen onNavigate={setNav} />}
       {nav === "import-docs" && (
         <DocumentImportScreen onNavigate={setNav} />
+      )}
+      {nav === "banque" && (
+        <BankScreen organization={workspace.organization} />
       )}
       {nav === "grand-livre" && <LedgerScreen />}
       {nav === "tva" && <TaxScreen />}

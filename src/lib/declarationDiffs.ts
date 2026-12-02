@@ -99,6 +99,7 @@ export function isNavId(value: string | null | undefined): value is NavId {
     "journaux",
     "ecritures",
     "import-docs",
+    "banque",
     "grand-livre",
     "tva",
     "immos",

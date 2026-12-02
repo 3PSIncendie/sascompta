@@ -142,6 +142,7 @@ const NAV_IDS: NavId[] = [
   "journaux",
   "ecritures",
   "import-docs",
+  "banque",
   "grand-livre",
   "tva",
   "immos",

@@ -27,6 +27,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: "journaux", label: "Livre journal" },
       { id: "ecritures", label: "Écritures" },
       { id: "import-docs", label: "Import docs" },
+      { id: "banque", label: "Banque" },
       { id: "grand-livre", label: "Grand livre" },
       { id: "tva", label: "TVA & fiscal" },
       { id: "immos", label: "Immobilisations" },

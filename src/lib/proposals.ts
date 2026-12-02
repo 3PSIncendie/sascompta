@@ -111,6 +111,8 @@ export function domainLabelFr(domain: string): string {
   switch (domain) {
     case "import":
       return "Import";
+    case "bank":
+      return "Banque";
     case "billing":
       return "Commercial";
     case "hr":
@@ -133,6 +135,9 @@ export function domainLabelFr(domain: string): string {
 export function acceptActionLabelFr(p: Proposal): string {
   if (p.type === "purge_non_comptable") {
     return "Purger non-comptable";
+  }
+  if (p.type === "match_bank") {
+    return "Lettrer banque (HITL)";
   }
   if (p.type === "einvoice_queue") {
     return "Préparer e-facture";
@@ -170,10 +175,11 @@ export function prioritizeProposals(
     const domainRank: Record<string, number> = {
       integrity: 0,
       import: 1,
-      billing: 2,
-      hr: 3,
-      deadline: 4,
-      advice: 5,
+      bank: 2,
+      billing: 3,
+      hr: 4,
+      deadline: 5,
+      advice: 6,
     };
     const confRank: Record<string, number> = {
       low: 0,

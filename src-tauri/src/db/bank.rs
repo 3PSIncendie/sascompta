@@ -1,0 +1,845 @@
+//! Phase E4 — banque avancée : match relevé ↔ facture + export SEPA pain.001 HITL.
+//!
+//! - `match_bank` : relevé `bank_statement` pending + facture ouverte, montant exact ;
+//!   acceptation = BQ 512/411 postée + paiement lié (**sans** 2ᵉ écriture BQ).
+//! - SEPA sortant : fichier local pain.001.001.03, **jamais** sans `hitl_confirmed`.
+//! - Jamais d’auto L2 sur match ou SEPA.
+
+use super::{billing, documents, ledger, tax, DbResult};
+use crate::models::*;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+fn today_ymd() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
+}
+
+pub fn migrate_bank(conn: &Connection) -> DbResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS sepa_outbound_run (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            execution_date TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+            creditor_name TEXT NOT NULL,
+            creditor_iban TEXT NOT NULL,
+            creditor_bic TEXT,
+            remittance TEXT,
+            payload_path TEXT NOT NULL,
+            hitl_confirmed INTEGER NOT NULL DEFAULT 0
+                CHECK (hitl_confirmed IN (0, 1)),
+            status TEXT NOT NULL DEFAULT 'exported'
+                CHECK (status IN ('exported','cancelled')),
+            invoice_id INTEGER REFERENCES invoice(id),
+            end_to_end_id TEXT NOT NULL UNIQUE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sepa_outbound_created
+            ON sepa_outbound_run(created_at DESC);
+        "#,
+    )?;
+    Ok(())
+}
+
+fn json_i64(v: &Value, key: &str) -> Option<i64> {
+    v.get(key).and_then(|x| {
+        x.as_i64()
+            .or_else(|| x.as_f64().map(|f| f as i64))
+            .or_else(|| x.as_str().and_then(|s| s.replace(',', ".").parse().ok()))
+    })
+}
+
+fn json_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn bank_amount_cents(extraction: &Value) -> i64 {
+    json_i64(extraction, "ttcCents")
+        .or_else(|| json_i64(extraction, "htCents"))
+        .or_else(|| json_i64(extraction, "confirmedHtCents"))
+        .unwrap_or(0)
+        .abs()
+}
+
+fn bank_direction_hint(extraction: &Value) -> String {
+    json_str(extraction, "bankDirection")
+        .or_else(|| json_str(extraction, "confirmedBankDirection"))
+        .unwrap_or("credit")
+        .to_lowercase()
+}
+
+fn normalize_iban(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+fn validate_iban(iban: &str) -> DbResult<()> {
+    let iban = normalize_iban(iban);
+    if iban.len() < 15 || iban.len() > 34 {
+        return Err("IBAN créditeur invalide (longueur)".into());
+    }
+    if !iban.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("IBAN créditeur invalide".into());
+    }
+    Ok(())
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Liste les candidats exacts relevé pending ↔ reste dû facture (crédits clients).
+pub fn list_bank_match_candidates(conn: &Connection) -> DbResult<Vec<BankMatchCandidate>> {
+    let docs = documents::list_document_imports(conn, Some("pending_review"))?;
+    let invoices = billing::list_invoices(conn)?;
+    let mut out = Vec::new();
+
+    for doc in docs {
+        if doc.doc_type != "bank_statement" {
+            continue;
+        }
+        let amount = bank_amount_cents(&doc.extraction);
+        if amount <= 0 {
+            continue;
+        }
+        let direction = bank_direction_hint(&doc.extraction);
+        // Match client = encaissement = crédit (entrée). On ignore les sorties.
+        if direction == "debit" {
+            // Sauf si l’utilisateur a forcé un montant qui matche clairement une facture
+            // et que le sens OCR par défaut (debit) est souvent faux — on autorise
+            // quand même si amount matche un reste dû (confidence medium).
+        }
+        let matched_tp = json_i64(&doc.extraction, "matchedThirdPartyId");
+        let matched_name = json_str(&doc.extraction, "matchedThirdPartyName")
+            .or_else(|| json_str(&doc.extraction, "supplierName"))
+            .map(|s| s.to_lowercase());
+        let issue_date = json_str(&doc.extraction, "issueDate").map(|s| s.to_string());
+
+        for inv in &invoices {
+            if inv.kind == "credit_note" {
+                continue;
+            }
+            if !matches!(
+                inv.status.as_str(),
+                "issued" | "sent" | "partially_paid"
+            ) {
+                continue;
+            }
+            let remaining = inv.ttc_cents - inv.paid_cents;
+            if remaining <= 0 || remaining != amount {
+                continue;
+            }
+            // Direction debit stricte sans indice de tiers → ignorer (évite faux positifs sorties).
+            if direction == "debit" && matched_tp.is_none() && matched_name.is_none() {
+                continue;
+            }
+            let party_matched = matched_tp == Some(inv.third_party_id)
+                || matched_name
+                    .as_ref()
+                    .map(|n| {
+                        inv.third_party_name.to_lowercase().contains(n)
+                            || n.contains(&inv.third_party_name.to_lowercase())
+                    })
+                    .unwrap_or(false);
+            let confidence = if party_matched { "high" } else { "medium" };
+            out.push(BankMatchCandidate {
+                document_import_id: doc.id,
+                source_file_name: doc.source_file_name.clone(),
+                amount_cents: amount,
+                bank_direction: "credit".into(),
+                issue_date: issue_date.clone(),
+                invoice_id: inv.id,
+                invoice_number: inv.number.clone(),
+                invoice_remaining_cents: remaining,
+                third_party_id: inv.third_party_id,
+                third_party_code: inv.third_party_code.clone(),
+                third_party_name: inv.third_party_name.clone(),
+                confidence: confidence.into(),
+                party_matched,
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        b.party_matched
+            .cmp(&a.party_matched)
+            .then(a.document_import_id.cmp(&b.document_import_id))
+            .then(a.invoice_id.cmp(&b.invoice_id))
+    });
+    Ok(out)
+}
+
+/// Applique le match : BQ 512/411 postée + import confirmé + paiement lié (pas de 2ᵉ BQ).
+pub fn apply_bank_match(
+    conn: &Connection,
+    import_id: i64,
+    invoice_id: i64,
+) -> DbResult<BankMatchResult> {
+    let doc = documents::get_document_import(conn, import_id)?;
+    if doc.doc_type != "bank_statement" {
+        return Err("Match banque réservé aux relevés (bank_statement)".into());
+    }
+    if doc.status != "pending_review" || doc.entry_id.is_some() {
+        return Err("Relevé déjà confirmé ou non en revue — match impossible".into());
+    }
+    let inv = billing::get_invoice(conn, invoice_id)?;
+    if matches!(inv.status.as_str(), "draft" | "cancelled" | "paid") {
+        return Err("Facture non éligible au lettrage banque".into());
+    }
+    if inv.kind == "credit_note" {
+        return Err("Match banque non applicable aux avoirs".into());
+    }
+    let remaining = inv.ttc_cents - inv.paid_cents;
+    let amount = bank_amount_cents(&doc.extraction);
+    if amount <= 0 || amount != remaining {
+        return Err(format!(
+            "Montant relevé ({amount}) ≠ reste dû facture ({remaining})"
+        )
+        .into());
+    }
+
+    let entry_date = json_str(&doc.extraction, "issueDate")
+        .map(|s| s.to_string())
+        .unwrap_or_else(today_ymd);
+    let piece = json_str(&doc.extraction, "invoiceNumber")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("BQ-IMP-{}", doc.id));
+    let inv_label = inv
+        .number
+        .clone()
+        .unwrap_or_else(|| format!("FAC-{}", inv.id));
+    let label = format!("Encaissement {inv_label} (relevé {})", doc.source_file_name);
+
+    let lines = vec![
+        EntryLineInput {
+            account_number: "512".into(),
+            label: Some("Banque".into()),
+            debit_cents: amount,
+            credit_cents: 0,
+            vat_code: None,
+            third_party_id: None,
+            comp_aux_type: None,
+            comp_aux_num: None,
+        },
+        EntryLineInput {
+            account_number: "411".into(),
+            label: Some(format!("Client {}", inv.third_party_code)),
+            debit_cents: 0,
+            credit_cents: amount,
+            vat_code: None,
+            third_party_id: Some(inv.third_party_id),
+            comp_aux_type: Some("client".into()),
+            comp_aux_num: Some(inv.third_party_code.clone()),
+        },
+    ];
+
+    super::closing::ensure_open_fiscal_years_for_import(conn, &entry_date)?;
+
+    let tx = conn.unchecked_transaction()?;
+    let draft = ledger::create_draft(
+        &tx,
+        &CreateEntryInput {
+            journal_code: "BQ".into(),
+            entry_date: entry_date.clone(),
+            piece_ref: piece.clone(),
+            label: label.clone(),
+            lines,
+        },
+    )?;
+    if !doc.stored_path.trim().is_empty() {
+        let mime = doc.mime_type.clone();
+        if let Err(e) = ledger::add_attachment(
+            &tx,
+            draft.id,
+            &doc.source_file_name,
+            &doc.stored_path,
+            mime,
+        ) {
+            let _ = ledger::delete_draft(&tx, draft.id);
+            return Err(e);
+        }
+    }
+    let entry = match ledger::post_entry(&tx, draft.id) {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = ledger::delete_draft(&tx, draft.id);
+            return Err(e);
+        }
+    };
+
+    let mut extraction = doc.extraction.clone();
+    if let Some(obj) = extraction.as_object_mut() {
+        obj.insert("confirmedDocType".into(), json!("bank_statement"));
+        obj.insert("confirmedHtCents".into(), json!(amount));
+        obj.insert("confirmedJournal".into(), json!("BQ"));
+        obj.insert("confirmedEntryId".into(), json!(entry.id));
+        obj.insert("confirmedBankDirection".into(), json!("credit"));
+        obj.insert("confirmedMatchInvoiceId".into(), json!(invoice_id));
+        obj.insert("confirmedVatMode".into(), json!("sans"));
+        if let Some(ref num) = entry.ecriture_num {
+            obj.insert("confirmedEcritureNum".into(), json!(num));
+        }
+    }
+    let now = now_iso();
+    let updated = tx.execute(
+        "UPDATE document_import SET
+            doc_type = 'bank_statement',
+            extraction_json = ?1,
+            status = 'confirmed',
+            entry_id = ?2,
+            confirmed_at = ?3
+         WHERE id = ?4 AND status = 'pending_review' AND entry_id IS NULL",
+        params![extraction.to_string(), entry.id, now, import_id],
+    )?;
+    if updated != 1 {
+        return Err(
+            "Confirmation concurrente — aucun double post n'a été créé".into(),
+        );
+    }
+
+    let payment = billing::link_bank_payment(
+        &tx,
+        invoice_id,
+        entry.id,
+        amount,
+        &entry_date,
+        Some(&piece),
+    )?;
+    tx.commit()?;
+
+    Ok(BankMatchResult {
+        document_import_id: import_id,
+        invoice_id,
+        entry_id: entry.id,
+        payment,
+    })
+}
+
+fn account_512_totals(conn: &Connection) -> DbResult<(i64, i64)> {
+    let row: Result<(i64, i64), _> = conn.query_row(
+        "SELECT COALESCE(SUM(el.debit_cents), 0), COALESCE(SUM(el.credit_cents), 0)
+         FROM entry_line el
+         JOIN entry e ON e.id = el.entry_id
+         JOIN account a ON a.id = el.account_id
+         WHERE e.status = 'posted' AND a.number LIKE '512%'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    Ok(row.unwrap_or((0, 0)))
+}
+
+pub fn bank_reconciliation_snapshot(conn: &Connection) -> DbResult<BankReconciliationSnapshot> {
+    let (debit, credit) = account_512_totals(conn)?;
+    let pending = documents::list_document_imports(conn, Some("pending_review"))?
+        .into_iter()
+        .filter(|d| d.doc_type == "bank_statement")
+        .count() as i64;
+    let matches = list_bank_match_candidates(conn)?.len() as i64;
+    let sepa_n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sepa_outbound_run WHERE status = 'exported'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    Ok(BankReconciliationSnapshot {
+        bank_account: "512".into(),
+        ledger_debit_cents: debit,
+        ledger_credit_cents: credit,
+        ledger_balance_cents: debit - credit,
+        pending_bank_imports: pending,
+        open_match_candidates: matches,
+        sepa_runs_count: sepa_n,
+        notes: "Instantané 512 posté vs file relevés — pas un rapprochement multi-lignes OFX complet."
+            .into(),
+    })
+}
+
+fn build_pain001(
+    org: &Organization,
+    input: &SepaExportInput,
+    end_to_end: &str,
+    msg_id: &str,
+    exec_date: &str,
+    amount_eur: &str,
+) -> DbResult<String> {
+    let debtor_iban = org
+        .iban
+        .as_deref()
+        .map(normalize_iban)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "IBAN société manquant (Ma SAS) pour SEPA débiteur".to_string())?;
+    let debtor_bic = org
+        .bic
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty());
+    let creditor_iban = normalize_iban(&input.creditor_iban);
+    validate_iban(&creditor_iban)?;
+    if let Some(ref bic) = input.creditor_bic {
+        let b = bic.trim().to_uppercase();
+        if !(8..=11).contains(&b.len()) {
+            return Err("BIC créditeur invalide".into());
+        }
+    }
+    let name = xml_escape(org.name.trim());
+    let creditor = xml_escape(input.creditor_name.trim());
+    let remittance = input
+        .remittance
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(xml_escape)
+        .unwrap_or_else(|| end_to_end.to_string());
+
+    let debtor_agent = if let Some(bic) = debtor_bic {
+        format!(
+            "<DbtrAgt><FinInstnId><BIC>{}</BIC></FinInstnId></DbtrAgt>",
+            xml_escape(&bic)
+        )
+    } else {
+        String::new()
+    };
+    let creditor_agent = if let Some(bic) = input.creditor_bic.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        format!(
+            "<CdtrAgt><FinInstnId><BIC>{}</BIC></FinInstnId></CdtrAgt>",
+            xml_escape(&bic.to_uppercase())
+        )
+    } else {
+        String::new()
+    };
+
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>{msg_id}</MsgId>
+      <CreDtTm>{created}</CreDtTm>
+      <NbOfTxs>1</NbOfTxs>
+      <CtrlSum>{amount}</CtrlSum>
+      <InitgPty><Nm>{name}</Nm></InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>{msg_id}-P1</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <BtchBookg>false</BtchBookg>
+      <NbOfTxs>1</NbOfTxs>
+      <CtrlSum>{amount}</CtrlSum>
+      <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf>
+      <ReqdExctnDt>{exec}</ReqdExctnDt>
+      <Dbtr><Nm>{name}</Nm></Dbtr>
+      <DbtrAcct><Id><IBAN>{debtor_iban}</IBAN></Id></DbtrAcct>
+      {debtor_agent}
+      <CdtTrfTxInf>
+        <PmtId><EndToEndId>{e2e}</EndToEndId></PmtId>
+        <Amt><InstdAmt Ccy="EUR">{amount}</InstdAmt></Amt>
+        {creditor_agent}
+        <Cdtr><Nm>{creditor}</Nm></Cdtr>
+        <CdtrAcct><Id><IBAN>{creditor_iban}</IBAN></Id></CdtrAcct>
+        <RmtInf><Ustrd>{remittance}</Ustrd></RmtInf>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>
+"#,
+        msg_id = xml_escape(msg_id),
+        created = now_iso(),
+        amount = amount_eur,
+        name = name,
+        exec = xml_escape(exec_date),
+        debtor_iban = debtor_iban,
+        debtor_agent = debtor_agent,
+        e2e = xml_escape(end_to_end),
+        creditor_agent = creditor_agent,
+        creditor = creditor,
+        creditor_iban = creditor_iban,
+        remittance = remittance,
+    ))
+}
+
+fn default_sepa_path(workspace_path: &Path, end_to_end: &str) -> PathBuf {
+    let parent = workspace_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    parent.join("sepa").join(format!("{end_to_end}.xml"))
+}
+
+/// Export SEPA credit transfer local — exige `hitl_confirmed`, aucun réseau.
+pub fn export_sepa_credit_transfer(
+    conn: &Connection,
+    workspace_path: &Path,
+    input: &SepaExportInput,
+) -> DbResult<SepaOutboundRun> {
+    if !input.hitl_confirmed {
+        return Err(
+            "SEPA sortant : confirmation HITL obligatoire (cochez hitlConfirmed)"
+                .into(),
+        );
+    }
+    if input.amount_cents <= 0 {
+        return Err("Montant SEPA invalide".into());
+    }
+    let creditor_name = input.creditor_name.trim();
+    if creditor_name.is_empty() {
+        return Err("Nom créditeur requis".into());
+    }
+    validate_iban(&input.creditor_iban)?;
+    let org = super::load_organization(conn)?;
+    if org.iban.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err("Renseignez l’IBAN société dans Ma SAS avant un export SEPA".into());
+    }
+
+    let exec_date = input
+        .execution_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&today_ymd())
+        .to_string();
+    let run_id_hint = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
+    let end_to_end = format!("SCSEPA{run_id_hint}");
+    let msg_id = format!("MSG{run_id_hint}");
+    let amount_eur = format!("{:.2}", input.amount_cents as f64 / 100.0);
+
+    let xml = build_pain001(
+        &org,
+        input,
+        &end_to_end,
+        &msg_id,
+        &exec_date,
+        &amount_eur,
+    )?;
+
+    let out_path = if let Some(p) = input
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        PathBuf::from(p)
+    } else {
+        default_sepa_path(workspace_path, &end_to_end)
+    };
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&out_path, xml.as_bytes())?;
+
+    let now = now_iso();
+    let creditor_iban = normalize_iban(&input.creditor_iban);
+    let creditor_bic = input
+        .creditor_bic
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_uppercase());
+    let remittance = input
+        .remittance
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    conn.execute(
+        "INSERT INTO sepa_outbound_run(
+            created_at, execution_date, amount_cents, creditor_name, creditor_iban,
+            creditor_bic, remittance, payload_path, hitl_confirmed, status,
+            invoice_id, end_to_end_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'exported', ?9, ?10)",
+        params![
+            now,
+            exec_date,
+            input.amount_cents,
+            creditor_name,
+            creditor_iban,
+            creditor_bic,
+            remittance,
+            out_path.display().to_string(),
+            input.invoice_id,
+            end_to_end,
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    get_sepa_run(conn, id)
+}
+
+fn row_to_sepa(r: &rusqlite::Row<'_>) -> rusqlite::Result<SepaOutboundRun> {
+    Ok(SepaOutboundRun {
+        id: r.get(0)?,
+        created_at: r.get(1)?,
+        execution_date: r.get(2)?,
+        amount_cents: r.get(3)?,
+        creditor_name: r.get(4)?,
+        creditor_iban: r.get(5)?,
+        creditor_bic: r.get(6)?,
+        remittance: r.get(7)?,
+        payload_path: r.get(8)?,
+        hitl_confirmed: r.get::<_, i64>(9)? != 0,
+        status: r.get(10)?,
+        invoice_id: r.get(11)?,
+        end_to_end_id: r.get(12)?,
+    })
+}
+
+const SEPA_SELECT: &str = "SELECT id, created_at, execution_date, amount_cents, creditor_name,
+    creditor_iban, creditor_bic, remittance, payload_path, hitl_confirmed, status,
+    invoice_id, end_to_end_id FROM sepa_outbound_run";
+
+fn get_sepa_run(conn: &Connection, id: i64) -> DbResult<SepaOutboundRun> {
+    conn.query_row(
+        &format!("{SEPA_SELECT} WHERE id = ?1"),
+        params![id],
+        row_to_sepa,
+    )
+    .map_err(|_| format!("Run SEPA #{id} introuvable").into())
+}
+
+pub fn list_sepa_runs(conn: &Connection) -> DbResult<Vec<SepaOutboundRun>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SEPA_SELECT} ORDER BY created_at DESC, id DESC"
+    ))?;
+    let rows = stmt.query_map([], row_to_sepa)?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// Suggestions SEPA : factures fournisseur / ACH ouvertes (saisie IBAN manuelle).
+pub fn list_sepa_payables_hint(conn: &Connection) -> DbResult<Vec<Value>> {
+    let invoices = billing::list_invoices(conn)?;
+    let mut out = Vec::new();
+    // Pas de facture fournisseur native : on expose les tiers fournisseurs actifs
+    // + soldes 401 si présents pour guider la saisie HITL.
+    for tp in tax::list_third_parties(conn)? {
+        if tp.kind != "supplier" || !tp.active {
+            continue;
+        }
+        let bal: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(el.credit_cents - el.debit_cents), 0)
+                 FROM entry_line el
+                 JOIN entry e ON e.id = el.entry_id
+                 JOIN account a ON a.id = el.account_id
+                 WHERE e.status = 'posted' AND a.number LIKE '401%'
+                   AND el.third_party_id = ?1",
+                params![tp.id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if bal <= 0 {
+            continue;
+        }
+        out.push(json!({
+            "thirdPartyId": tp.id,
+            "thirdPartyCode": tp.code,
+            "thirdPartyName": tp.name,
+            "payableCents": bal,
+            "hint": "Saisir IBAN créditeur manuellement — SEPA jamais auto",
+        }));
+    }
+    // Factures clients en trop-perçu ? Non — SEPA = sortant.
+    let _ = invoices;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{create_demo_workspace, open_connection, SCHEMA_VERSION};
+    use tempfile::tempdir;
+
+    fn insert_pending_bank(
+        conn: &Connection,
+        amount: i64,
+        direction: &str,
+        tp_id: Option<i64>,
+        name: Option<&str>,
+    ) -> i64 {
+        let mut ext = json!({
+            "docType": "bank_statement",
+            "htCents": amount,
+            "ttcCents": amount,
+            "bankDirection": direction,
+            "issueDate": "2026-04-15",
+            "invoiceNumber": "VIR-TEST-1",
+            "vatMode": "sans",
+            "journalCode": "BQ",
+            "notes": "test",
+        });
+        if let Some(id) = tp_id {
+            ext.as_object_mut()
+                .unwrap()
+                .insert("matchedThirdPartyId".into(), json!(id));
+        }
+        if let Some(n) = name {
+            ext.as_object_mut()
+                .unwrap()
+                .insert("matchedThirdPartyName".into(), json!(n));
+        }
+        let path = format!(
+            "/tmp/bank-test-{}-{}.pdf",
+            std::process::id(),
+            conn.last_insert_rowid()
+        );
+        conn.execute(
+            "INSERT INTO document_import(
+                doc_type, source_file_name, stored_path, mime_type,
+                extraction_method, extraction_json, confidence, status,
+                entry_id, created_at, confirmed_at, source_fingerprint, source_origin_path
+             ) VALUES ('bank_statement', 'releve.pdf', ?1, 'application/pdf',
+                       'pdf_text', ?2, 0.9, 'pending_review', NULL, ?3, NULL, NULL, NULL)",
+            params![path, ext.to_string(), now_iso()],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn schema_v32_and_match_bank_no_double_bq() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("e4.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION.to_string());
+
+        let draft = billing::list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .expect("demo draft invoice");
+        let issued = billing::issue_invoice(&conn, draft.id).unwrap();
+        let vte = issued.entry_id.unwrap();
+        ledger::post_entry(&conn, vte).unwrap();
+        let remaining = issued.ttc_cents;
+
+        let import_id = insert_pending_bank(
+            &conn,
+            remaining,
+            "credit",
+            Some(issued.third_party_id),
+            Some(&issued.third_party_name),
+        );
+        let cands = list_bank_match_candidates(&conn).unwrap();
+        assert!(
+            cands.iter().any(|c| c.document_import_id == import_id
+                && c.invoice_id == issued.id
+                && c.confidence == "high"),
+            "expected high-confidence match, got {cands:?}"
+        );
+
+        let result = apply_bank_match(&conn, import_id, issued.id).unwrap();
+        assert_eq!(result.invoice_id, issued.id);
+        assert_eq!(result.payment.amount_cents, remaining);
+        assert_eq!(result.payment.entry_id, Some(result.entry_id));
+
+        let doc = documents::get_document_import(&conn, import_id).unwrap();
+        assert_eq!(doc.status, "confirmed");
+        assert_eq!(doc.entry_id, Some(result.entry_id));
+
+        // Une seule écriture BQ pour ce paiement (pas de double post).
+        let bq_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entry e
+                 JOIN journal j ON j.id = e.journal_id
+                 WHERE j.code = 'BQ' AND e.id = ?1 AND e.status = 'posted'",
+                params![result.entry_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bq_count, 1);
+
+        let inv = billing::get_invoice(&conn, issued.id).unwrap();
+        assert_eq!(inv.status, "paid");
+        assert_eq!(inv.paid_cents, remaining);
+
+        // Re-match impossible
+        let err = apply_bank_match(&conn, import_id, issued.id).unwrap_err();
+        assert!(err.to_string().contains("confirmé") || err.to_string().contains("revue"));
+    }
+
+    #[test]
+    fn sepa_requires_hitl_and_writes_pain001() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sepa.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        // Demo org already has IBAN from seed updates in some paths — ensure set.
+        conn.execute(
+            "UPDATE organization SET iban = 'FR7616958000014398156414622', bic = 'QNTOFRP1XXX' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+
+        let denied = export_sepa_credit_transfer(
+            &conn,
+            &path,
+            &SepaExportInput {
+                creditor_name: "URSSAF".into(),
+                creditor_iban: "FR7630006000011234567890189".into(),
+                creditor_bic: Some("AGRIFRPP".into()),
+                amount_cents: 12_345,
+                remittance: Some("Cotisations".into()),
+                execution_date: Some("2026-05-02".into()),
+                output_path: None,
+                hitl_confirmed: false,
+                invoice_id: None,
+            },
+        )
+        .unwrap_err();
+        assert!(denied.to_string().contains("HITL"));
+
+        let out = dir.path().join("out-sepa.xml");
+        let run = export_sepa_credit_transfer(
+            &conn,
+            &path,
+            &SepaExportInput {
+                creditor_name: "URSSAF".into(),
+                creditor_iban: "FR76 3000 6000 0112 3456 7890 189".into(),
+                creditor_bic: Some("AGRIFRPP".into()),
+                amount_cents: 12_345,
+                remittance: Some("Cotisations T1".into()),
+                execution_date: Some("2026-05-02".into()),
+                output_path: Some(out.display().to_string()),
+                hitl_confirmed: true,
+                invoice_id: None,
+            },
+        )
+        .unwrap();
+        assert!(run.hitl_confirmed);
+        assert_eq!(run.amount_cents, 12_345);
+        assert!(PathBuf::from(&run.payload_path).exists());
+        let xml = fs::read_to_string(&run.payload_path).unwrap();
+        assert!(xml.contains("pain.001.001.03"));
+        assert!(xml.contains("FR7630006000011234567890189"));
+        assert!(xml.contains("123.45"));
+        assert!(xml.contains("Cotisations T1"));
+
+        let listed = list_sepa_runs(&conn).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, run.id);
+
+        let snap = bank_reconciliation_snapshot(&conn).unwrap();
+        assert_eq!(snap.sepa_runs_count, 1);
+        assert_eq!(snap.bank_account, "512");
+    }
+}
