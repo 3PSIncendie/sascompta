@@ -775,6 +775,33 @@ export interface ChecklistItem {
   detail?: string | null;
 }
 
+/** Pièce / prérequis manquant pour un dossier déclaratif (Phase C). */
+export interface MissingPiece {
+  code: string;
+  label: string;
+  detail?: string | null;
+  navTarget?: string | null;
+}
+
+/** Dossier période déclaratif (CA3, puis social / clôture…). */
+export interface DeclarationDossier {
+  id: number;
+  kind: string;
+  periodKey: string;
+  periodFrom: string;
+  periodTo: string;
+  dueDate: string;
+  status: string;
+  checklist: ChecklistItem[];
+  summary: Record<string, unknown>;
+  missing: MissingPiece[];
+  diff?: Record<string, unknown> | null;
+  baseline?: Record<string, unknown> | null;
+  preparedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ClosingChecklist {
   fiscalYear: FiscalYear;
   items: ChecklistItem[];

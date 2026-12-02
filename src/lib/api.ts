@@ -13,6 +13,7 @@ import type {
   CreateEntryInput,
   CreateFixedAssetInput,
   CreateEreportingBatchInput,
+  DeclarationDossier,
   CreateInvoiceInput,
   CreateLeaveRequestInput,
   CreateFactoringInput,
@@ -437,6 +438,25 @@ export const api = {
     invoke<Proposal>("snooze_proposal", { id, until }),
   dismissProposal: (id: number, reason: string) =>
     invoke<Proposal>("dismiss_proposal", { id, reason }),
+
+  listDeclarationDossiers: (kind?: string | null) =>
+    invoke<DeclarationDossier[]>("list_declaration_dossiers", {
+      kind: kind ?? null,
+    }),
+  getDeclarationDossier: (id: number) =>
+    invoke<DeclarationDossier>("get_declaration_dossier", { id }),
+  ensureCa3Dossiers: () =>
+    invoke<DeclarationDossier[]>("ensure_ca3_dossiers"),
+  prepareCa3Dossier: (input?: {
+    periodKey?: string | null;
+    dueDate?: string | null;
+  }) =>
+    invoke<DeclarationDossier>("prepare_ca3_dossier", {
+      periodKey: input?.periodKey ?? null,
+      dueDate: input?.dueDate ?? null,
+    }),
+  refreshCa3Dossier: (periodKey: string) =>
+    invoke<DeclarationDossier>("refresh_ca3_dossier", { periodKey }),
 
   getBrainSettings: () => invoke<BrainSettings>("get_brain_settings"),
   setBrainSettings: (input: BrainSettingsInput) =>

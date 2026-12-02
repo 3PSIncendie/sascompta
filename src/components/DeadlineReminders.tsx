@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   buildDeadlines,
+  ca3PeriodForDue,
   deadlinePrepareLabel,
   deadlinePrepareNav,
   formatDueLabel,
@@ -11,7 +12,14 @@ import {
   dismissReminder,
   loadGuideProgress,
 } from "../lib/guideProgress";
+import { api } from "../lib/api";
+import { savePrepareContext } from "../lib/prepareContext";
+import { isTauriRuntime } from "../lib/updater";
 import type { NavId, WorkspaceInfo } from "../lib/types";
+
+const PREVIEW =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).has("preview");
 
 function todayYmd(): string {
   const d = new Date();
@@ -25,7 +33,7 @@ function todayYmd(): string {
 type Props = {
   workspace: WorkspaceInfo;
   variant?: "banner" | "panel";
-  /** CTA « Préparer » → écran métier (agenda Phase B). */
+  /** CTA « Préparer » → écran métier (agenda Phase B / dossier Phase C). */
   onNavigate?: (id: NavId) => void;
 };
 
@@ -38,6 +46,8 @@ export function DeadlineReminders({
   const [progress, setProgress] = useState(() =>
     loadGuideProgress(workspace.path),
   );
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
 
   const all = useMemo(
     () =>
@@ -58,6 +68,51 @@ export function DeadlineReminders({
     setProgress(dismissReminder(workspace.path, id));
   }
 
+  async function onPrepare(item: DeadlineItem) {
+    if (!onNavigate) return;
+    setBusyId(item.id);
+    setFlash(null);
+    try {
+      if (item.kind === "tva" && !PREVIEW && isTauriRuntime()) {
+        const dossier = await api.prepareCa3Dossier({ dueDate: item.dueDate });
+        savePrepareContext(dossier);
+        const missing = dossier.missing.length;
+        setFlash(
+          missing > 0
+            ? `Dossier CA3 ${dossier.periodKey} prêt — ${missing} point(s) à traiter.`
+            : `Dossier CA3 ${dossier.periodKey} prêt.`,
+        );
+      } else if (item.kind === "tva" && (PREVIEW || !isTauriRuntime())) {
+        // Aperçu navigateur : contexte local sans backend.
+        const period = ca3PeriodForDue(
+          item.dueDate,
+          workspace.organization.vatRegime,
+        );
+        savePrepareContext({
+          id: 0,
+          kind: "ca3",
+          periodKey: period.periodKey,
+          periodFrom: period.periodFrom,
+          periodTo: period.periodTo,
+          dueDate: period.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
+      }
+      onNavigate(deadlinePrepareNav(item.kind));
+    } catch (e) {
+      setFlash(String(e));
+      // Fallback Phase B : ouvrir l’écran même si le dossier échoue.
+      onNavigate(deadlinePrepareNav(item.kind));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   if (variant === "banner") {
     if (urgent.length === 0) return null;
     const top = urgent[0];
@@ -74,7 +129,8 @@ export function DeadlineReminders({
             <button
               type="button"
               className="secondary"
-              onClick={() => onNavigate(deadlinePrepareNav(top.kind))}
+              disabled={busyId === top.id}
+              onClick={() => void onPrepare(top)}
             >
               {deadlinePrepareLabel(top.kind)}
             </button>
@@ -98,23 +154,21 @@ export function DeadlineReminders({
           <h2>Agenda des échéances</h2>
           <p className="hint">
             Calendrier local indicatif (TVA, DSN, clôture, e-facture). «
-            Préparer » ouvre le dossier brouillon déjà disponible dans l’app —
-            vérifiez toujours le calendrier officiel.
+            Préparer CA3 » génère le dossier période (checklist + manquants) —
+            vérifiez toujours le calendrier officiel. Aucun envoi automatique.
           </p>
         </div>
       </header>
+      {flash && <p className="ok">{flash}</p>}
       <ol className="deadline-list">
         {visible.map((item) => (
           <DeadlineRow
             key={item.id}
             item={item}
             today={today}
+            busy={busyId === item.id}
             onDismiss={() => onDismiss(item.id)}
-            onPrepare={
-              onNavigate
-                ? () => onNavigate(deadlinePrepareNav(item.kind))
-                : undefined
-            }
+            onPrepare={onNavigate ? () => void onPrepare(item) : undefined}
           />
         ))}
       </ol>
@@ -128,11 +182,13 @@ export function DeadlineReminders({
 function DeadlineRow({
   item,
   today,
+  busy,
   onDismiss,
   onPrepare,
 }: {
   item: DeadlineItem;
   today: string;
+  busy?: boolean;
   onDismiss: () => void;
   onPrepare?: () => void;
 }) {
@@ -149,7 +205,12 @@ function DeadlineRow({
         <time dateTime={item.dueDate}>{item.dueDate}</time>
         <span>{formatDueLabel(today, item.dueDate)}</span>
         {onPrepare && (
-          <button type="button" className="secondary" onClick={onPrepare}>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={onPrepare}
+          >
             {deadlinePrepareLabel(item.kind)}
           </button>
         )}

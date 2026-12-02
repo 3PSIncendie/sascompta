@@ -5,7 +5,7 @@
 //! zéro écriture / envoi sans OK. L2 n’auto-applique que le faible risque listé
 //! (jamais si confiance OCR basse ; jamais de paiement).
 
-use super::{billing, documents, hr, ledger, statements, DbResult};
+use super::{billing, declarations, documents, hr, ledger, statements, DbResult};
 use crate::models::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -698,6 +698,8 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
         },
     )?;
     let today = today_ymd();
+    // Phase C : dossiers CA3 générés à J−N (idempotent, lecture seule ledger).
+    let _ = declarations::ensure_ca3_dossiers(conn, &today)?;
     for item in build_deadline_seeds(&today, &fy.end_date, &org.vat_regime) {
         // Ne garder que soon / overdue dans la file « à traiter »
         if item.severity == "info" {
@@ -710,6 +712,28 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
         } else {
             "medium"
         };
+        let mut payload = json!({ "deadlineId": item.id, "kind": item.kind, "dueDate": item.due_date });
+        let mut impact = json!({
+            "deadlineId": item.id,
+            "dueDate": item.due_date,
+            "severity": item.severity,
+            "kind": item.kind,
+        });
+        if item.kind == "tva" {
+            if let Ok(period) = declarations::ca3_period_for_due(&item.due_date, &org.vat_regime) {
+                payload["periodKey"] = json!(period.period_key);
+                payload["periodFrom"] = json!(period.period_from);
+                payload["periodTo"] = json!(period.period_to);
+                impact["periodKey"] = json!(period.period_key);
+                if let Ok(Some(dossier)) =
+                    declarations::get_dossier_by_key(conn, "ca3", &period.period_key)
+                {
+                    payload["dossierId"] = json!(dossier.id);
+                    impact["dossierId"] = json!(dossier.id);
+                    impact["missingCount"] = json!(dossier.missing.len());
+                }
+            }
+        }
         upsert_open_proposal(
             conn,
             &ProposalSeed {
@@ -717,17 +741,12 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
                 title: item.title,
                 rationale: item.detail,
                 rationale_detail: Some(format!("Échéance indicative : {}", item.due_date)),
-                impact: json!({
-                    "deadlineId": item.id,
-                    "dueDate": item.due_date,
-                    "severity": item.severity,
-                    "kind": item.kind,
-                }),
+                impact,
                 confidence: conf.into(),
                 provenance: "Calendrier déclaratif".into(),
                 provenance_key: key,
                 domain: "deadline".into(),
-                payload: json!({ "deadlineId": item.id, "kind": item.kind }),
+                payload,
                 nav_target: Some(item.nav.into()),
                 risk_if_ignored: Some(
                     "Échéance légale : ignorez seulement avec un report daté."
@@ -1330,9 +1349,29 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             billing::mark_reminder_sent(conn, rem_id)?;
             Ok(())
         }
-        "prepare_ca3" | "prepare_dsn" | "close_checklist" | "einvoice_queue" => {
-            // Phase B : accepter = prise en charge ; Modifier / CTA Guide ouvre l’écran
-            // (packs période complets = Phase C).
+        "prepare_ca3" => {
+            // Phase C : accepter = préparer le dossier période (snapshot + baseline).
+            // Aucun post ledger / envoi — HITL pour la déclaration réelle.
+            if auto {
+                return Err("Deadline : pas d’auto".into());
+            }
+            let due = p
+                .payload
+                .get("dueDate")
+                .and_then(|v| v.as_str())
+                .or_else(|| p.impact.get("dueDate").and_then(|v| v.as_str()));
+            if let Some(due) = due {
+                declarations::prepare_ca3_for_due_date(conn, due)?;
+            } else if let Some(period_key) = p.payload.get("periodKey").and_then(|v| v.as_str()) {
+                let _ = declarations::ensure_ca3_dossiers(conn, &today_ymd())?;
+                declarations::prepare_ca3_dossier(conn, period_key)?;
+            } else {
+                let _ = declarations::ensure_ca3_dossiers(conn, &today_ymd())?;
+            }
+            Ok(())
+        }
+        "prepare_dsn" | "close_checklist" | "einvoice_queue" => {
+            // Phase B : accepter = prise en charge ; packs social/clôture/e-facture = C2+.
             if auto {
                 return Err("Deadline : pas d’auto".into());
             }

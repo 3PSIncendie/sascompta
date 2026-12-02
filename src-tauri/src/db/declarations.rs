@@ -1,0 +1,630 @@
+//! Phase C — Dossiers période déclaratifs (CA3 d’abord).
+//!
+//! Artefacts locaux générés à J−N : checklist, résumé, pièces manquantes,
+//! baseline pour diffs « depuis la dernière déclaration ».
+//! Jamais d’envoi ni de post ledger ici — préparation HITL uniquement.
+
+use super::{tax, DbResult};
+use crate::models::*;
+use chrono::Datelike;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+
+/// Fenêtre J−N alignée sur la sévérité « soon » de l’agenda (21 j).
+pub const CA3_LEAD_DAYS: i64 = 21;
+
+fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+pub fn migrate_declarations(conn: &Connection) -> DbResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS declaration_dossier (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            period_key TEXT NOT NULL,
+            period_from TEXT NOT NULL,
+            period_to TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open','prepared','dismissed')),
+            checklist_json TEXT NOT NULL DEFAULT '[]',
+            summary_json TEXT NOT NULL DEFAULT '{}',
+            missing_json TEXT NOT NULL DEFAULT '[]',
+            diff_json TEXT,
+            baseline_json TEXT,
+            prepared_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(kind, period_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_declaration_dossier_kind
+            ON declaration_dossier(kind, due_date);
+        "#,
+    )?;
+    Ok(())
+}
+
+fn parse_ymd(ymd: &str) -> Option<(i32, u32, u32)> {
+    let parts: Vec<_> = ymd.split('-').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    Some((
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ))
+}
+
+fn days_between(a: &str, b: &str) -> Option<i64> {
+    let (ay, am, ad) = parse_ymd(a)?;
+    let (by, bm, bd) = parse_ymd(b)?;
+    let a = chrono::NaiveDate::from_ymd_opt(ay, am, ad)?;
+    let b = chrono::NaiveDate::from_ymd_opt(by, bm, bd)?;
+    Some((b - a).num_days())
+}
+
+fn last_day_of_month(year: i32, month: u32) -> u32 {
+    chrono::NaiveDate::from_ymd_opt(year, month, 1)
+        .and_then(|_d| {
+            if month == 12 {
+                chrono::NaiveDate::from_ymd_opt(year + 1, 1, 1)
+            } else {
+                chrono::NaiveDate::from_ymd_opt(year, month + 1, 1)
+            }
+            .map(|n| (n - chrono::Duration::days(1)).day())
+        })
+        .unwrap_or(28)
+}
+
+/// Période CA3 couverte par une échéance (mois / trimestre civil précédent).
+pub fn ca3_period_for_due(due_date: &str, vat_regime: &str) -> DbResult<Ca3Period> {
+    let (y, m, _d) = parse_ymd(due_date)
+        .ok_or_else(|| format!("Date d’échéance CA3 invalide : {due_date}"))?;
+    let regime = vat_regime.to_lowercase();
+    if regime.contains("trimest") {
+        // Échéance ~19 du mois suivant la fin de trimestre → trimestre civil précédent.
+        let (qy, q_start_m, q_num) = if (1..=3).contains(&m) {
+            (y - 1, 10u32, 4u32) // due jan–mar → Q4 N−1
+        } else if (4..=6).contains(&m) {
+            (y, 1, 1)
+        } else if (7..=9).contains(&m) {
+            (y, 4, 2)
+        } else {
+            (y, 7, 3)
+        };
+        let q_end_m = q_start_m + 2;
+        let period_key = format!("{qy}-Q{q_num}");
+        let period_from = format!("{qy:04}-{q_start_m:02}-01");
+        let last = last_day_of_month(qy, q_end_m);
+        let period_to = format!("{qy:04}-{q_end_m:02}-{last:02}");
+        Ok(Ca3Period {
+            period_key,
+            period_from,
+            period_to,
+            due_date: due_date.to_string(),
+        })
+    } else {
+        // Mensuel : échéance 19 du mois M → période = mois civil M−1.
+        let (py, pm) = if m == 1 {
+            (y - 1, 12u32)
+        } else {
+            (y, m - 1)
+        };
+        let last = last_day_of_month(py, pm);
+        Ok(Ca3Period {
+            period_key: format!("{py:04}-{pm:02}"),
+            period_from: format!("{py:04}-{pm:02}-01"),
+            period_to: format!("{py:04}-{pm:02}-{last:02}"),
+            due_date: due_date.to_string(),
+        })
+    }
+}
+
+fn map_dossier(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeclarationDossier> {
+    let checklist_raw: String = r.get(7)?;
+    let summary_raw: String = r.get(8)?;
+    let missing_raw: String = r.get(9)?;
+    let diff_raw: Option<String> = r.get(10)?;
+    let baseline_raw: Option<String> = r.get(11)?;
+    Ok(DeclarationDossier {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        period_key: r.get(2)?,
+        period_from: r.get(3)?,
+        period_to: r.get(4)?,
+        due_date: r.get(5)?,
+        status: r.get(6)?,
+        checklist: serde_json::from_str(&checklist_raw).unwrap_or_default(),
+        summary: serde_json::from_str(&summary_raw).unwrap_or(json!({})),
+        missing: serde_json::from_str(&missing_raw).unwrap_or_default(),
+        diff: diff_raw.and_then(|s| serde_json::from_str(&s).ok()),
+        baseline: baseline_raw.and_then(|s| serde_json::from_str(&s).ok()),
+        prepared_at: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+    })
+}
+
+const DOSSIER_COLS: &str = "id, kind, period_key, period_from, period_to, due_date, status,
+    checklist_json, summary_json, missing_json, diff_json, baseline_json,
+    prepared_at, created_at, updated_at";
+
+pub fn get_dossier(conn: &Connection, id: i64) -> DbResult<DeclarationDossier> {
+    conn.query_row(
+        &format!("SELECT {DOSSIER_COLS} FROM declaration_dossier WHERE id = ?1"),
+        params![id],
+        map_dossier,
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => {
+            format!("Dossier déclaration #{id} introuvable").into()
+        }
+        other => other.into(),
+    })
+}
+
+pub fn get_dossier_by_key(
+    conn: &Connection,
+    kind: &str,
+    period_key: &str,
+) -> DbResult<Option<DeclarationDossier>> {
+    conn.query_row(
+        &format!(
+            "SELECT {DOSSIER_COLS} FROM declaration_dossier
+             WHERE kind = ?1 AND period_key = ?2"
+        ),
+        params![kind, period_key],
+        map_dossier,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub fn list_dossiers(
+    conn: &Connection,
+    kind: Option<&str>,
+) -> DbResult<Vec<DeclarationDossier>> {
+    let mut out = Vec::new();
+    if let Some(k) = kind {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {DOSSIER_COLS} FROM declaration_dossier
+             WHERE kind = ?1 ORDER BY due_date ASC, id ASC"
+        ))?;
+        let rows = stmt.query_map(params![k], map_dossier)?;
+        for row in rows {
+            out.push(row?);
+        }
+    } else {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {DOSSIER_COLS} FROM declaration_dossier
+             ORDER BY due_date ASC, id ASC"
+        ))?;
+        let rows = stmt.query_map([], map_dossier)?;
+        for row in rows {
+            out.push(row?);
+        }
+    }
+    Ok(out)
+}
+
+fn previous_prepared_baseline(
+    conn: &Connection,
+    kind: &str,
+    period_key: &str,
+) -> DbResult<Option<Value>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT baseline_json FROM declaration_dossier
+             WHERE kind = ?1 AND status = 'prepared' AND period_key < ?2
+               AND baseline_json IS NOT NULL
+             ORDER BY period_key DESC LIMIT 1",
+            params![kind, period_key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+fn build_ca3_snapshot(
+    conn: &Connection,
+    period: &Ca3Period,
+) -> DbResult<(Vec<ChecklistItem>, Value, Vec<MissingPiece>, Option<Value>)> {
+    let org = super::load_organization(conn)?;
+    let report = tax::vat_report(conn, &period.period_from, &period.period_to)?;
+
+    let posted: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM entry
+         WHERE status = 'posted'
+           AND entry_date >= ?1 AND entry_date <= ?2",
+        params![period.period_from, period.period_to],
+        |r| r.get(0),
+    )?;
+    let drafts: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM entry
+         WHERE status = 'draft'
+           AND entry_date >= ?1 AND entry_date <= ?2",
+        params![period.period_from, period.period_to],
+        |r| r.get(0),
+    )?;
+    let pending_imports: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM document_import
+         WHERE status = 'pending_review'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    let siret_ok = org
+        .siret
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_vat_lines = !report.lines.is_empty();
+    let has_posted = posted > 0;
+    let no_drafts = drafts == 0;
+    let imports_clear = pending_imports == 0;
+
+    let checklist = vec![
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "SIRET renseigné (Ma SAS)".into(),
+            ok: siret_ok,
+            detail: Some(if siret_ok {
+                org.siret.clone().unwrap_or_default()
+            } else {
+                "Manquant".into()
+            }),
+        },
+        ChecklistItem {
+            code: "POSTED".into(),
+            label: "Écritures validées sur la période".into(),
+            ok: has_posted,
+            detail: Some(format!("{posted} écriture(s)")),
+        },
+        ChecklistItem {
+            code: "DRAFTS".into(),
+            label: "Aucun brouillon restant sur la période".into(),
+            ok: no_drafts,
+            detail: Some(format!("{drafts} brouillon(s)")),
+        },
+        ChecklistItem {
+            code: "VAT".into(),
+            label: "Lignes TVA présentes (brouillon CA3)".into(),
+            ok: has_vat_lines,
+            detail: Some(format!("{} ligne(s)", report.lines.len())),
+        },
+        ChecklistItem {
+            code: "IMPORTS".into(),
+            label: "File Import sans pièce en revue".into(),
+            ok: imports_clear,
+            detail: Some(format!("{pending_imports} en revue")),
+        },
+    ];
+
+    let mut missing = Vec::new();
+    for item in &checklist {
+        if !item.ok {
+            missing.push(MissingPiece {
+                code: item.code.clone(),
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                nav_target: match item.code.as_str() {
+                    "SIRET" => Some("ma-sas".into()),
+                    "POSTED" | "DRAFTS" => Some("ecritures".into()),
+                    "IMPORTS" => Some("import-docs".into()),
+                    "VAT" => Some("tva".into()),
+                    _ => Some("tva".into()),
+                },
+            });
+        }
+    }
+
+    let summary = json!({
+        "collectedCents": report.collected_cents,
+        "deductibleCents": report.deductible_cents,
+        "netCents": report.net_cents,
+        "lineCount": report.lines.len(),
+        "postedCount": posted,
+        "draftCount": drafts,
+        "pendingImportCount": pending_imports,
+        "periodFrom": period.period_from,
+        "periodTo": period.period_to,
+        "lines": report.lines.iter().map(|l| json!({
+            "code": l.code,
+            "direction": l.direction,
+            "baseCents": l.base_cents,
+            "vatCents": l.vat_cents,
+        })).collect::<Vec<_>>(),
+    });
+
+    let prev = previous_prepared_baseline(conn, "ca3", &period.period_key)?;
+    let diff = prev.map(|baseline| {
+        let prev_net = baseline
+            .get("netCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_collected = baseline
+            .get("collectedCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_deductible = baseline
+            .get("deductibleCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        json!({
+            "previousPeriodKey": baseline.get("periodKey").cloned().unwrap_or(Value::Null),
+            "deltaNetCents": report.net_cents - prev_net,
+            "deltaCollectedCents": report.collected_cents - prev_collected,
+            "deltaDeductibleCents": report.deductible_cents - prev_deductible,
+            "previousNetCents": prev_net,
+            "currentNetCents": report.net_cents,
+        })
+    });
+
+    Ok((checklist, summary, missing, diff))
+}
+
+fn upsert_ca3_row(
+    conn: &Connection,
+    period: &Ca3Period,
+    checklist: &[ChecklistItem],
+    summary: &Value,
+    missing: &[MissingPiece],
+    diff: &Option<Value>,
+    keep_status: bool,
+) -> DbResult<DeclarationDossier> {
+    let now = now_iso();
+    let checklist_json = serde_json::to_string(checklist).unwrap_or_else(|_| "[]".into());
+    let summary_json = summary.to_string();
+    let missing_json = serde_json::to_string(missing).unwrap_or_else(|_| "[]".into());
+    let diff_json = diff.as_ref().map(|d| d.to_string());
+
+    let existing = get_dossier_by_key(conn, "ca3", &period.period_key)?;
+    if let Some(ex) = existing {
+        let status = if keep_status {
+            ex.status.clone()
+        } else if ex.status == "prepared" {
+            ex.status.clone()
+        } else {
+            "open".into()
+        };
+        conn.execute(
+            "UPDATE declaration_dossier SET
+                period_from = ?1, period_to = ?2, due_date = ?3,
+                status = ?4, checklist_json = ?5, summary_json = ?6,
+                missing_json = ?7, diff_json = ?8, updated_at = ?9
+             WHERE id = ?10",
+            params![
+                period.period_from,
+                period.period_to,
+                period.due_date,
+                status,
+                checklist_json,
+                summary_json,
+                missing_json,
+                diff_json,
+                now,
+                ex.id,
+            ],
+        )?;
+        return get_dossier(conn, ex.id);
+    }
+
+    conn.execute(
+        "INSERT INTO declaration_dossier(
+            kind, period_key, period_from, period_to, due_date, status,
+            checklist_json, summary_json, missing_json, diff_json,
+            baseline_json, prepared_at, created_at, updated_at
+         ) VALUES ('ca3', ?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?9)",
+        params![
+            period.period_key,
+            period.period_from,
+            period.period_to,
+            period.due_date,
+            checklist_json,
+            summary_json,
+            missing_json,
+            diff_json,
+            now,
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    get_dossier(conn, id)
+}
+
+/// Crée / rafraîchit le dossier CA3 pour l’échéance courante si on est à ≤ J−N
+/// (ou en retard). Idempotent.
+pub fn ensure_ca3_dossiers(conn: &Connection, today: &str) -> DbResult<Vec<DeclarationDossier>> {
+    let org = super::load_organization(conn)?;
+    let regime = org.vat_regime.to_lowercase();
+    if regime.contains("franchise") {
+        return Ok(vec![]);
+    }
+
+    let due = if regime.contains("trimest") {
+        next_quarterly_vat_due(today)
+    } else {
+        next_monthly_vat_due(today)
+    };
+    let delta = days_between(today, &due).unwrap_or(i64::MAX);
+    // Générer dès J−N et garder si overdue (delta < 0).
+    if delta > CA3_LEAD_DAYS {
+        return Ok(vec![]);
+    }
+
+    let period = ca3_period_for_due(&due, &org.vat_regime)?;
+    let (checklist, summary, missing, diff) = build_ca3_snapshot(conn, &period)?;
+    let dossier = upsert_ca3_row(conn, &period, &checklist, &summary, &missing, &diff, true)?;
+    Ok(vec![dossier])
+}
+
+/// Rafraîchit le snapshot et marque le dossier **préparé** (baseline pour diffs futurs).
+/// Aucun envoi / post — HITL reste sur l’utilisateur pour la déclaration réelle.
+pub fn prepare_ca3_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let org = super::load_organization(conn)?;
+    let existing = get_dossier_by_key(conn, "ca3", period_key)?
+        .ok_or_else(|| format!("Dossier CA3 {period_key} introuvable — assurez d’abord l’échéance"))?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    let (checklist, mut summary, missing, diff) = build_ca3_snapshot(conn, &period)?;
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("periodKey".into(), json!(period.period_key));
+        obj.insert("vatRegime".into(), json!(org.vat_regime));
+    }
+    let now = now_iso();
+    let checklist_json = serde_json::to_string(&checklist).unwrap_or_else(|_| "[]".into());
+    let summary_json = summary.to_string();
+    let missing_json = serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into());
+    let diff_json = diff.as_ref().map(|d| d.to_string());
+    let baseline_json = summary_json.clone();
+
+    conn.execute(
+        "UPDATE declaration_dossier SET
+            status = 'prepared',
+            checklist_json = ?1,
+            summary_json = ?2,
+            missing_json = ?3,
+            diff_json = ?4,
+            baseline_json = ?5,
+            prepared_at = ?6,
+            updated_at = ?6
+         WHERE id = ?7",
+        params![
+            checklist_json,
+            summary_json,
+            missing_json,
+            diff_json,
+            baseline_json,
+            now,
+            existing.id,
+        ],
+    )?;
+    get_dossier(conn, existing.id)
+}
+
+/// Prépare (ou crée puis prépare) le dossier CA3 lié à une échéance agenda.
+pub fn prepare_ca3_for_due_date(conn: &Connection, due_date: &str) -> DbResult<DeclarationDossier> {
+    let org = super::load_organization(conn)?;
+    let period = ca3_period_for_due(due_date, &org.vat_regime)?;
+    let (checklist, summary, missing, diff) = build_ca3_snapshot(conn, &period)?;
+    upsert_ca3_row(conn, &period, &checklist, &summary, &missing, &diff, true)?;
+    prepare_ca3_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_ca3_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "ca3", period_key)?
+        .ok_or_else(|| format!("Dossier CA3 {period_key} introuvable"))?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_ca3_snapshot(conn, &period)?;
+    upsert_ca3_row(conn, &period, &checklist, &summary, &missing, &diff, true)
+}
+
+fn next_monthly_vat_due(today: &str) -> String {
+    let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
+    if d <= 19 {
+        format!("{y:04}-{m:02}-19")
+    } else if m == 12 {
+        format!("{:04}-01-19", y + 1)
+    } else {
+        format!("{y:04}-{:02}-19", m + 1)
+    }
+}
+
+fn next_quarterly_vat_due(today: &str) -> String {
+    let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
+    // Fins de trimestres : 3,6,9,12 → échéance 19 du mois suivant.
+    let candidates = [
+        (y, 4u32),
+        (y, 7),
+        (y, 10),
+        (y + 1, 1),
+        (y + 1, 4),
+    ];
+    for (cy, cm) in candidates {
+        if cy > y || (cy == y && (cm > m || (cm == m && d <= 19))) {
+            return format!("{cy:04}-{cm:02}-19");
+        }
+    }
+    format!("{:04}-04-19", y + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{create_demo_workspace, open_connection, SCHEMA_VERSION};
+    use tempfile::tempdir;
+
+    #[test]
+    fn ca3_monthly_period_is_previous_month() {
+        let p = ca3_period_for_due("2026-05-19", "reel_mensuel").unwrap();
+        assert_eq!(p.period_key, "2026-04");
+        assert_eq!(p.period_from, "2026-04-01");
+        assert_eq!(p.period_to, "2026-04-30");
+    }
+
+    #[test]
+    fn ca3_quarterly_period_q1() {
+        let p = ca3_period_for_due("2026-04-19", "reel_trimestriel").unwrap();
+        assert_eq!(p.period_key, "2026-Q1");
+        assert_eq!(p.period_from, "2026-01-01");
+        assert_eq!(p.period_to, "2026-03-31");
+    }
+
+    #[test]
+    fn ensure_and_prepare_ca3_on_demo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ca3.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let v: i32 = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(v >= SCHEMA_VERSION);
+
+        // 2026-05-01 → due 19/05 → dans J−21
+        let ensured = ensure_ca3_dossiers(&conn, "2026-05-01").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "ca3");
+        assert_eq!(ensured[0].period_key, "2026-04");
+        assert_eq!(ensured[0].status, "open");
+        assert!(!ensured[0].checklist.is_empty());
+
+        let prepared = prepare_ca3_dossier(&conn, "2026-04").unwrap();
+        assert_eq!(prepared.status, "prepared");
+        assert!(prepared.baseline.is_some());
+        assert!(prepared.prepared_at.is_some());
+
+        // Avant J−N : due 19/04 depuis le 25/03 = 25 j > 21
+        let early = ensure_ca3_dossiers(&conn, "2026-03-25").unwrap();
+        assert!(early.is_empty());
+    }
+
+    #[test]
+    fn prepare_for_due_creates_if_needed() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ca3b.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let d = prepare_ca3_for_due_date(&conn, "2026-06-19").unwrap();
+        assert_eq!(d.period_key, "2026-05");
+        assert_eq!(d.status, "prepared");
+    }
+}
