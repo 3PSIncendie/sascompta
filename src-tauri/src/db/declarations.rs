@@ -652,9 +652,12 @@ fn build_social_snapshot(
         },
         ChecklistItem {
             code: "DSN_READY".into(),
-            label: "Prêt pour export DSN-oriented (HITL dépôt)".into(),
-            ok: has_slips && all_validated,
-            detail: Some("Export assisté — pas un dépôt net-entreprises".into()),
+            label: "Prêt pour export DSN enrichi assisté (M10)".into(),
+            ok: has_slips && all_validated && siret_ok,
+            detail: Some(
+                "Paquet JSON/CSV aligné concepts DSN — dépôt net-entreprises = HITL connecteur / M11"
+                    .into(),
+            ),
         },
     ];
 

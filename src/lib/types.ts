@@ -1131,6 +1131,28 @@ export interface DsnExportRun {
   createdAt: string;
 }
 
+/** Aperçu M10 — checklist enrichie avant écriture fichier (HITL). */
+export interface DsnExportPreview {
+  periodYm: string;
+  schema: string;
+  disclaimer: string;
+  checklist: ChecklistItem[];
+  allBlockingOk: boolean;
+  employeeCount: number;
+  contractCount: number;
+  payslipCount: number;
+  validatedCount: number;
+  odCount: number;
+  grossCents: number;
+  employeeChargesCents: number;
+  employerChargesCents: number;
+  netCents: number;
+  pasCents: number;
+  organizationName: string;
+  siren: string;
+  siret?: string | null;
+}
+
 /** Phase E4 — candidat lettrage relevé ↔ facture. */
 export interface BankMatchCandidate {
   documentImportId: number;

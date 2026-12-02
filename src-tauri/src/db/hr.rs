@@ -1,11 +1,11 @@
-//! Module RH — salariés, contrats, congés, bulletins simplifiés, OD paie (M8/M9).
+//! Module RH — salariés, contrats, congés, bulletins, OD paie (M8/M9) + export DSN enrichi assisté (M10).
 
 use super::ledger;
 use super::DbResult;
 use crate::models::*;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub const SCHEMA_HR_VERSION: i32 = 10;
 
@@ -1254,63 +1254,486 @@ pub fn build_payslip_entry_draft(conn: &Connection, payslip_id: i64) -> DbResult
     Ok(entry)
 }
 
-/// Export DSN-oriented : CSV plat + checklist (pas de dépôt net-entreprises).
-pub fn export_dsn_oriented(
+/// Schéma paquet DSN assisté M10 (aligné concepts clés, pas norme émettable).
+pub const DSN_ASSISTED_SCHEMA: &str = "sascompta.dsn.assisted.v1";
+
+const DSN_DISCLAIMER: &str = "Export DSN enrichi assisté (M10) — préparation locale pour EC / partenaire. \
+SasCompta n’émet pas de DSN nette-entreprises et n’envoie rien sans confirmation HITL (M11 = dépôt).";
+
+fn nic_from_siret(siret: &str) -> Option<String> {
+    let digits: String = siret.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 14 {
+        Some(digits[9..14].to_string())
+    } else {
+        None
+    }
+}
+
+fn contract_nature_dsn(kind: &str) -> &'static str {
+    // Mapping indicatif natures de contrat DSN (codes simplifiés, pas certification).
+    match kind {
+        "cdi" => "01",       // CDI
+        "cdd" => "02",       // CDD
+        "apprentice" => "03", // Apprentissage (indicatif)
+        _ => "99",
+    }
+}
+
+/// Construit le paquet JSON + checklist enrichie (concepts S10/S20/S21… sans dépôt).
+pub fn build_dsn_assisted_bundle(
     conn: &Connection,
     period_ym: &str,
-    path: &std::path::Path,
-) -> DbResult<DsnExportRun> {
+) -> DbResult<(Value, Vec<ChecklistItem>, DsnExportPreview)> {
     validate_period_ym(period_ym)?;
+    let org = super::load_organization(conn)?;
     let slips = list_payslips(conn, Some(period_ym))?;
     if slips.is_empty() {
         return Err(format!("Aucun bulletin pour {period_ym}").into());
     }
+    let employees = list_employees(conn)?;
+    let contracts = list_contracts(conn, None)?;
+    let rates = list_social_rates(conn)?;
+
+    let emp_by_id: std::collections::HashMap<i64, &Employee> =
+        employees.iter().map(|e| (e.id, e)).collect();
+    let contract_by_id: std::collections::HashMap<i64, &EmploymentContract> =
+        contracts.iter().map(|c| (c.id, c)).collect();
+    let active_contracts_by_emp: std::collections::HashMap<i64, &EmploymentContract> = {
+        let mut m = std::collections::HashMap::new();
+        for c in &contracts {
+            if c.status == "active" {
+                m.entry(c.employee_id).or_insert(c);
+            }
+        }
+        m
+    };
+
+    let slip_emp_ids: std::collections::HashSet<i64> =
+        slips.iter().map(|p| p.employee_id).collect();
+    let individus: Vec<Value> = employees
+        .iter()
+        .filter(|e| slip_emp_ids.contains(&e.id))
+        .map(|e| {
+            json!({
+                "dsnBlock": "S21.G00.30",
+                "employeeId": e.id,
+                "matricule": e.code,
+                "nomFamille": e.last_name,
+                "prenoms": e.first_name,
+                "dateNaissance": e.birth_date,
+                "adresse": e.address,
+                "email": e.email,
+                "ibanRef": e.iban_ref,
+                "nir": Value::Null,
+                "nirNote": "NIR non stocké en MVP (minimisation RGPD) — à compléter hors app si dépôt réel",
+                "active": e.active,
+            })
+        })
+        .collect();
+
+    let contrats_json: Vec<Value> = slips
+        .iter()
+        .filter_map(|p| {
+            let c = p
+                .contract_id
+                .and_then(|id| contract_by_id.get(&id).copied())
+                .or_else(|| active_contracts_by_emp.get(&p.employee_id).copied())?;
+            Some(json!({
+                "dsnBlock": "S21.G00.40",
+                "employeeId": p.employee_id,
+                "matricule": p.employee_code,
+                "contractId": c.id,
+                "nature": c.kind,
+                "natureCodeDsn": contract_nature_dsn(&c.kind),
+                "dateDebut": c.start_date,
+                "dateFin": c.end_date,
+                "libelleEmploi": c.job_title,
+                "quotiteHeuresBp": c.weekly_hours_bp,
+                "brutMensuelRefCents": c.gross_monthly_cents,
+                "conventionCollective": c.convention_ref,
+                "statut": c.status,
+            }))
+        })
+        .collect();
+
+    let remunerations: Vec<Value> = slips
+        .iter()
+        .map(|p| {
+            json!({
+                "dsnBlock": "S21.G00.51",
+                "payslipId": p.id,
+                "employeeId": p.employee_id,
+                "matricule": p.employee_code,
+                "nomPrenom": p.employee_name,
+                "periodYm": p.period_ym,
+                "status": p.status,
+                "dateDebutPeriode": format!("{}-01", p.period_ym),
+                "typeRemuneration": "001",
+                "montantBrutCents": p.gross_cents,
+                "netAPayerCents": p.net_cents,
+                "pasCents": p.pas_cents,
+                "pasRateBp": p.pas_rate_bp,
+                "entryId": p.entry_id,
+                "contractId": p.contract_id,
+            })
+        })
+        .collect();
+
+    let cotisations: Vec<Value> = slips
+        .iter()
+        .map(|p| {
+            json!({
+                "dsnBlock": "S21.G00.81",
+                "payslipId": p.id,
+                "matricule": p.employee_code,
+                "baseAssujettieCents": p.gross_cents,
+                "cotisationSalarialeCents": p.employee_charges_cents,
+                "cotisationPatronaleCents": p.employer_charges_cents,
+                "aggregatesOnly": true,
+                "note": "Cotisations agrégées barème local — pas un détail Urssaf code par code",
+            })
+        })
+        .collect();
+
     let validated = slips.iter().filter(|p| p.status == "validated").count();
     let with_od = slips.iter().filter(|p| p.entry_id.is_some()).count();
+    let with_birth = slips
+        .iter()
+        .filter(|p| {
+            emp_by_id
+                .get(&p.employee_id)
+                .and_then(|e| e.birth_date.as_ref())
+                .map(|d| !d.trim().is_empty())
+                .unwrap_or(false)
+        })
+        .count();
+    let with_contract = slips
+        .iter()
+        .filter(|p| {
+            p.contract_id
+                .and_then(|id| contract_by_id.get(&id))
+                .is_some()
+                || active_contracts_by_emp.contains_key(&p.employee_id)
+        })
+        .count();
+    let siren_ok = !org.siren.trim().is_empty() && org.siren.chars().filter(|c| c.is_ascii_digit()).count() >= 9;
+    let siret_ok = org
+        .siret
+        .as_ref()
+        .map(|s| {
+            let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+            d.len() == 14
+        })
+        .unwrap_or(false);
+    let all_validated = validated == slips.len();
+    let all_od = with_od == slips.len();
+    let identity_ok = with_birth == slips.len();
+    let contracts_ok = with_contract == slips.len();
+    let has_rates = !rates.is_empty();
 
+    let gross: i64 = slips.iter().map(|p| p.gross_cents).sum();
+    let emp_charges: i64 = slips.iter().map(|p| p.employee_charges_cents).sum();
+    let er_charges: i64 = slips.iter().map(|p| p.employer_charges_cents).sum();
+    let net: i64 = slips.iter().map(|p| p.net_cents).sum();
+    let pas: i64 = slips.iter().map(|p| p.pas_cents).sum();
+
+    let siret = org.siret.clone();
+    let nic = siret.as_deref().and_then(nic_from_siret);
+
+    let checklist = vec![
+        ChecklistItem {
+            code: "PERIOD".into(),
+            label: format!("Période de paie {period_ym}"),
+            ok: true,
+            detail: Some("Bloc déclaration mensuelle (S20-like)".into()),
+        },
+        ChecklistItem {
+            code: "SIREN".into(),
+            label: "SIREN entreprise (S21.G00.06)".into(),
+            ok: siren_ok,
+            detail: Some(if siren_ok {
+                org.siren.clone()
+            } else {
+                "SIREN manquant ou invalide (Ma SAS)".into()
+            }),
+        },
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "SIRET établissement (S21.G00.11)".into(),
+            ok: siret_ok,
+            detail: Some(if siret_ok {
+                siret.clone().unwrap_or_default()
+            } else {
+                "SIRET 14 chiffres manquant (Ma SAS)".into()
+            }),
+        },
+        ChecklistItem {
+            code: "INDIVIDUS".into(),
+            label: "Individus liés aux bulletins (S21.G00.30)".into(),
+            ok: !individus.is_empty(),
+            detail: Some(format!("{} individu(s) — NIR omis volontairement", individus.len())),
+        },
+        ChecklistItem {
+            code: "IDENTITY".into(),
+            label: "Dates de naissance renseignées".into(),
+            ok: identity_ok,
+            detail: Some(format!("{with_birth}/{} avec date de naissance", slips.len())),
+        },
+        ChecklistItem {
+            code: "CONTRATS".into(),
+            label: "Contrats de travail (S21.G00.40)".into(),
+            ok: contracts_ok,
+            detail: Some(format!("{with_contract}/{} bulletin(s) avec contrat", slips.len())),
+        },
+        ChecklistItem {
+            code: "RATES".into(),
+            label: "Barème cotisations local présent".into(),
+            ok: has_rates,
+            detail: Some(format!("{} barème(s)", rates.len())),
+        },
+        ChecklistItem {
+            code: "REMUNERATIONS".into(),
+            label: "Rémunérations période (S21.G00.51)".into(),
+            ok: !slips.is_empty(),
+            detail: Some(format!("{} bulletin(s)", slips.len())),
+        },
+        ChecklistItem {
+            code: "VALIDATED".into(),
+            label: "Tous les bulletins validés".into(),
+            ok: all_validated,
+            detail: Some(format!("{validated}/{} validé(s)", slips.len())),
+        },
+        ChecklistItem {
+            code: "OD".into(),
+            label: "OD paie liées".into(),
+            ok: all_od,
+            detail: Some(format!("{with_od}/{} avec OD", slips.len())),
+        },
+        ChecklistItem {
+            code: "COTISATIONS".into(),
+            label: "Cotisations agrégées exportables (S21.G00.81-like)".into(),
+            ok: true,
+            detail: Some(format!(
+                "Sal. {} c · Pat. {} c (barème local, pas Urssaf détaillé)",
+                emp_charges, er_charges
+            )),
+        },
+        ChecklistItem {
+            code: "DISCLAIMER".into(),
+            label: "Export assisté — aucun dépôt net-entreprises automatique".into(),
+            ok: true,
+            detail: Some(DSN_DISCLAIMER.into()),
+        },
+    ];
+
+    // Blocants pour « prêt export » : identité entreprise + bulletins validés.
+    let blocking_codes = ["SIREN", "SIRET", "REMUNERATIONS", "VALIDATED"];
+    let all_blocking_ok = checklist
+        .iter()
+        .filter(|c| blocking_codes.contains(&c.code.as_str()))
+        .all(|c| c.ok);
+
+    let preview = DsnExportPreview {
+        period_ym: period_ym.to_string(),
+        schema: DSN_ASSISTED_SCHEMA.into(),
+        disclaimer: DSN_DISCLAIMER.into(),
+        checklist: checklist.clone(),
+        all_blocking_ok,
+        employee_count: individus.len() as i64,
+        contract_count: contrats_json.len() as i64,
+        payslip_count: slips.len() as i64,
+        validated_count: validated as i64,
+        od_count: with_od as i64,
+        gross_cents: gross,
+        employee_charges_cents: emp_charges,
+        employer_charges_cents: er_charges,
+        net_cents: net,
+        pas_cents: pas,
+        organization_name: org.name.clone(),
+        siren: org.siren.clone(),
+        siret: siret.clone(),
+    };
+
+    let payload = json!({
+        "schema": DSN_ASSISTED_SCHEMA,
+        "kind": "dsn_assisted_export",
+        "disclaimer": DSN_DISCLAIMER,
+        "periodYm": period_ym,
+        "generatedAt": now_iso(),
+        "dsnFieldMap": {
+            "S10.G00.00": "envoi — métadonnées logiciel (assisté)",
+            "S20.G00.05": "declaration — période mensuelle",
+            "S21.G00.06": "entreprise — SIREN / raison sociale",
+            "S21.G00.11": "etablissement — SIRET / NIC",
+            "S21.G00.30": "individus — identité (sans NIR MVP)",
+            "S21.G00.40": "contrats — nature / dates / quotité",
+            "S21.G00.51": "remunerations — brut / net / PAS",
+            "S21.G00.81": "cotisations — agrégats locaux",
+        },
+        "envoi": {
+            "dsnBlock": "S10.G00.00",
+            "logiciel": "SasCompta",
+            "nature": "dsn_mensuelle_assistee",
+            "versionNorme": "assistee-v1-non-emettable",
+        },
+        "declaration": {
+            "dsnBlock": "S20.G00.05",
+            "type": "mensuelle",
+            "periodYm": period_ym,
+            "fraction": "01",
+            "ordre": 1,
+        },
+        "entreprise": {
+            "dsnBlock": "S21.G00.06",
+            "siren": org.siren,
+            "raisonSociale": org.name,
+            "formeJuridique": org.legal_form,
+            "adresse": org.address,
+        },
+        "etablissement": {
+            "dsnBlock": "S21.G00.11",
+            "siret": siret,
+            "nic": nic,
+        },
+        "individus": individus,
+        "contrats": contrats_json,
+        "remunerations": remunerations,
+        "cotisations": cotisations,
+        "totaux": {
+            "payslipCount": slips.len(),
+            "validatedCount": validated,
+            "odCount": with_od,
+            "grossCents": gross,
+            "employeeChargesCents": emp_charges,
+            "employerChargesCents": er_charges,
+            "netCents": net,
+            "pasCents": pas,
+        },
+        "checklist": checklist,
+    });
+
+    Ok((payload, checklist, preview))
+}
+
+/// Aperçu checklist / totaux avant export fichier (HITL, aucune écriture disque).
+pub fn preview_dsn_export(conn: &Connection, period_ym: &str) -> DbResult<DsnExportPreview> {
+    let (_payload, _checklist, preview) = build_dsn_assisted_bundle(conn, period_ym)?;
+    Ok(preview)
+}
+
+fn write_enriched_csv(path: &std::path::Path, payload: &Value) -> DbResult<()> {
     let mut csv = String::from(
-        "period_ym;employee_code;employee_name;gross_cents;employee_charges_cents;employer_charges_cents;net_cents;pas_cents;status\n",
+        "section;period_ym;matricule;nom_prenom;nature_contrat;date_debut_contrat;brut_cents;cotis_sal_cents;cotis_pat_cents;net_cents;pas_cents;status;entry_id\n",
     );
-    for p in &slips {
+    let period = payload
+        .get("periodYm")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let rem = payload
+        .get("remunerations")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let cot = payload
+        .get("cotisations")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let contrats = payload
+        .get("contrats")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for r in &rem {
+        let matricule = r.get("matricule").and_then(|v| v.as_str()).unwrap_or("");
+        let cot_row = cot.iter().find(|c| {
+            c.get("matricule").and_then(|v| v.as_str()) == Some(matricule)
+        });
+        let ctr = contrats.iter().find(|c| {
+            c.get("matricule").and_then(|v| v.as_str()) == Some(matricule)
+        });
         csv.push_str(&format!(
-            "{};{};{};{};{};{};{};{};{}\n",
-            p.period_ym,
-            p.employee_code,
-            p.employee_name.replace(';', ","),
-            p.gross_cents,
-            p.employee_charges_cents,
-            p.employer_charges_cents,
-            p.net_cents,
-            p.pas_cents,
-            p.status
+            "remuneration;{};{};{};{};{};{};{};{};{};{};{};{}\n",
+            period,
+            matricule,
+            r.get("nomPrenom")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace(';', ","),
+            ctr.and_then(|c| c.get("nature"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            ctr.and_then(|c| c.get("dateDebut"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            r.get("montantBrutCents").and_then(|v| v.as_i64()).unwrap_or(0),
+            cot_row
+                .and_then(|c| c.get("cotisationSalarialeCents"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            cot_row
+                .and_then(|c| c.get("cotisationPatronaleCents"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            r.get("netAPayerCents").and_then(|v| v.as_i64()).unwrap_or(0),
+            r.get("pasCents").and_then(|v| v.as_i64()).unwrap_or(0),
+            r.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+            r.get("entryId")
+                .and_then(|v| v.as_i64())
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
         ));
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, csv.as_bytes())?;
+    Ok(())
+}
 
-    let checklist = json!([
-        {"code": "PERIOD", "ok": true, "label": format!("Période {period_ym}")},
-        {"code": "SLIPS", "ok": !slips.is_empty(), "label": format!("{} bulletin(s)", slips.len())},
-        {"code": "VALIDATED", "ok": validated == slips.len(), "label": format!("{validated}/{} validé(s)", slips.len())},
-        {"code": "OD", "ok": with_od == slips.len(), "label": format!("{with_od}/{} avec OD liée", slips.len())},
-        {"code": "DISCLAIMER", "ok": true, "label": "Export assisté — pas un dépôt DSN net-entreprises (jalon M10/M11)"}
-    ]);
+/// Export DSN enrichi assisté (M10) : JSON structuré + CSV plat + checklist.
+/// Aucun dépôt net-entreprises. Le chemin utilisateur peut être `.json` ou `.csv` ;
+/// les deux artefacts sont écrits (stem partagé).
+pub fn export_dsn_oriented(
+    conn: &Connection,
+    period_ym: &str,
+    path: &std::path::Path,
+) -> DbResult<DsnExportRun> {
+    let (payload, checklist, _preview) = build_dsn_assisted_bundle(conn, period_ym)?;
+
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)?;
+
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dsn-assisted");
+    let json_path = parent.join(format!("{stem}.json"));
+    let csv_path = parent.join(format!("{stem}.csv"));
+
+    let json_pretty =
+        serde_json::to_string_pretty(&payload).map_err(|e| format!("JSON DSN: {e}"))?;
+    std::fs::write(&json_path, json_pretty.as_bytes())?;
+    write_enriched_csv(&csv_path, &payload)?;
+
+    let checklist_json =
+        serde_json::to_string(&checklist).unwrap_or_else(|_| "[]".into());
+    // Chemin principal = JSON enrichi (structure DSN) ; CSV reste à côté pour tableur.
+    let primary = json_path.display().to_string();
 
     let now = now_iso();
     conn.execute(
         "INSERT INTO dsn_export_run(period_ym, status, path, checklist_json, created_at)
          VALUES (?1, 'exported', ?2, ?3, ?4)",
-        params![period_ym, path.display().to_string(), checklist.to_string(), now],
+        params![period_ym, primary, checklist_json, now],
     )?;
     let id = conn.last_insert_rowid();
     Ok(DsnExportRun {
         id,
         period_ym: period_ym.to_string(),
         status: "exported".into(),
-        path: Some(path.display().to_string()),
-        checklist_json: checklist.to_string(),
+        path: Some(primary),
+        checklist_json,
         created_at: now,
     })
 }
@@ -1455,9 +1878,26 @@ mod tests {
         let credit: i64 = entry.lines.iter().map(|l| l.credit_cents).sum();
         assert_eq!(debit, credit);
 
-        let csv_path = dir.path().join("dsn-2026-03.csv");
-        let run = export_dsn_oriented(&conn, "2026-03", &csv_path).unwrap();
+        let out_path = dir.path().join("dsn-2026-03.json");
+        let preview = preview_dsn_export(&conn, "2026-03").unwrap();
+        assert_eq!(preview.period_ym, "2026-03");
+        assert_eq!(preview.schema, DSN_ASSISTED_SCHEMA);
+        assert!(preview.payslip_count >= 1);
+        assert!(preview.checklist.iter().any(|c| c.code == "SIREN"));
+        assert!(preview.checklist.iter().any(|c| c.code == "CONTRATS"));
+        assert!(preview.checklist.iter().any(|c| c.code == "DISCLAIMER"));
+
+        let run = export_dsn_oriented(&conn, "2026-03", &out_path).unwrap();
         assert_eq!(run.status, "exported");
+        let json_path = dir.path().join("dsn-2026-03.json");
+        let csv_path = dir.path().join("dsn-2026-03.csv");
+        assert!(json_path.exists());
         assert!(csv_path.exists());
+        let body = std::fs::read_to_string(&json_path).unwrap();
+        assert!(body.contains(DSN_ASSISTED_SCHEMA));
+        assert!(body.contains("S21.G00.30"));
+        assert!(body.contains("remunerations"));
+        let stored = run.path.unwrap();
+        assert!(stored.ends_with(".json"));
     }
 }

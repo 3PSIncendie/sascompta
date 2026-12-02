@@ -50,6 +50,7 @@ import type {
   EreportingBatch,
   DepreciationRun,
   DepreciationScheduleRow,
+  DsnExportPreview,
   DsnExportRun,
   Employee,
   EmploymentContract,
@@ -483,6 +484,8 @@ export const api = {
   deletePayslip: (id: number) => invoke<void>("delete_payslip", { id }),
   buildPayslipEntryDraft: (payslipId: number) =>
     invoke<Entry>("build_payslip_entry_draft", { payslipId }),
+  previewDsnExport: (periodYm: string) =>
+    invoke<DsnExportPreview>("preview_dsn_export", { periodYm }),
   exportDsnOriented: (periodYm: string, path: string) =>
     invoke<DsnExportRun>("export_dsn_oriented", { periodYm, path }),
 

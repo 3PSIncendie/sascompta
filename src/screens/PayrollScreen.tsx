@@ -15,6 +15,12 @@ import {
 } from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
 import {
+  confirmDsnEnrichedExport,
+  DSN_SECTION_LABELS,
+  parseDsnChecklistJson,
+  previewDsnExportFallback,
+} from "../modules/hr/dsn";
+import {
   formatRateBp,
   PAYSLIP_STATUS_LABELS,
   parseRateToBp,
@@ -24,6 +30,7 @@ import type {
   DeclarationDossier,
   DsnDepositProfile,
   DsnDepositRun,
+  DsnExportPreview,
   DsnExportRun,
   OrganismSendJournalEntry,
   Payslip,
@@ -44,6 +51,7 @@ export function PayrollScreen() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dsn, setDsn] = useState<DsnExportRun | null>(null);
+  const [dsnPreview, setDsnPreview] = useState<DsnExportPreview | null>(null);
   const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
   const [dsnProfile, setDsnProfile] = useState<DsnDepositProfile | null>(null);
   const [dsnRuns, setDsnRuns] = useState<DsnDepositRun[]>([]);
@@ -297,25 +305,22 @@ export function PayrollScreen() {
     }
   }
 
-  async function onExportDsn() {
+  async function onPreviewDsn() {
     setBusy(true);
     setError(null);
-    setDsn(null);
     try {
       if (PREVIEW || !isTauriRuntime()) {
-        setStatus(
-          "Aperçu : export DSN-oriented (CSV + checklist) — dépôt net-entreprises = M10/M11.",
-        );
+        setDsnPreview(previewDsnExportFallback(periodYm));
+        setStatus("Aperçu : checklist DSN enrichie (navigateur) — aucun fichier écrit.");
         return;
       }
-      const path = await save({
-        defaultPath: `dsn-oriented-${periodYm}.csv`,
-        filters: [{ name: "CSV", extensions: ["csv"] }],
-      });
-      if (!path) return;
-      const run = await api.exportDsnOriented(periodYm, path);
-      setDsn(run);
-      setStatus(`Export DSN-oriented enregistré — ${path}`);
+      const preview = await api.previewDsnExport(periodYm);
+      setDsnPreview(preview);
+      setStatus(
+        preview.allBlockingOk
+          ? `Checklist DSN ${periodYm} prête — relisez puis exportez (HITL).`
+          : `Checklist DSN ${periodYm} : points bloquants à corriger avant export.`,
+      );
     } catch (err) {
       setError(String(err));
     } finally {
@@ -323,14 +328,55 @@ export function PayrollScreen() {
     }
   }
 
-  let checklist: { code: string; ok: boolean; label: string }[] = [];
-  if (dsn?.checklistJson) {
+  async function onExportDsn() {
+    setError(null);
+    setDsn(null);
     try {
-      checklist = JSON.parse(dsn.checklistJson) as typeof checklist;
-    } catch {
-      checklist = [];
+      if (PREVIEW || !isTauriRuntime()) {
+        const preview = previewDsnExportFallback(periodYm);
+        setDsnPreview(preview);
+        if (!confirmDsnEnrichedExport(periodYm)) return;
+        setStatus(
+          "Aperçu : export DSN enrichi (JSON + CSV) — dépôt net-entreprises = connecteur HITL / M11.",
+        );
+        return;
+      }
+      // Charge / rafraîchit la checklist avant confirm HITL.
+      const preview = await api.previewDsnExport(periodYm);
+      setDsnPreview(preview);
+      if (!confirmDsnEnrichedExport(periodYm)) return;
+      setBusy(true);
+      const path = await save({
+        defaultPath: `dsn-assisted-${periodYm}.json`,
+        filters: [
+          { name: "JSON DSN enrichi", extensions: ["json"] },
+          { name: "CSV", extensions: ["csv"] },
+        ],
+      });
+      if (!path) return;
+      const run = await api.exportDsnOriented(periodYm, path);
+      setDsn(run);
+      setStatus(
+        `Export DSN enrichi enregistré — ${run.path ?? path} (+ CSV voisin). Aucun dépôt automatique.`,
+      );
+      if (dossier) {
+        try {
+          const d = await api.refreshSocialDossier(dossier.periodKey);
+          setDossier(d);
+        } catch {
+          /* dossier optionnel */
+        }
+      }
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
     }
   }
+
+  const checklist = dsnPreview?.checklist?.length
+    ? dsnPreview.checklist
+    : parseDsnChecklistJson(dsn?.checklistJson);
 
   const diffLabel = dossier ? formatDeclarationDiff(dossier) : null;
 
@@ -344,8 +390,8 @@ export function PayrollScreen() {
             <h1>Paie</h1>
             <p>
               Bulletins simplifiés (brut, cotisations agrégées, net), charges,
-              écritures OD en brouillon.             Export DSN-oriented + connecteur dépôt HITL (Phase D4) — aucun
-              appel net-entreprises automatique.
+              écritures OD en brouillon. Export DSN enrichi assisté (M10) +
+              connecteur dépôt HITL — aucun appel net-entreprises automatique.
             </p>
           </div>
         </header>
@@ -484,14 +530,23 @@ export function PayrollScreen() {
             type="button"
             className="ghost"
             disabled={busy}
+            onClick={() => void onPreviewDsn()}
+          >
+            Checklist DSN
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={busy}
             onClick={() => void onExportDsn()}
           >
-            Export DSN-oriented
+            Export DSN enrichi
           </button>
         </div>
         <p className="muted">
           Barème local versionné — à mettre à jour manuellement. Contrôle EC
-          recommandé avant validation.
+          recommandé avant validation. L’export M10 prépare un paquet local
+          (JSON + CSV) ; le dépôt organisme reste une confirmation séparée.
         </p>
       </section>
 
@@ -675,21 +730,61 @@ export function PayrollScreen() {
           </form>
         </section>
 
-        <section className="panel">
-          <h2>DSN-oriented</h2>
+        <section className="panel" aria-label="Export DSN enrichi assisté">
+          <h2>DSN enrichi assisté (M10)</h2>
           <p>
-            Fichier plat CSV aligné sur les champs clés + checklist de
-            contrôles. Le dépôt réseau passe par le connecteur HITL (dossier
-            social) — aucun appel net-entreprises automatique.
+            Paquet local aligné sur les concepts DSN (entreprise, établissement,
+            individus, contrats, rémunérations, cotisations agrégées) +
+            checklist. Pas un fichier émettable net-entreprises — le dépôt
+            passe par le connecteur HITL du dossier social.
           </p>
-          {checklist.length > 0 && (
-            <ul>
+          {dsnPreview && (
+            <div className="stack" style={{ marginBottom: "0.75rem" }}>
+              <p className="hint">
+                {dsnPreview.organizationName} · SIREN {dsnPreview.siren}
+                {dsnPreview.siret ? ` · SIRET ${dsnPreview.siret}` : ""} ·{" "}
+                {dsnPreview.employeeCount} individu(s) ·{" "}
+                {dsnPreview.contractCount} contrat(s) ·{" "}
+                {dsnPreview.validatedCount}/{dsnPreview.payslipCount}{" "}
+                bulletin(s) validé(s)
+                {dsnPreview.allBlockingOk ? " · prêt export" : " · points à traiter"}
+              </p>
+              <p className="muted small">
+                Sections : {Object.values(DSN_SECTION_LABELS).join(" · ")}
+              </p>
+              <p className="muted small">
+                Totaux : brut {formatEuros(dsnPreview.grossCents)} · cotis. sal.{" "}
+                {formatEuros(dsnPreview.employeeChargesCents)} · cotis. pat.{" "}
+                {formatEuros(dsnPreview.employerChargesCents)} · net{" "}
+                {formatEuros(dsnPreview.netCents)}
+                {dsnPreview.pasCents > 0
+                  ? ` · PAS ${formatEuros(dsnPreview.pasCents)}`
+                  : ""}
+              </p>
+            </div>
+          )}
+          {checklist.length > 0 ? (
+            <ul className="deadline-list">
               {checklist.map((c) => (
-                <li key={c.code}>
+                <li key={c.code} className={c.ok ? "ok" : "error"}>
                   {c.ok ? "✓" : "✗"} {c.label}
+                  {c.detail ? (
+                    <span className="muted"> — {c.detail}</span>
+                  ) : null}
                 </li>
               ))}
             </ul>
+          ) : (
+            <p className="muted">
+              Lancez « Checklist DSN » pour prévisualiser les contrôles, puis
+              « Export DSN enrichi » (confirmation HITL, fichiers locaux
+              uniquement).
+            </p>
+          )}
+          {dsn?.path && (
+            <p className="ok" style={{ marginTop: "0.5rem" }}>
+              Dernier export : {dsn.path}
+            </p>
           )}
         </section>
       </div>

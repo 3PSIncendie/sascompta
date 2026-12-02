@@ -1095,6 +1095,30 @@ pub struct DsnExportRun {
     pub created_at: String,
 }
 
+/// Aperçu M10 — checklist + totaux avant écriture fichier (HITL, zéro dépôt).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DsnExportPreview {
+    pub period_ym: String,
+    pub schema: String,
+    pub disclaimer: String,
+    pub checklist: Vec<ChecklistItem>,
+    pub all_blocking_ok: bool,
+    pub employee_count: i64,
+    pub contract_count: i64,
+    pub payslip_count: i64,
+    pub validated_count: i64,
+    pub od_count: i64,
+    pub gross_cents: i64,
+    pub employee_charges_cents: i64,
+    pub employer_charges_cents: i64,
+    pub net_cents: i64,
+    pub pas_cents: i64,
+    pub organization_name: String,
+    pub siren: String,
+    pub siret: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EinvoicePartyProfile {
