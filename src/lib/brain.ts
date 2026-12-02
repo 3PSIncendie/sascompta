@@ -90,6 +90,95 @@ export const DEFAULT_BRAIN_SETTINGS: BrainSettings = {
   ttsEnabled: false,
 };
 
+/** Fournisseur LLM affiché dans Ma SAS / Hector. */
+export type BrainLlmProvider = "claude" | "openai";
+
+export const OPENAI_COMPAT_DEFAULTS = {
+  apiBase: "https://api.openai.com/v1",
+  apiModel: "gpt-4o-mini",
+} as const;
+
+export function isAnthropicBase(base: string | null | undefined): boolean {
+  const b = (base ?? "").trim().toLowerCase();
+  return b.includes("anthropic.com") || b.includes("api.anthropic");
+}
+
+export function isOpenAiLeftoverBase(base: string | null | undefined): boolean {
+  const b = (base ?? "").trim().toLowerCase();
+  return (
+    !b ||
+    b.includes("openai.com") ||
+    b.includes("api.openai") ||
+    b.includes("chatgpt.com") ||
+    b.includes("openai.azure.com")
+  );
+}
+
+export function isClaudeModel(model: string | null | undefined): boolean {
+  return (model ?? "").trim().toLowerCase().startsWith("claude-");
+}
+
+export function isOpenAiLeftoverModel(model: string | null | undefined): boolean {
+  const m = (model ?? "").trim().toLowerCase();
+  return (
+    !m ||
+    m.startsWith("gpt-") ||
+    m.includes("chatgpt") ||
+    m.startsWith("o1") ||
+    m.startsWith("o3") ||
+    m.startsWith("o4") ||
+    m.startsWith("text-davinci")
+  );
+}
+
+export function looksLikeAnthropicKey(key: string | null | undefined): boolean {
+  const t = (key ?? "").trim();
+  return t.startsWith("sk-ant-");
+}
+
+/** Provider déduit de la base URL (Claude si Anthropic, sinon OpenAI-compatible). */
+export function brainProviderFromBase(
+  base: string | null | undefined,
+): BrainLlmProvider {
+  return isAnthropicBase(base) ? "claude" : "openai";
+}
+
+/**
+ * Applique les défauts Claude (Messages API + modèle claude-*).
+ * À appeler après détection CLI, import, collage `sk-ant-…`, ou choix « Claude ».
+ */
+export function applyClaudeProviderDefaults(current: {
+  apiBase: string;
+  apiModel: string;
+}): { apiBase: string; apiModel: string } {
+  return {
+    apiBase: DEFAULT_BRAIN_SETTINGS.apiBase,
+    apiModel: isClaudeModel(current.apiModel) && !isOpenAiLeftoverModel(current.apiModel)
+      ? current.apiModel.trim()
+      : DEFAULT_BRAIN_SETTINGS.apiModel,
+  };
+}
+
+/** Purge leftovers OpenAI si la config doit être Claude. */
+export function coerceClaudeSettings(input: {
+  apiBase: string;
+  apiModel: string;
+  apiKey?: string | null;
+  force?: boolean;
+}): { apiBase: string; apiModel: string } {
+  const force =
+    input.force ||
+    looksLikeAnthropicKey(input.apiKey) ||
+    isAnthropicBase(input.apiBase);
+  if (!force) {
+    return { apiBase: input.apiBase, apiModel: input.apiModel };
+  }
+  return applyClaudeProviderDefaults({
+    apiBase: input.apiBase,
+    apiModel: input.apiModel,
+  });
+}
+
 /** Silence après la dernière activité vocale avant d’envoyer (anti barge-in). */
 export const VOICE_END_SILENCE_MS = 1600;
 

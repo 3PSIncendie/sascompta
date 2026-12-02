@@ -15,17 +15,62 @@ const META_API_BASE: &str = "brain_api_base";
 const META_API_MODEL: &str = "brain_api_model";
 const META_API_KEY_ENC: &str = "brain_api_key_enc";
 const META_TTS: &str = "brain_tts_enabled";
-const DEFAULT_API_BASE: &str = "https://api.anthropic.com/v1";
-const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+/// Endpoint Messages API Anthropic (pas OpenAI `/v1`).
+pub const DEFAULT_API_BASE: &str = "https://api.anthropic.com/v1";
+/// Modèle Claude par défaut — jamais `gpt-*-mini` / ChatGPT.
+pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const KEY_CONTEXT: &[u8] = b"sascompta-brain-v1";
 
 fn is_anthropic_base(base: &str) -> bool {
-    base.to_lowercase().contains("anthropic.com")
+    let b = base.to_lowercase();
+    b.contains("anthropic.com") || b.contains("api.anthropic")
 }
 
+/// Leftover OpenAI / ChatGPT endpoint (workspaces pré-Claude ou mauvais save).
+fn is_openai_leftover_base(base: &str) -> bool {
+    let b = base.trim().to_lowercase();
+    b.is_empty()
+        || b.contains("openai.com")
+        || b.contains("api.openai")
+        || b.contains("chatgpt.com")
+        || b.contains("openai.azure.com")
+}
+
+fn is_claude_model(model: &str) -> bool {
+    model.trim().to_lowercase().starts_with("claude-")
+}
+
+/// Leftover ChatGPT / gpt-mini / o-series — incompatible Messages API.
+fn is_openai_leftover_model(model: &str) -> bool {
+    let m = model.trim().to_lowercase();
+    m.is_empty()
+        || m.starts_with("gpt-")
+        || m.contains("chatgpt")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.starts_with("text-davinci")
+}
+
+/// Clé Console `sk-ant-api…`, token OAuth `sk-ant-oat…`, ou autre `sk-ant-…`.
 fn looks_like_anthropic_key(key: &str) -> bool {
-    key.trim().starts_with("sk-ant-")
+    let t = key.trim();
+    t.starts_with("sk-ant-") || t.starts_with("sk-ant-api") || t.starts_with("sk-ant-oat")
+}
+
+/// Force endpoint Anthropic + modèle Claude (purge leftovers OpenAI).
+fn coerce_claude_endpoint(base: &mut String, model: &mut String) {
+    if !is_anthropic_base(base) || is_openai_leftover_base(base) {
+        *base = DEFAULT_API_BASE.to_string();
+    }
+    if !is_claude_model(model) || is_openai_leftover_model(model) {
+        *model = DEFAULT_MODEL.to_string();
+    }
+    // Normalise trailing slash
+    while base.ends_with('/') {
+        base.pop();
+    }
 }
 
 /// Clé API Console (`sk-ant-api…`) → `x-api-key` ; token OAuth CLI → Bearer.
@@ -142,11 +187,14 @@ fn decrypt_secret(conn: &Connection, packed_b64: &str) -> DbResult<String> {
     String::from_utf8(plain).map_err(|_| "Clé API déchiffrée invalide".into())
 }
 
+/// Lit les réglages Hector. Si une clé Anthropic est en vault mais que
+/// `base_url` / modèle sont encore des leftovers OpenAI (gpt-mini…),
+/// auto-guérit vers Messages API + modèle Claude et persiste.
 pub fn get_brain_settings(conn: &Connection) -> DbResult<BrainSettings> {
-    let api_base = meta_get(conn, META_API_BASE)?
+    let mut api_base = meta_get(conn, META_API_BASE)?
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_API_BASE.into());
-    let api_model = meta_get(conn, META_API_MODEL)?
+    let mut api_model = meta_get(conn, META_API_MODEL)?
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_MODEL.into());
     let has_api_key = meta_get(conn, META_API_KEY_ENC)?
@@ -155,6 +203,23 @@ pub fn get_brain_settings(conn: &Connection) -> DbResult<BrainSettings> {
     let tts_enabled = meta_get(conn, META_TTS)?
         .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+
+    if has_api_key {
+        if let Some(enc) = meta_get(conn, META_API_KEY_ENC)? {
+            if let Ok(key) = decrypt_secret(conn, &enc) {
+                if looks_like_anthropic_key(&key) {
+                    let before_b = api_base.clone();
+                    let before_m = api_model.clone();
+                    coerce_claude_endpoint(&mut api_base, &mut api_model);
+                    if api_base != before_b || api_model != before_m {
+                        meta_set(conn, META_API_BASE, &api_base)?;
+                        meta_set(conn, META_API_MODEL, &api_model)?;
+                    }
+                }
+            }
+        }
+    }
+
     Ok(BrainSettings {
         api_base,
         api_model,
@@ -167,33 +232,52 @@ pub fn set_brain_settings(
     conn: &Connection,
     input: &BrainSettingsInput,
 ) -> DbResult<BrainSettings> {
+    // `None` = conserver la valeur vault (sinon défaut Claude) — pas un
+    // reset silencieux vers OpenAI.
+    let existing_base = meta_get(conn, META_API_BASE)?
+        .filter(|s| !s.trim().is_empty());
+    let existing_model = meta_get(conn, META_API_MODEL)?
+        .filter(|s| !s.trim().is_empty());
+
     let mut base = input
         .api_base
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_API_BASE)
-        .to_string();
+        .map(|s| s.to_string())
+        .or(existing_base)
+        .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
     let mut model = input
         .api_model
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_MODEL)
-        .to_string();
+        .map(|s| s.to_string())
+        .or(existing_model)
+        .unwrap_or_else(|| DEFAULT_MODEL.to_string());
 
-    // Clé Anthropic collée alors que la base est encore OpenAI → bascule Claude.
-    if let Some(ref key) = input.api_key {
-        let trimmed = key.trim();
-        if !trimmed.is_empty() && looks_like_anthropic_key(trimmed) {
-            let base_l = base.to_lowercase();
-            if base_l.contains("openai.com") || base_l.is_empty() {
-                base = DEFAULT_API_BASE.to_string();
-            }
-            if model.to_lowercase().starts_with("gpt-") || model.is_empty() {
-                model = DEFAULT_MODEL.to_string();
-            }
-        }
+    // Credential Anthropic (nouvelle saisie OU déjà en vault) → jamais
+    // laisser openai.com / gpt-*-mini comme endpoint actif.
+    let incoming_anthropic = input
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(looks_like_anthropic_key);
+    let vault_anthropic = meta_get(conn, META_API_KEY_ENC)?
+        .and_then(|enc| decrypt_secret(conn, &enc).ok())
+        .is_some_and(|k| looks_like_anthropic_key(&k));
+    // Effacer la clé : ne pas forcer Claude sur un save « clear ».
+    let clearing_key = input
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| s.is_empty());
+    let use_claude = (incoming_anthropic || (vault_anthropic && !clearing_key))
+        || (is_anthropic_base(&base) && !clearing_key);
+
+    if use_claude {
+        coerce_claude_endpoint(&mut base, &mut model);
     }
 
     if !(base.starts_with("https://")
@@ -1486,8 +1570,11 @@ fn call_llm(
     history: &[(String, String)],
     user: &str,
 ) -> Result<String, String> {
-    if is_anthropic_base(&settings.api_base) {
-        call_anthropic_messages(settings, api_key, ctx_summary, history, user)
+    // Credential Anthropic → toujours Messages API, même si meta encore OpenAI.
+    if looks_like_anthropic_key(api_key) || is_anthropic_base(&settings.api_base) {
+        let mut effective = settings.clone();
+        coerce_claude_endpoint(&mut effective.api_base, &mut effective.api_model);
+        call_anthropic_messages(&effective, api_key, ctx_summary, history, user)
     } else {
         call_openai_compatible(settings, api_key, ctx_summary, history, user)
     }
@@ -1688,6 +1775,94 @@ mod tests {
         assert!(is_anthropic_base(&s.api_base));
         assert_eq!(s.api_model, DEFAULT_MODEL);
         assert!(!meta_get(&conn, META_API_KEY_ENC).unwrap().unwrap().contains("sk-ant"));
+    }
+
+    #[test]
+    fn oauth_token_also_switches_from_openai_leftovers() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        let s = set_brain_settings(
+            &conn,
+            &BrainSettingsInput {
+                api_base: Some("https://api.openai.com/v1".into()),
+                api_model: Some("gpt-4o-mini".into()),
+                api_key: Some("sk-ant-oat01-oauth-token-xyz".into()),
+                tts_enabled: None,
+            },
+        )
+        .unwrap();
+        assert!(is_anthropic_base(&s.api_base));
+        assert_eq!(s.api_model, DEFAULT_MODEL);
+        assert!(anthropic_uses_bearer("sk-ant-oat01-oauth-token-xyz"));
+    }
+
+    #[test]
+    fn get_settings_heals_openai_leftovers_when_anthropic_key_in_vault() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        // Simule un workspace cassé : clé Claude + meta encore OpenAI.
+        let enc = encrypt_secret(&conn, "sk-ant-api03-healme").unwrap();
+        meta_set(&conn, META_API_KEY_ENC, &enc).unwrap();
+        meta_set(&conn, META_API_BASE, "https://api.openai.com/v1").unwrap();
+        meta_set(&conn, META_API_MODEL, "gpt-4o-mini").unwrap();
+
+        let s = get_brain_settings(&conn).unwrap();
+        assert!(s.has_api_key);
+        assert!(is_anthropic_base(&s.api_base), "heal base: {}", s.api_base);
+        assert_eq!(s.api_model, DEFAULT_MODEL);
+        // Persisté
+        assert_eq!(
+            meta_get(&conn, META_API_BASE).unwrap().as_deref(),
+            Some(DEFAULT_API_BASE)
+        );
+        assert_eq!(
+            meta_get(&conn, META_API_MODEL).unwrap().as_deref(),
+            Some(DEFAULT_MODEL)
+        );
+    }
+
+    #[test]
+    fn save_without_retyping_key_still_purges_openai_leftovers() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        set_brain_settings(
+            &conn,
+            &BrainSettingsInput {
+                api_base: Some(DEFAULT_API_BASE.into()),
+                api_model: Some(DEFAULT_MODEL.into()),
+                api_key: Some("sk-ant-api03-already".into()),
+                tts_enabled: None,
+            },
+        )
+        .unwrap();
+        // UI encore collée sur OpenAI ; Enregistrer sans re-coller la clé.
+        let s = set_brain_settings(
+            &conn,
+            &BrainSettingsInput {
+                api_base: Some("https://api.openai.com/v1".into()),
+                api_model: Some("gpt-4o-mini".into()),
+                api_key: None,
+                tts_enabled: None,
+            },
+        )
+        .unwrap();
+        assert!(is_anthropic_base(&s.api_base));
+        assert_eq!(s.api_model, DEFAULT_MODEL);
+        assert!(s.has_api_key);
+    }
+
+    #[test]
+    fn call_llm_routes_anthropic_even_if_base_still_openai() {
+        // Ne fait pas d’HTTP : vérifie seulement la sélection d’endpoint
+        // via coerce (settings effectifs).
+        let mut base = "https://api.openai.com/v1".to_string();
+        let mut model = "gpt-4o-mini".to_string();
+        assert!(looks_like_anthropic_key("sk-ant-api03-x"));
+        coerce_claude_endpoint(&mut base, &mut model);
+        assert!(is_anthropic_base(&base));
+        assert_eq!(model, DEFAULT_MODEL);
+        assert!(!anthropic_uses_bearer("sk-ant-api03-x"));
+        assert!(anthropic_uses_bearer("sk-ant-oat01-y"));
     }
 
     #[test]
