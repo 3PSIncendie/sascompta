@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import logo3psi from "../assets/brand/3psi-logo.png";
 import { DeclarationDossiersPanel } from "../components/DeclarationDossiersPanel";
+import { OrganismSendJournalPanel } from "../components/OrganismSendJournalPanel";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import {
@@ -499,12 +500,19 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
           <div>
             <h2>Diffs &amp; pièces manquantes</h2>
             <p className="muted">
-              Depuis la dernière déclaration préparée (CA3, social, clôture) —
-              lecture locale, aucun envoi.
+              Depuis la dernière déclaration préparée (CA3, social, clôture,
+              e-facture) — Ouvrir ou Envoyer (HITL). Aucun envoi automatique.
             </p>
           </div>
         </header>
         <DeclarationDossiersPanel onNavigate={onNavigate} variant="home" />
+      </section>
+
+      <section
+        className="panel"
+        aria-label="Journal des envois organismes"
+      >
+        <OrganismSendJournalPanel />
       </section>
 
       <div className="home-split">

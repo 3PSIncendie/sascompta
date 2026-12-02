@@ -1,9 +1,14 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
+import { OrganismSendJournalTable } from "../components/OrganismSendJournalTable";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import { formatDeclarationDiff } from "../lib/declarationDiffs";
 import { formatEuros } from "../lib/money";
+import {
+  confirmOrganismResult,
+  confirmOrganismSubmit,
+} from "../lib/organismSend";
 import {
   clearPrepareContext,
   loadPrepareContext,
@@ -124,11 +129,21 @@ export function PayrollScreen() {
           if (cancelled) return;
           setDossier(d);
           setPeriodYm(d.periodKey);
+          if (ctx.intent === "send") {
+            setStatus(
+              "Dépôt depuis Accueil/Agenda — confirmez « Déposer DSN » ou Accepté/Refusé ci-dessous (HITL).",
+            );
+          }
         } catch (e) {
           if (!cancelled) setError(String(e));
         }
       } else {
         setPeriodYm(ctx.periodKey);
+        if (ctx.intent === "send") {
+          setStatus(
+            "Dépôt depuis Accueil/Agenda — confirmez « Déposer DSN » ci-dessous (HITL).",
+          );
+        }
       }
     }
     void bootDossier();
@@ -156,12 +171,7 @@ export function PayrollScreen() {
   async function onDsnDepositSubmit() {
     if (!dossier) return;
     const mode = dsnProfile?.connectorMode || "local_stub";
-    const ok = window.confirm(
-      mode === "partner_outbox"
-        ? "Confirmer le dépôt HITL DSN vers l’outbox partenaire ? Aucun appel réseau."
-        : "Confirmer la simulation dépôt DSN (local_stub) ? Aucun dépôt net-entreprises réel.",
-    );
-    if (!ok) return;
+    if (!confirmOrganismSubmit("dsn", mode)) return;
     if (PREVIEW || !isTauriRuntime()) {
       setStatus("Connecteur DSN (aperçu) — aucun réseau.");
       return;
@@ -186,12 +196,7 @@ export function PayrollScreen() {
     runId: number,
     outcome: "accepted" | "refused",
   ) {
-    const ok = window.confirm(
-      outcome === "accepted"
-        ? "Enregistrer l’acceptation partenaire DSN (HITL) ?"
-        : "Enregistrer le refus partenaire DSN (HITL) ?",
-    );
-    if (!ok) return;
+    if (!confirmOrganismResult("dsn", outcome)) return;
     if (PREVIEW || !isTauriRuntime()) {
       setStatus(`Résultat DSN ${outcome} (aperçu).`);
       return;
@@ -694,42 +699,10 @@ export function PayrollScreen() {
         <p className="muted small">
           Audit trail L3 — soumissions / ack / refus HITL (channel dsn).
         </p>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Id</th>
-                <th>Action</th>
-                <th>Réf.</th>
-                <th>Statut</th>
-                <th>HITL</th>
-                <th>Quand</th>
-              </tr>
-            </thead>
-            <tbody>
-              {dsnJournal.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="muted">
-                    Aucun dépôt DSN journalisé.
-                  </td>
-                </tr>
-              ) : (
-                dsnJournal.slice(0, 30).map((j) => (
-                  <tr key={j.id}>
-                    <td>#{j.id}</td>
-                    <td>{j.action}</td>
-                    <td>
-                      {j.refKind} #{j.refId}
-                    </td>
-                    <td>{j.status}</td>
-                    <td>{j.hitlConfirmed ? "oui" : "non"}</td>
-                    <td className="small">{j.createdAt}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <OrganismSendJournalTable
+          entries={dsnJournal}
+          emptyLabel="Aucun dépôt DSN journalisé."
+        />
       </section>
     </PageChrome>
   );

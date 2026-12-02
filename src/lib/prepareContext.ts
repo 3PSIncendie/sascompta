@@ -4,6 +4,8 @@ import type { DeclarationDossier } from "./types";
 
 const KEY = "sascompta.prepareDossier";
 
+export type PrepareDossierIntent = "open" | "send";
+
 export type PrepareDossierContext = {
   kind: string;
   periodKey: string;
@@ -12,9 +14,14 @@ export type PrepareDossierContext = {
   dueDate: string;
   dossierId: number;
   status: string;
+  /** D5 : ouvrir l’écran métier déjà positionné sur l’envoi HITL. */
+  intent?: PrepareDossierIntent;
 };
 
-export function savePrepareContext(dossier: DeclarationDossier): PrepareDossierContext {
+export function savePrepareContext(
+  dossier: DeclarationDossier,
+  intent: PrepareDossierIntent = "open",
+): PrepareDossierContext {
   const ctx: PrepareDossierContext = {
     kind: dossier.kind,
     periodKey: dossier.periodKey,
@@ -23,6 +30,7 @@ export function savePrepareContext(dossier: DeclarationDossier): PrepareDossierC
     dueDate: dossier.dueDate,
     dossierId: dossier.id,
     status: dossier.status,
+    intent,
   };
   try {
     sessionStorage.setItem(KEY, JSON.stringify(ctx));
