@@ -1,10 +1,10 @@
-//! Phase C — Dossiers période déclaratifs (CA3, social/DSN).
+//! Phase C — Dossiers période déclaratifs (CA3, social/DSN, clôture/greffe).
 //!
 //! Artefacts locaux générés à J−N : checklist, résumé, pièces manquantes,
 //! baseline pour diffs « depuis la dernière déclaration ».
 //! Jamais d’envoi ni de post ledger ici — préparation HITL uniquement.
 
-use super::{hr, tax, DbResult};
+use super::{closing, hr, tax, DbResult};
 use crate::models::*;
 use chrono::Datelike;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 pub const CA3_LEAD_DAYS: i64 = 21;
 /// Même fenêtre pour la DSN mensuelle (~5 du mois).
 pub const SOCIAL_LEAD_DAYS: i64 = 21;
+/// Même fenêtre pour clôture / AG / dépôt greffe.
+pub const CLOSING_LEAD_DAYS: i64 = 21;
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -804,6 +806,304 @@ fn next_monthly_dsn_due(today: &str) -> String {
     }
 }
 
+fn load_latest_fy(conn: &Connection) -> DbResult<FiscalYear> {
+    conn.query_row(
+        "SELECT id, label, start_date, end_date, status FROM fiscal_year
+         ORDER BY start_date DESC, id DESC LIMIT 1",
+        [],
+        |r| {
+            Ok(FiscalYear {
+                id: r.get(0)?,
+                label: r.get(1)?,
+                start_date: r.get(2)?,
+                end_date: r.get(3)?,
+                status: r.get(4)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+fn add_months_ymd(ymd: &str, months: i32) -> Option<String> {
+    let (y, m, d) = parse_ymd(ymd)?;
+    let total = y * 12 + (m as i32 - 1) + months;
+    let ny = total.div_euclid(12);
+    let nm = (total.rem_euclid(12) + 1) as u32;
+    let last = last_day_of_month(ny, nm);
+    let day = d.min(last);
+    Some(format!("{ny:04}-{nm:02}-{day:02}"))
+}
+
+/// Période clôture / greffe = exercice fiscal (clé = label).
+pub fn closing_period_for_fy(fy: &FiscalYear, due_date: &str) -> Ca3Period {
+    Ca3Period {
+        period_key: fy.label.clone(),
+        period_from: fy.start_date.clone(),
+        period_to: fy.end_date.clone(),
+        due_date: due_date.to_string(),
+    }
+}
+
+/// Retrouve l’exercice lié à une échéance clôture / AG / dépôt.
+pub fn closing_period_for_due(
+    conn: &Connection,
+    due_date: &str,
+) -> DbResult<Ca3Period> {
+    let fy = load_latest_fy(conn)?;
+    let cloture = fy.end_date.clone();
+    let ag = add_months_ymd(&fy.end_date, 6).unwrap_or_else(|| cloture.clone());
+    let depot = add_months_ymd(&fy.end_date, 7).unwrap_or_else(|| cloture.clone());
+    let due = if due_date == cloture || due_date == ag || due_date == depot {
+        due_date.to_string()
+    } else {
+        // Fallback : échéance la plus proche parmi les trois.
+        nearest_closing_due(
+            &chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            &cloture,
+            &ag,
+            &depot,
+        )
+    };
+    Ok(closing_period_for_fy(&fy, &due))
+}
+
+fn nearest_closing_due(today: &str, cloture: &str, ag: &str, depot: &str) -> String {
+    let mut candidates = vec![cloture.to_string(), ag.to_string(), depot.to_string()];
+    candidates.sort();
+    // Préférer la première non encore largement passée ; sinon la plus récente overdue.
+    for c in &candidates {
+        if days_between(today, c).unwrap_or(0) >= -CLOSING_LEAD_DAYS {
+            return c.clone();
+        }
+    }
+    candidates.last().cloned().unwrap_or_else(|| cloture.to_string())
+}
+
+fn any_closing_in_lead(today: &str, cloture: &str, ag: &str, depot: &str) -> bool {
+    [cloture, ag, depot].iter().any(|d| {
+        let delta = days_between(today, d).unwrap_or(i64::MAX);
+        delta <= CLOSING_LEAD_DAYS
+    })
+}
+
+fn build_closing_snapshot(
+    conn: &Connection,
+    fy: &FiscalYear,
+    period: &Ca3Period,
+) -> DbResult<(Vec<ChecklistItem>, Value, Vec<MissingPiece>, Option<Value>)> {
+    let org = super::load_organization(conn)?;
+    let cl = closing::closing_checklist(conn)?;
+    let pack = closing::build_publication_pack(conn, fy)?;
+    let last = closing::last_closing_event(conn)?;
+
+    let siret_ok = org
+        .siret
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let checklist_ok = cl.all_ok;
+    let pack_balanced = pack.balance_ecart_cents == 0
+        && pack.total_actif_cents == pack.total_passif_cents;
+    let fy_open = fy.status == "open";
+    let pack_exported = last
+        .as_ref()
+        .and_then(|e| e.pack_path.as_ref())
+        .map(|p| !p.is_empty())
+        .unwrap_or(false);
+
+    let mut checklist = vec![
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "SIRET renseigné (Ma SAS)".into(),
+            ok: siret_ok,
+            detail: Some(if siret_ok {
+                org.siret.clone().unwrap_or_default()
+            } else {
+                "Manquant".into()
+            }),
+        },
+    ];
+    for item in &cl.items {
+        checklist.push(item.clone());
+    }
+    checklist.push(ChecklistItem {
+        code: "PACK_META".into(),
+        label: "Pack greffe calculable (bilan / CR / FEC brouillon)".into(),
+        ok: pack_balanced,
+        detail: Some(format!(
+            "écart balance {} · résultat {}",
+            pack.balance_ecart_cents, pack.resultat_cents
+        )),
+    });
+    checklist.push(ChecklistItem {
+        code: "PACK_EXPORT".into(),
+        label: "Pack ZIP déjà exporté (optionnel, HITL)".into(),
+        ok: pack_exported || !fy_open,
+        detail: Some(if pack_exported {
+            last.as_ref()
+                .and_then(|e| e.pack_path.clone())
+                .unwrap_or_else(|| "exporté".into())
+        } else {
+            "Pas encore exporté — bouton Pack ZIP dans Clôture".into()
+        }),
+    });
+    checklist.push(ChecklistItem {
+        code: "GREFFE_HITL".into(),
+        label: "Dépôt greffe = validation humaine".into(),
+        ok: true,
+        detail: Some("SasCompta prépare le pack — aucun dépôt automatique".into()),
+    });
+
+    // PACK_EXPORT is informational when still open: don't block "ready" harshly —
+    // keep it in missing only if we want nudge. Treat as soft: include in missing.
+    let mut missing = Vec::new();
+    for item in &checklist {
+        if !item.ok && item.code != "GREFFE_HITL" {
+            missing.push(MissingPiece {
+                code: item.code.clone(),
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                nav_target: match item.code.as_str() {
+                    "SIRET" => Some("ma-sas".into()),
+                    "PACK_EXPORT" => Some("cloture".into()),
+                    _ => Some("cloture".into()),
+                },
+            });
+        }
+    }
+
+    let summary = json!({
+        "periodKey": period.period_key,
+        "fiscalYearLabel": fy.label,
+        "fiscalYearStatus": fy.status,
+        "periodFrom": period.period_from,
+        "periodTo": period.period_to,
+        "resultatCents": cl.resultat_cents,
+        "checklistAllOk": checklist_ok,
+        "packBalanceEcartCents": pack.balance_ecart_cents,
+        "packResultatCents": pack.resultat_cents,
+        "packExported": pack_exported,
+        "dueDate": period.due_date,
+    });
+
+    let prev = previous_prepared_baseline(conn, "closing", &period.period_key)?;
+    let diff = prev.map(|baseline| {
+        let prev_res = baseline
+            .get("resultatCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        json!({
+            "previousPeriodKey": baseline.get("periodKey").cloned().unwrap_or(Value::Null),
+            "deltaResultatCents": cl.resultat_cents - prev_res,
+            "previousResultatCents": prev_res,
+            "currentResultatCents": cl.resultat_cents,
+        })
+    });
+
+    Ok((checklist, summary, missing, diff))
+}
+
+pub fn ensure_closing_dossiers(
+    conn: &Connection,
+    today: &str,
+) -> DbResult<Vec<DeclarationDossier>> {
+    let fy = load_latest_fy(conn)?;
+    let cloture = fy.end_date.clone();
+    let ag = add_months_ymd(&fy.end_date, 6).unwrap_or_else(|| cloture.clone());
+    let depot = add_months_ymd(&fy.end_date, 7).unwrap_or_else(|| cloture.clone());
+    if !any_closing_in_lead(today, &cloture, &ag, &depot) {
+        return Ok(vec![]);
+    }
+    let due = nearest_closing_due(today, &cloture, &ag, &depot);
+    let period = closing_period_for_fy(&fy, &due);
+    let (checklist, summary, missing, diff) = build_closing_snapshot(conn, &fy, &period)?;
+    let dossier = upsert_dossier_row(
+        conn, "closing", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    Ok(vec![dossier])
+}
+
+pub fn prepare_closing_dossier(
+    conn: &Connection,
+    period_key: &str,
+) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "closing", period_key)?.ok_or_else(|| {
+        format!("Dossier clôture {period_key} introuvable — assurez d’abord l’échéance")
+    })?;
+    let fy = load_latest_fy(conn)?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    let (checklist, mut summary, missing, diff) = build_closing_snapshot(conn, &fy, &period)?;
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("periodKey".into(), json!(period.period_key));
+    }
+    let now = now_iso();
+    let checklist_json = serde_json::to_string(&checklist).unwrap_or_else(|_| "[]".into());
+    let summary_json = summary.to_string();
+    let missing_json = serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into());
+    let diff_json = diff.as_ref().map(|d| d.to_string());
+    let baseline_json = summary_json.clone();
+
+    conn.execute(
+        "UPDATE declaration_dossier SET
+            status = 'prepared',
+            checklist_json = ?1,
+            summary_json = ?2,
+            missing_json = ?3,
+            diff_json = ?4,
+            baseline_json = ?5,
+            prepared_at = ?6,
+            updated_at = ?6
+         WHERE id = ?7",
+        params![
+            checklist_json,
+            summary_json,
+            missing_json,
+            diff_json,
+            baseline_json,
+            now,
+            existing.id,
+        ],
+    )?;
+    get_dossier(conn, existing.id)
+}
+
+pub fn prepare_closing_for_due_date(
+    conn: &Connection,
+    due_date: &str,
+) -> DbResult<DeclarationDossier> {
+    let period = closing_period_for_due(conn, due_date)?;
+    let fy = load_latest_fy(conn)?;
+    let (checklist, summary, missing, diff) = build_closing_snapshot(conn, &fy, &period)?;
+    upsert_dossier_row(
+        conn, "closing", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    prepare_closing_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_closing_dossier(
+    conn: &Connection,
+    period_key: &str,
+) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "closing", period_key)?
+        .ok_or_else(|| format!("Dossier clôture {period_key} introuvable"))?;
+    let fy = load_latest_fy(conn)?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_closing_snapshot(conn, &fy, &period)?;
+    upsert_dossier_row(
+        conn, "closing", &period, &checklist, &summary, &missing, &diff, true,
+    )
+}
+
 fn next_monthly_vat_due(today: &str) -> String {
     let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
     if d <= 19 {
@@ -929,6 +1229,29 @@ mod tests {
 
         // Avant J−N : due 05/05 depuis le 10/04 = 25 j > 21
         let early = ensure_social_dossiers(&conn, "2026-04-10").unwrap();
+        assert!(early.is_empty());
+    }
+
+    #[test]
+    fn ensure_and_prepare_closing_on_demo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("closing.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let fy = load_latest_fy(&conn).unwrap();
+        // Demo FY ends 2026-12-31 → within J−21 on 2026-12-15
+        let ensured = ensure_closing_dossiers(&conn, "2026-12-15").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "closing");
+        assert_eq!(ensured[0].period_key, fy.label);
+        assert!(!ensured[0].checklist.is_empty());
+
+        let prepared = prepare_closing_dossier(&conn, &fy.label).unwrap();
+        assert_eq!(prepared.status, "prepared");
+        assert!(prepared.baseline.is_some());
+
+        // Loin avant clôture / AG / dépôt
+        let early = ensure_closing_dossiers(&conn, "2026-06-01").unwrap();
         assert!(early.is_empty());
     }
 }

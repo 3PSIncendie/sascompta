@@ -1,17 +1,27 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
+import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import { formatEuros } from "../lib/money";
+import {
+  clearPrepareContext,
+  loadPrepareContext,
+} from "../lib/prepareContext";
+import { isTauriRuntime } from "../lib/updater";
 import type {
   ChecklistItem,
   CloseYearResult,
   ClosingChecklist,
   ClosingEventInfo,
+  DeclarationDossier,
   FiscalYear,
   PublicationPackMeta,
   WorkspaceInfo,
 } from "../lib/types";
-import { PageChrome } from "../components/PageChrome";
+
+const PREVIEW =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).has("preview");
 
 interface Props {
   workspace: WorkspaceInfo;
@@ -25,6 +35,7 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
   const [lastClose, setLastClose] = useState<ClosingEventInfo | null>(null);
   const [closeResult, setCloseResult] = useState<CloseYearResult | null>(null);
   const [packMeta, setPackMeta] = useState<PublicationPackMeta | null>(null);
+  const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,6 +67,58 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function bootDossier() {
+      const ctx = loadPrepareContext("closing");
+      if (!ctx) return;
+      if (!PREVIEW && isTauriRuntime()) {
+        try {
+          const d =
+            ctx.dossierId > 0
+              ? await api.getDeclarationDossier(ctx.dossierId)
+              : await api.prepareClosingDossier({
+                  periodKey: ctx.periodKey,
+                  dueDate: ctx.dueDate,
+                });
+          if (cancelled) return;
+          setDossier(d);
+        } catch (e) {
+          if (!cancelled) setError(String(e));
+        }
+      } else {
+        setDossier({
+          id: 0,
+          kind: "closing",
+          periodKey: ctx.periodKey,
+          periodFrom: ctx.periodFrom,
+          periodTo: ctx.periodTo,
+          dueDate: ctx.dueDate,
+          status: ctx.status,
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
+      }
+    }
+    void bootDossier();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function refreshDossier() {
+    if (!dossier || PREVIEW || !isTauriRuntime()) return;
+    try {
+      const d = await api.refreshClosingDossier(dossier.periodKey);
+      setDossier(d);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   async function onCloseYear() {
     if (
@@ -155,6 +218,66 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
     >
       {error && <p className="error">{error}</p>}
       {status && <p className="hint">{status}</p>}
+
+      {dossier && (
+        <section className="help-callout" aria-label="Dossier clôture période">
+          <strong>
+            Dossier clôture {dossier.periodKey}{" "}
+            <span className="muted">
+              ({dossier.periodFrom} → {dossier.periodTo}) · échéance{" "}
+              {dossier.dueDate} · {dossier.status}
+            </span>
+          </strong>
+          <p className="hint">
+            Préparé localement — pack greffe / FEC / verrouillage = HITL. Aucun
+            dépôt automatique.
+          </p>
+          <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
+            {dossier.checklist.map((it) => (
+              <li key={it.code} className={it.ok ? "ok" : "error"}>
+                {it.ok ? "✓" : "✗"} {it.label}
+                {it.detail ? ` — ${it.detail}` : ""}
+              </li>
+            ))}
+          </ul>
+          {dossier.missing.length > 0 && (
+            <p className="error" style={{ marginTop: "0.5rem" }}>
+              Points manquants :{" "}
+              {dossier.missing.map((m) => m.label).join(" · ")}
+            </p>
+          )}
+          {dossier.diff &&
+            typeof (dossier.diff as { deltaResultatCents?: number })
+              .deltaResultatCents === "number" && (
+              <p className="hint" style={{ marginTop: "0.5rem" }}>
+                Diff résultat vs dernière préparation : Δ{" "}
+                {formatEuros(
+                  (dossier.diff as { deltaResultatCents: number })
+                    .deltaResultatCents,
+                )}
+              </p>
+            )}
+          <div className="btn-row" style={{ marginTop: "0.5rem" }}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void refreshDossier()}
+            >
+              Rafraîchir le dossier
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                clearPrepareContext();
+                setDossier(null);
+              }}
+            >
+              Masquer le dossier
+            </button>
+          </div>
+        </section>
+      )}
 
       <section className="stack" style={{ gap: "1.25rem" }}>
         <div>

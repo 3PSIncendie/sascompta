@@ -141,6 +141,21 @@ function lastDayOfMonth(year: number, month: number): number {
  * Période CA3 couverte par une échéance (mois / trimestre civil précédent).
  * Aligné sur `declarations::ca3_period_for_due` (Rust).
  */
+/** Période clôture / greffe : exercice fiscal (clé = label FY). */
+export function closingPeriodForFy(input: {
+  label: string;
+  startDate: string;
+  endDate: string;
+  dueDate: string;
+}): Ca3PeriodInfo {
+  return {
+    periodKey: input.label,
+    periodFrom: input.startDate,
+    periodTo: input.endDate,
+    dueDate: input.dueDate,
+  };
+}
+
 /** Période DSN : échéance ~5 du mois M → bulletins du mois M−1. */
 export function socialPeriodForDue(dueDate: string): Ca3PeriodInfo {
   const [ys, ms] = dueDate.split("-");
