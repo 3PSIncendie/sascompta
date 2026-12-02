@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
+import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import { formatEuros } from "../lib/money";
+import {
+  clearPrepareContext,
+  loadPrepareContext,
+} from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
 import {
   formatRateBp,
@@ -9,15 +14,20 @@ import {
   parseRateToBp,
 } from "../modules/hr/format";
 import { previewPayslips, previewSocialRates } from "../modules/hr/preview";
-import type { DsnExportRun, Payslip, SocialRateTable } from "../lib/types";
-import { PageChrome } from "../components/PageChrome";
+import type {
+  DeclarationDossier,
+  DsnExportRun,
+  Payslip,
+  SocialRateTable,
+} from "../lib/types";
 
 const PREVIEW =
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).has("preview");
 
 export function PayrollScreen() {
-  const [periodYm, setPeriodYm] = useState("2026-03");
+  const prepared = loadPrepareContext("social");
+  const [periodYm, setPeriodYm] = useState(prepared?.periodKey ?? "2026-03");
   const [payslips, setPayslips] = useState<Payslip[]>([]);
   const [rates, setRates] = useState<SocialRateTable[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -25,6 +35,7 @@ export function PayrollScreen() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dsn, setDsn] = useState<DsnExportRun | null>(null);
+  const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
 
   const [rateForm, setRateForm] = useState({
     validFrom: "2026-01-01",
@@ -60,9 +71,49 @@ export function PayrollScreen() {
   }
 
   useEffect(() => {
+    let cancelled = false;
+    async function bootDossier() {
+      const ctx = loadPrepareContext("social");
+      if (!ctx) return;
+      if (!PREVIEW && isTauriRuntime()) {
+        try {
+          const d =
+            ctx.dossierId > 0
+              ? await api.getDeclarationDossier(ctx.dossierId)
+              : await api.prepareSocialDossier({
+                  periodKey: ctx.periodKey,
+                  dueDate: ctx.dueDate,
+                });
+          if (cancelled) return;
+          setDossier(d);
+          setPeriodYm(d.periodKey);
+        } catch (e) {
+          if (!cancelled) setError(String(e));
+        }
+      } else {
+        setPeriodYm(ctx.periodKey);
+      }
+    }
+    void bootDossier();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [periodYm]);
+
+  async function refreshDossier() {
+    if (!dossier || PREVIEW || !isTauriRuntime()) return;
+    try {
+      const d = await api.refreshSocialDossier(dossier.periodKey);
+      setDossier(d);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   async function onGenerate() {
     setBusy(true);
@@ -197,6 +248,67 @@ export function PayrollScreen() {
     >
       {error && <p className="error">{error}</p>}
       {status && <p className="ok">{status}</p>}
+
+      {dossier && (
+        <section className="help-callout" aria-label="Dossier social période">
+          <strong>
+            Dossier social {dossier.periodKey}{" "}
+            <span className="muted">
+              ({dossier.periodFrom} → {dossier.periodTo}) · échéance DSN{" "}
+              {dossier.dueDate} · {dossier.status}
+            </span>
+          </strong>
+          <p className="hint">
+            Préparé localement — export DSN-oriented = HITL ; aucun dépôt
+            automatique.
+          </p>
+          <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
+            {dossier.checklist.map((it) => (
+              <li key={it.code} className={it.ok ? "ok" : "error"}>
+                {it.ok ? "✓" : "✗"} {it.label}
+                {it.detail ? ` — ${it.detail}` : ""}
+              </li>
+            ))}
+          </ul>
+          {dossier.missing.length > 0 && (
+            <p className="error" style={{ marginTop: "0.5rem" }}>
+              Points manquants :{" "}
+              {dossier.missing.map((m) => m.label).join(" · ")}
+            </p>
+          )}
+          {dossier.diff &&
+            typeof (dossier.diff as { deltaEmployerChargesCents?: number })
+              .deltaEmployerChargesCents === "number" && (
+              <p className="hint" style={{ marginTop: "0.5rem" }}>
+                Diff charges patronales vs dernière préparation : Δ{" "}
+                {formatEuros(
+                  (
+                    dossier.diff as { deltaEmployerChargesCents: number }
+                  ).deltaEmployerChargesCents,
+                )}
+              </p>
+            )}
+          <div className="btn-row" style={{ marginTop: "0.5rem" }}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void refreshDossier()}
+            >
+              Rafraîchir le dossier
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                clearPrepareContext();
+                setDossier(null);
+              }}
+            >
+              Masquer le dossier
+            </button>
+          </div>
+        </section>
+      )}
 
       <section className="panel">
         <div className="toolbar">

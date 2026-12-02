@@ -122,19 +122,27 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
         return;
       }
       await api.acceptProposal(p.id);
-      if (p.type === "prepare_ca3") {
+      if (p.type === "prepare_ca3" || p.type === "prepare_dsn") {
         const due =
           (p.payload?.dueDate as string | undefined) ??
           (p.impact?.dueDate as string | undefined);
         const periodKey = p.payload?.periodKey as string | undefined;
         try {
-          const dossier = await api.prepareCa3Dossier({
-            dueDate: due ?? null,
-            periodKey: periodKey ?? null,
-          });
+          const dossier =
+            p.type === "prepare_ca3"
+              ? await api.prepareCa3Dossier({
+                  dueDate: due ?? null,
+                  periodKey: periodKey ?? null,
+                })
+              : await api.prepareSocialDossier({
+                  dueDate: due ?? null,
+                  periodKey: periodKey ?? null,
+                });
           savePrepareContext(dossier);
           setStatus(
-            `Dossier CA3 ${dossier.periodKey} préparé — ouvrez TVA pour relire.`,
+            p.type === "prepare_ca3"
+              ? `Dossier CA3 ${dossier.periodKey} préparé — ouvrez TVA pour relire.`
+              : `Dossier social ${dossier.periodKey} préparé — ouvrez Paie pour relire.`,
           );
         } catch {
           setStatus(`Accepté : ${p.title}`);
@@ -199,16 +207,26 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
   }
 
   async function onModify(p: Proposal) {
-    if (p.type === "prepare_ca3" && !PREVIEW && isTauriRuntime()) {
+    if (
+      (p.type === "prepare_ca3" || p.type === "prepare_dsn") &&
+      !PREVIEW &&
+      isTauriRuntime()
+    ) {
       try {
         const due =
           (p.payload?.dueDate as string | undefined) ??
           (p.impact?.dueDate as string | undefined);
         const periodKey = p.payload?.periodKey as string | undefined;
-        const dossier = await api.prepareCa3Dossier({
-          dueDate: due ?? null,
-          periodKey: periodKey ?? null,
-        });
+        const dossier =
+          p.type === "prepare_ca3"
+            ? await api.prepareCa3Dossier({
+                dueDate: due ?? null,
+                periodKey: periodKey ?? null,
+              })
+            : await api.prepareSocialDossier({
+                dueDate: due ?? null,
+                periodKey: periodKey ?? null,
+              });
         savePrepareContext(dossier);
       } catch {
         /* navigation fallback below */

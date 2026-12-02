@@ -457,6 +457,18 @@ export const api = {
     }),
   refreshCa3Dossier: (periodKey: string) =>
     invoke<DeclarationDossier>("refresh_ca3_dossier", { periodKey }),
+  ensureSocialDossiers: () =>
+    invoke<DeclarationDossier[]>("ensure_social_dossiers"),
+  prepareSocialDossier: (input?: {
+    periodKey?: string | null;
+    dueDate?: string | null;
+  }) =>
+    invoke<DeclarationDossier>("prepare_social_dossier", {
+      periodKey: input?.periodKey ?? null,
+      dueDate: input?.dueDate ?? null,
+    }),
+  refreshSocialDossier: (periodKey: string) =>
+    invoke<DeclarationDossier>("refresh_social_dossier", { periodKey }),
 
   getBrainSettings: () => invoke<BrainSettings>("get_brain_settings"),
   setBrainSettings: (input: BrainSettingsInput) =>

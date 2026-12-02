@@ -698,8 +698,9 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
         },
     )?;
     let today = today_ymd();
-    // Phase C : dossiers CA3 générés à J−N (idempotent, lecture seule ledger).
+    // Phase C : dossiers CA3 / social générés à J−N (idempotent, lecture seule).
     let _ = declarations::ensure_ca3_dossiers(conn, &today)?;
+    let _ = declarations::ensure_social_dossiers(conn, &today)?;
     for item in build_deadline_seeds(&today, &fy.end_date, &org.vat_regime) {
         // Ne garder que soon / overdue dans la file « à traiter »
         if item.severity == "info" {
@@ -727,6 +728,21 @@ fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
                 impact["periodKey"] = json!(period.period_key);
                 if let Ok(Some(dossier)) =
                     declarations::get_dossier_by_key(conn, "ca3", &period.period_key)
+                {
+                    payload["dossierId"] = json!(dossier.id);
+                    impact["dossierId"] = json!(dossier.id);
+                    impact["missingCount"] = json!(dossier.missing.len());
+                }
+            }
+        }
+        if item.kind == "dsn" {
+            if let Ok(period) = declarations::social_period_for_due(&item.due_date) {
+                payload["periodKey"] = json!(period.period_key);
+                payload["periodFrom"] = json!(period.period_from);
+                payload["periodTo"] = json!(period.period_to);
+                impact["periodKey"] = json!(period.period_key);
+                if let Ok(Some(dossier)) =
+                    declarations::get_dossier_by_key(conn, "social", &period.period_key)
                 {
                     payload["dossierId"] = json!(dossier.id);
                     impact["dossierId"] = json!(dossier.id);
@@ -1370,8 +1386,29 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             }
             Ok(())
         }
-        "prepare_dsn" | "close_checklist" | "einvoice_queue" => {
-            // Phase B : accepter = prise en charge ; packs social/clôture/e-facture = C2+.
+        "prepare_dsn" => {
+            // Phase C2 : accepter = préparer le dossier social / DSN (snapshot).
+            // Aucun export fichier ni dépôt — HITL pour l’export DSN-oriented.
+            if auto {
+                return Err("Deadline : pas d’auto".into());
+            }
+            let due = p
+                .payload
+                .get("dueDate")
+                .and_then(|v| v.as_str())
+                .or_else(|| p.impact.get("dueDate").and_then(|v| v.as_str()));
+            if let Some(due) = due {
+                declarations::prepare_social_for_due_date(conn, due)?;
+            } else if let Some(period_key) = p.payload.get("periodKey").and_then(|v| v.as_str()) {
+                let _ = declarations::ensure_social_dossiers(conn, &today_ymd())?;
+                declarations::prepare_social_dossier(conn, period_key)?;
+            } else {
+                let _ = declarations::ensure_social_dossiers(conn, &today_ymd())?;
+            }
+            Ok(())
+        }
+        "close_checklist" | "einvoice_queue" => {
+            // Packs clôture / e-facture = C3+.
             if auto {
                 return Err("Deadline : pas d’auto".into());
             }

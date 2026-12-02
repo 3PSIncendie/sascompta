@@ -1,10 +1,10 @@
-//! Phase C — Dossiers période déclaratifs (CA3 d’abord).
+//! Phase C — Dossiers période déclaratifs (CA3, social/DSN).
 //!
 //! Artefacts locaux générés à J−N : checklist, résumé, pièces manquantes,
 //! baseline pour diffs « depuis la dernière déclaration ».
 //! Jamais d’envoi ni de post ledger ici — préparation HITL uniquement.
 
-use super::{tax, DbResult};
+use super::{hr, tax, DbResult};
 use crate::models::*;
 use chrono::Datelike;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 
 /// Fenêtre J−N alignée sur la sévérité « soon » de l’agenda (21 j).
 pub const CA3_LEAD_DAYS: i64 = 21;
+/// Même fenêtre pour la DSN mensuelle (~5 du mois).
+pub const SOCIAL_LEAD_DAYS: i64 = 21;
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -367,8 +369,9 @@ fn build_ca3_snapshot(
     Ok((checklist, summary, missing, diff))
 }
 
-fn upsert_ca3_row(
+fn upsert_dossier_row(
     conn: &Connection,
+    kind: &str,
     period: &Ca3Period,
     checklist: &[ChecklistItem],
     summary: &Value,
@@ -382,7 +385,7 @@ fn upsert_ca3_row(
     let missing_json = serde_json::to_string(missing).unwrap_or_else(|_| "[]".into());
     let diff_json = diff.as_ref().map(|d| d.to_string());
 
-    let existing = get_dossier_by_key(conn, "ca3", &period.period_key)?;
+    let existing = get_dossier_by_key(conn, kind, &period.period_key)?;
     if let Some(ex) = existing {
         let status = if keep_status {
             ex.status.clone()
@@ -418,8 +421,9 @@ fn upsert_ca3_row(
             kind, period_key, period_from, period_to, due_date, status,
             checklist_json, summary_json, missing_json, diff_json,
             baseline_json, prepared_at, created_at, updated_at
-         ) VALUES ('ca3', ?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?9)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?10)",
         params![
+            kind,
             period.period_key,
             period.period_from,
             period.period_to,
@@ -433,6 +437,18 @@ fn upsert_ca3_row(
     )?;
     let id = conn.last_insert_rowid();
     get_dossier(conn, id)
+}
+
+fn upsert_ca3_row(
+    conn: &Connection,
+    period: &Ca3Period,
+    checklist: &[ChecklistItem],
+    summary: &Value,
+    missing: &[MissingPiece],
+    diff: &Option<Value>,
+    keep_status: bool,
+) -> DbResult<DeclarationDossier> {
+    upsert_dossier_row(conn, "ca3", period, checklist, summary, missing, diff, keep_status)
 }
 
 /// Crée / rafraîchit le dossier CA3 pour l’échéance courante si on est à ≤ J−N
@@ -531,6 +547,263 @@ pub fn refresh_ca3_dossier(conn: &Connection, period_key: &str) -> DbResult<Decl
     upsert_ca3_row(conn, &period, &checklist, &summary, &missing, &diff, true)
 }
 
+/// Période sociale / DSN : échéance ~5 du mois M → bulletins du mois civil M−1.
+pub fn social_period_for_due(due_date: &str) -> DbResult<Ca3Period> {
+    let (y, m, _d) = parse_ymd(due_date)
+        .ok_or_else(|| format!("Date d’échéance DSN invalide : {due_date}"))?;
+    let (py, pm) = if m == 1 {
+        (y - 1, 12u32)
+    } else {
+        (y, m - 1)
+    };
+    let last = last_day_of_month(py, pm);
+    Ok(Ca3Period {
+        period_key: format!("{py:04}-{pm:02}"),
+        period_from: format!("{py:04}-{pm:02}-01"),
+        period_to: format!("{py:04}-{pm:02}-{last:02}"),
+        due_date: due_date.to_string(),
+    })
+}
+
+fn build_social_snapshot(
+    conn: &Connection,
+    period: &Ca3Period,
+) -> DbResult<(Vec<ChecklistItem>, Value, Vec<MissingPiece>, Option<Value>)> {
+    let org = super::load_organization(conn)?;
+    let period_ym = &period.period_key;
+    let employees = hr::list_employees(conn)?;
+    let active_emps: Vec<_> = employees.iter().filter(|e| e.active).collect();
+    let slips = hr::list_payslips(conn, Some(period_ym))?;
+    let rates = hr::list_social_rates(conn)?;
+
+    let siret_ok = org
+        .siret
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_employees = !active_emps.is_empty();
+    let has_slips = !slips.is_empty();
+    let validated = slips.iter().filter(|p| p.status == "validated").count();
+    let all_validated = has_slips && validated == slips.len();
+    let with_od = slips.iter().filter(|p| p.entry_id.is_some()).count();
+    let all_od = has_slips && with_od == slips.len();
+    let has_rates = !rates.is_empty();
+
+    let gross: i64 = slips.iter().map(|p| p.gross_cents).sum();
+    let emp_charges: i64 = slips.iter().map(|p| p.employee_charges_cents).sum();
+    let er_charges: i64 = slips.iter().map(|p| p.employer_charges_cents).sum();
+    let net: i64 = slips.iter().map(|p| p.net_cents).sum();
+
+    let checklist = vec![
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "SIRET renseigné (Ma SAS)".into(),
+            ok: siret_ok,
+            detail: Some(if siret_ok {
+                org.siret.clone().unwrap_or_default()
+            } else {
+                "Manquant".into()
+            }),
+        },
+        ChecklistItem {
+            code: "EMPLOYEES".into(),
+            label: "Salariés actifs".into(),
+            ok: has_employees,
+            detail: Some(format!("{} actif(s)", active_emps.len())),
+        },
+        ChecklistItem {
+            code: "RATES".into(),
+            label: "Barème cotisations présent".into(),
+            ok: has_rates,
+            detail: Some(format!("{} barème(s)", rates.len())),
+        },
+        ChecklistItem {
+            code: "SLIPS".into(),
+            label: format!("Bulletins pour {period_ym}"),
+            ok: has_slips,
+            detail: Some(format!("{} bulletin(s)", slips.len())),
+        },
+        ChecklistItem {
+            code: "VALIDATED".into(),
+            label: "Tous les bulletins validés".into(),
+            ok: all_validated,
+            detail: Some(format!("{validated}/{} validé(s)", slips.len())),
+        },
+        ChecklistItem {
+            code: "OD".into(),
+            label: "OD paie liées (brouillon ou posté)".into(),
+            ok: all_od,
+            detail: Some(format!("{with_od}/{} avec OD", slips.len())),
+        },
+        ChecklistItem {
+            code: "DSN_READY".into(),
+            label: "Prêt pour export DSN-oriented (HITL dépôt)".into(),
+            ok: has_slips && all_validated,
+            detail: Some("Export assisté — pas un dépôt net-entreprises".into()),
+        },
+    ];
+
+    let mut missing = Vec::new();
+    for item in &checklist {
+        if !item.ok {
+            missing.push(MissingPiece {
+                code: item.code.clone(),
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                nav_target: match item.code.as_str() {
+                    "SIRET" => Some("ma-sas".into()),
+                    "EMPLOYEES" => Some("salaries".into()),
+                    "RATES" | "SLIPS" | "VALIDATED" | "OD" | "DSN_READY" => Some("paie".into()),
+                    _ => Some("paie".into()),
+                },
+            });
+        }
+    }
+
+    let summary = json!({
+        "periodYm": period_ym,
+        "periodFrom": period.period_from,
+        "periodTo": period.period_to,
+        "employeeCount": active_emps.len(),
+        "payslipCount": slips.len(),
+        "validatedCount": validated,
+        "odCount": with_od,
+        "grossCents": gross,
+        "employeeChargesCents": emp_charges,
+        "employerChargesCents": er_charges,
+        "netCents": net,
+    });
+
+    let prev = previous_prepared_baseline(conn, "social", &period.period_key)?;
+    let diff = prev.map(|baseline| {
+        let prev_er = baseline
+            .get("employerChargesCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_gross = baseline
+            .get("grossCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_net = baseline
+            .get("netCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        json!({
+            "previousPeriodKey": baseline.get("periodKey").cloned().unwrap_or(Value::Null),
+            "deltaEmployerChargesCents": er_charges - prev_er,
+            "deltaGrossCents": gross - prev_gross,
+            "deltaNetCents": net - prev_net,
+            "previousEmployerChargesCents": prev_er,
+            "currentEmployerChargesCents": er_charges,
+        })
+    });
+
+    Ok((checklist, summary, missing, diff))
+}
+
+pub fn ensure_social_dossiers(
+    conn: &Connection,
+    today: &str,
+) -> DbResult<Vec<DeclarationDossier>> {
+    let due = next_monthly_dsn_due(today);
+    let delta = days_between(today, &due).unwrap_or(i64::MAX);
+    if delta > SOCIAL_LEAD_DAYS {
+        return Ok(vec![]);
+    }
+    let period = social_period_for_due(&due)?;
+    let (checklist, summary, missing, diff) = build_social_snapshot(conn, &period)?;
+    let dossier = upsert_dossier_row(
+        conn, "social", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    Ok(vec![dossier])
+}
+
+pub fn prepare_social_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "social", period_key)?.ok_or_else(|| {
+        format!("Dossier social {period_key} introuvable — assurez d’abord l’échéance")
+    })?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    let (checklist, mut summary, missing, diff) = build_social_snapshot(conn, &period)?;
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("periodKey".into(), json!(period.period_key));
+    }
+    let now = now_iso();
+    let checklist_json = serde_json::to_string(&checklist).unwrap_or_else(|_| "[]".into());
+    let summary_json = summary.to_string();
+    let missing_json = serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into());
+    let diff_json = diff.as_ref().map(|d| d.to_string());
+    let baseline_json = summary_json.clone();
+
+    conn.execute(
+        "UPDATE declaration_dossier SET
+            status = 'prepared',
+            checklist_json = ?1,
+            summary_json = ?2,
+            missing_json = ?3,
+            diff_json = ?4,
+            baseline_json = ?5,
+            prepared_at = ?6,
+            updated_at = ?6
+         WHERE id = ?7",
+        params![
+            checklist_json,
+            summary_json,
+            missing_json,
+            diff_json,
+            baseline_json,
+            now,
+            existing.id,
+        ],
+    )?;
+    get_dossier(conn, existing.id)
+}
+
+pub fn prepare_social_for_due_date(
+    conn: &Connection,
+    due_date: &str,
+) -> DbResult<DeclarationDossier> {
+    let period = social_period_for_due(due_date)?;
+    let (checklist, summary, missing, diff) = build_social_snapshot(conn, &period)?;
+    upsert_dossier_row(
+        conn, "social", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    prepare_social_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_social_dossier(
+    conn: &Connection,
+    period_key: &str,
+) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "social", period_key)?
+        .ok_or_else(|| format!("Dossier social {period_key} introuvable"))?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_social_snapshot(conn, &period)?;
+    upsert_dossier_row(
+        conn, "social", &period, &checklist, &summary, &missing, &diff, true,
+    )
+}
+
+fn next_monthly_dsn_due(today: &str) -> String {
+    let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
+    if d <= 5 {
+        format!("{y:04}-{m:02}-05")
+    } else if m == 12 {
+        format!("{:04}-01-05", y + 1)
+    } else {
+        format!("{y:04}-{:02}-05", m + 1)
+    }
+}
+
 fn next_monthly_vat_due(today: &str) -> String {
     let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
     if d <= 19 {
@@ -626,5 +899,36 @@ mod tests {
         let d = prepare_ca3_for_due_date(&conn, "2026-06-19").unwrap();
         assert_eq!(d.period_key, "2026-05");
         assert_eq!(d.status, "prepared");
+    }
+
+    #[test]
+    fn social_period_is_previous_month() {
+        let p = social_period_for_due("2026-05-05").unwrap();
+        assert_eq!(p.period_key, "2026-04");
+        assert_eq!(p.period_from, "2026-04-01");
+        assert_eq!(p.period_to, "2026-04-30");
+    }
+
+    #[test]
+    fn ensure_and_prepare_social_on_demo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("social.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        // 2026-05-01 → due DSN 05/05 → dans J−21 ; période = avril
+        let ensured = ensure_social_dossiers(&conn, "2026-05-01").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "social");
+        assert_eq!(ensured[0].period_key, "2026-04");
+        assert!(!ensured[0].checklist.is_empty());
+
+        let prepared = prepare_social_dossier(&conn, "2026-04").unwrap();
+        assert_eq!(prepared.status, "prepared");
+        assert!(prepared.baseline.is_some());
+
+        // Avant J−N : due 05/05 depuis le 10/04 = 25 j > 21
+        let early = ensure_social_dossiers(&conn, "2026-04-10").unwrap();
+        assert!(early.is_empty());
     }
 }

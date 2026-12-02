@@ -5,6 +5,7 @@ import {
   deadlinePrepareLabel,
   deadlinePrepareNav,
   formatDueLabel,
+  socialPeriodForDue,
   urgentDeadlines,
   type DeadlineItem,
 } from "../lib/deadlines";
@@ -83,7 +84,6 @@ export function DeadlineReminders({
             : `Dossier CA3 ${dossier.periodKey} prêt.`,
         );
       } else if (item.kind === "tva" && (PREVIEW || !isTauriRuntime())) {
-        // Aperçu navigateur : contexte local sans backend.
         const period = ca3PeriodForDue(
           item.dueDate,
           workspace.organization.vatRegime,
@@ -91,6 +91,33 @@ export function DeadlineReminders({
         savePrepareContext({
           id: 0,
           kind: "ca3",
+          periodKey: period.periodKey,
+          periodFrom: period.periodFrom,
+          periodTo: period.periodTo,
+          dueDate: period.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
+      } else if (item.kind === "dsn" && !PREVIEW && isTauriRuntime()) {
+        const dossier = await api.prepareSocialDossier({
+          dueDate: item.dueDate,
+        });
+        savePrepareContext(dossier);
+        const missing = dossier.missing.length;
+        setFlash(
+          missing > 0
+            ? `Dossier social ${dossier.periodKey} prêt — ${missing} point(s) à traiter.`
+            : `Dossier social ${dossier.periodKey} prêt.`,
+        );
+      } else if (item.kind === "dsn" && (PREVIEW || !isTauriRuntime())) {
+        const period = socialPeriodForDue(item.dueDate);
+        savePrepareContext({
+          id: 0,
+          kind: "social",
           periodKey: period.periodKey,
           periodFrom: period.periodFrom,
           periodTo: period.periodTo,
@@ -154,8 +181,8 @@ export function DeadlineReminders({
           <h2>Agenda des échéances</h2>
           <p className="hint">
             Calendrier local indicatif (TVA, DSN, clôture, e-facture). «
-            Préparer CA3 » génère le dossier période (checklist + manquants) —
-            vérifiez toujours le calendrier officiel. Aucun envoi automatique.
+            Préparer » génère le dossier période (CA3 / social) — vérifiez
+            toujours le calendrier officiel. Aucun envoi automatique.
           </p>
         </div>
       </header>

@@ -8,6 +8,7 @@ import {
   nextMonthlyDsnDue,
   nextMonthlyVatDue,
   nextQuarterlyVatDue,
+  socialPeriodForDue,
   urgentDeadlines,
 } from "./deadlines";
 
@@ -105,5 +106,14 @@ describe("ca3PeriodForDue", () => {
     expect(p.periodKey).toBe("2026-Q1");
     expect(p.periodFrom).toBe("2026-01-01");
     expect(p.periodTo).toBe("2026-03-31");
+  });
+});
+
+describe("socialPeriodForDue", () => {
+  it("DSN = mois civil précédent", () => {
+    const p = socialPeriodForDue("2026-05-05");
+    expect(p.periodKey).toBe("2026-04");
+    expect(p.periodFrom).toBe("2026-04-01");
+    expect(p.periodTo).toBe("2026-04-30");
   });
 });
