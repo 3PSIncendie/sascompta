@@ -1656,3 +1656,52 @@ pub struct SepaOutboundRun {
     pub invoice_id: Option<i64>,
     pub end_to_end_id: String,
 }
+
+// —— Phase F1 : délégation L4 opt-in (gate, pas d’auto-envoi) ——————————————
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4Delegation {
+    pub id: i64,
+    pub channel: String,
+    pub kind: String,
+    pub period_type: String,
+    pub enabled: bool,
+    pub opted_in_at: Option<String>,
+    pub opt_in_hitl: bool,
+    pub requires_connector_mode: String,
+    pub last_validated_journal_id: Option<i64>,
+    pub max_net_cents: Option<i64>,
+    pub notes: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4DelegationStatus {
+    pub channel: String,
+    pub kind: String,
+    pub period_type: String,
+    pub eligible: bool,
+    pub enabled: bool,
+    pub blocking_reasons: Vec<String>,
+    pub connector_mode: Option<String>,
+    pub validating_journal_id: Option<i64>,
+    pub delegation: Option<L4Delegation>,
+    /// Toujours false en F1 — renouvellement auto = F2.
+    pub auto_send_armed: bool,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4DelegationOptInInput {
+    pub channel: String,
+    pub kind: String,
+    pub hitl_confirmed: bool,
+    #[serde(default)]
+    pub max_net_cents: Option<i64>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}

@@ -16,7 +16,7 @@ type Props = {
 };
 
 /**
- * Journal d’audit multi-canaux (PDP / TVA / DSN) — Phase D5.
+ * Journal d’audit multi-canaux (PDP / TVA / DSN) — Phase D5 + filtre L4 F1.
  * Lecture seule ; les envois HITL restent sur Accueil dossiers ou écrans métier.
  */
 export function OrganismSendJournalPanel({
@@ -24,6 +24,7 @@ export function OrganismSendJournalPanel({
   limit = 40,
 }: Props) {
   const [entries, setEntries] = useState<OrganismSendJournalEntry[]>([]);
+  const [l4Entries, setL4Entries] = useState<OrganismSendJournalEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,16 +32,22 @@ export function OrganismSendJournalPanel({
     setError(null);
     if (PREVIEW || !isTauriRuntime()) {
       setEntries(previewOrganismSendJournal());
+      setL4Entries([]);
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const list = await api.listOrganismSendJournal(null);
+      const [list, l4] = await Promise.all([
+        api.listOrganismSendJournal(null),
+        api.listL4ValidatingJournal("tva").catch(() => []),
+      ]);
       setEntries(list);
+      setL4Entries(l4);
     } catch (e) {
       setError(String(e));
       setEntries([]);
+      setL4Entries([]);
     } finally {
       setLoading(false);
     }
@@ -58,12 +65,23 @@ export function OrganismSendJournalPanel({
             {title}
           </h2>
           <p className="muted small">
-            Audit trail L3 — PDP, TVA EDI et DSN. Chaque ligne = confirmation
-            humaine (HITL). Aucun envoi automatique.
+            Audit trail L3/L4 — PDP, TVA EDI et DSN. Chaque ligne = confirmation
+            humaine (HITL). Aucun envoi automatique (délégation L4 = config
+            Ma SAS, F1).
           </p>
         </div>
       </header>
       {error && <p className="error-banner">{error}</p>}
+      {l4Entries.length > 0 && (
+        <p className="muted small" style={{ marginBottom: "0.5rem" }}>
+          Validations qui débloquent L4 (TVA partner_ack) :{" "}
+          {l4Entries
+            .slice(0, 5)
+            .map((e) => `#${e.id}`)
+            .join(", ")}
+          {l4Entries.length > 5 ? "…" : ""}
+        </p>
+      )}
       {loading && entries.length === 0 ? (
         <p className="muted">Chargement du journal…</p>
       ) : (

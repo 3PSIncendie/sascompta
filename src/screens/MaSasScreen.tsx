@@ -33,6 +33,8 @@ import type {
   DocumentSequenceInfo,
   DsnDepositProfile,
   EinvoicePartyProfile,
+  L4DelegationStatus,
+  OrganismSendJournalEntry,
   TvaEdiProfile,
   UpdateOrganizationInput,
   WorkspaceInfo,
@@ -225,6 +227,12 @@ export function MaSasScreen({
   const [autonomyStatus, setAutonomyStatus] = useState<string | null>(null);
   const [autonomyError, setAutonomyError] = useState<string | null>(null);
   const [autonomyBusy, setAutonomyBusy] = useState(false);
+  const [l4Status, setL4Status] = useState<L4DelegationStatus | null>(null);
+  const [l4Hitl, setL4Hitl] = useState(false);
+  const [l4Busy, setL4Busy] = useState(false);
+  const [l4Error, setL4Error] = useState<string | null>(null);
+  const [l4Ok, setL4Ok] = useState<string | null>(null);
+  const [l4Journal, setL4Journal] = useState<OrganismSendJournalEntry[]>([]);
   const [brainSettings, setBrainSettings] = useState<BrainSettings>(
     DEFAULT_BRAIN_SETTINGS,
   );
@@ -272,6 +280,38 @@ export function MaSasScreen({
     setSeqDrafts(drafts);
   }
 
+  async function refreshL4() {
+    if (isPreview || !isTauriRuntime()) {
+      setL4Status({
+        channel: "tva",
+        kind: "ca3",
+        periodType: "monthly",
+        eligible: false,
+        enabled: false,
+        blockingReasons: [
+          "Aperçu navigateur — activez partner_outbox + partner_ack en bureau",
+        ],
+        connectorMode: "local_stub",
+        validatingJournalId: null,
+        delegation: null,
+        autoSendArmed: false,
+        notes: "Phase F1 — gate only.",
+      });
+      setL4Journal([]);
+      return;
+    }
+    try {
+      const [st, j] = await Promise.all([
+        api.l4DelegationStatus("tva", "ca3"),
+        api.listL4ValidatingJournal("tva"),
+      ]);
+      setL4Status(st);
+      setL4Journal(j);
+    } catch (e) {
+      setL4Error(String(e));
+    }
+  }
+
   useEffect(() => {
     void (async () => {
       if (isPreview || !isTauriRuntime()) {
@@ -281,6 +321,7 @@ export function MaSasScreen({
         setBrainApiModel(DEFAULT_BRAIN_SETTINGS.apiModel);
         setBrainTts(false);
         setBrainApiKey("");
+        await refreshL4();
         return;
       }
       try {
@@ -299,6 +340,7 @@ export function MaSasScreen({
       } catch {
         /* défaut */
       }
+      await refreshL4();
     })();
   }, [workspace.path, isPreview]);
 
@@ -1667,9 +1709,9 @@ export function MaSasScreen({
           <div>
             <h2>Autonomie (comptable privé)</h2>
             <p className="muted">
-              Phase A : L0–L2 uniquement. Défaut prudent = Conseiller (L1).
-              Aucun paiement automatique. Confiance OCR basse bloque toujours
-              l’auto L2.
+              L0–L2 uniquement (radio global). Défaut = Conseiller (L1). Aucun
+              paiement automatique. L3/L4 ne sont pas un niveau radio — voir
+              connecteurs HITL et délégation L4 opt-in ci-dessous.
             </p>
           </div>
         </header>
@@ -1695,6 +1737,154 @@ export function MaSasScreen({
             </label>
           ))}
         </fieldset>
+      </div>
+
+      <div className="panel" aria-label="Délégation L4 opt-in">
+        <header className="page-head">
+          <div>
+            <h2>Délégation L4 (opt-in)</h2>
+            <p className="muted">
+              Phase F1 — configurez une délégation consciente pour CA3 / TVA
+              via <code>partner_outbox</code> après un premier{" "}
+              <code>partner_ack</code> HITL. Aucun envoi automatique (F2). Pas
+              d’autonomie marketing.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="ghost"
+            disabled={l4Busy}
+            onClick={() => void refreshL4()}
+          >
+            Actualiser
+          </button>
+        </header>
+        {l4Ok && <div className="ok-banner">{l4Ok}</div>}
+        {l4Error && <div className="error">{l4Error}</div>}
+        {l4Status && (
+          <>
+            <ul className="plain-list">
+              <li>
+                Cible : <strong>{l4Status.channel}/{l4Status.kind}</strong> (
+                {l4Status.periodType})
+              </li>
+              <li>
+                Connecteur :{" "}
+                <strong>{l4Status.connectorMode ?? "—"}</strong>
+              </li>
+              <li>
+                Éligible :{" "}
+                <strong>{l4Status.eligible ? "oui" : "non"}</strong>
+                {l4Status.validatingJournalId
+                  ? ` · ack #${l4Status.validatingJournalId}`
+                  : ""}
+              </li>
+              <li>
+                Activée :{" "}
+                <strong>{l4Status.enabled ? "oui" : "non"}</strong> · auto-send
+                armé : <strong>non (F1)</strong>
+              </li>
+            </ul>
+            {!l4Status.eligible && l4Status.blockingReasons.length > 0 && (
+              <div className="error" style={{ marginTop: "0.5rem" }}>
+                <p style={{ marginTop: 0 }}>Bloqué :</p>
+                <ul>
+                  {l4Status.blockingReasons.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {l4Journal.length > 0 && (
+              <p className="muted">
+                Validations L4 (journal) :{" "}
+                {l4Journal
+                  .slice(0, 3)
+                  .map((e) => `#${e.id} ${e.action}/${e.status}`)
+                  .join(" · ")}
+              </p>
+            )}
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={l4Hitl}
+                onChange={(e) => setL4Hitl(e.target.checked)}
+                disabled={!l4Status.eligible || l4Status.enabled}
+              />
+              Je confirme l’opt-in L4 (HITL) — configuration seulement, aucun
+              envoi
+            </label>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="primary"
+                disabled={
+                  l4Busy ||
+                  !l4Status.eligible ||
+                  l4Status.enabled ||
+                  !l4Hitl
+                }
+                onClick={() => {
+                  void (async () => {
+                    setL4Busy(true);
+                    setL4Error(null);
+                    setL4Ok(null);
+                    try {
+                      if (isPreview || !isTauriRuntime()) {
+                        setL4Ok("Aperçu : délégation L4 serait activée.");
+                        return;
+                      }
+                      await api.enableL4Delegation({
+                        channel: "tva",
+                        kind: "ca3",
+                        hitlConfirmed: true,
+                        notes: "Opt-in Ma SAS",
+                      });
+                      setL4Hitl(false);
+                      setL4Ok(
+                        "Délégation L4 activée (tva/ca3) — aucun envoi auto.",
+                      );
+                      await refreshL4();
+                    } catch (e) {
+                      setL4Error(String(e));
+                    } finally {
+                      setL4Busy(false);
+                    }
+                  })();
+                }}
+              >
+                Activer délégation L4
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                disabled={l4Busy || !l4Status.enabled}
+                onClick={() => {
+                  void (async () => {
+                    setL4Busy(true);
+                    setL4Error(null);
+                    setL4Ok(null);
+                    try {
+                      if (isPreview || !isTauriRuntime()) {
+                        setL4Ok("Aperçu : délégation désactivée.");
+                        return;
+                      }
+                      await api.disableL4Delegation("tva", "ca3");
+                      setL4Ok("Délégation L4 désactivée.");
+                      await refreshL4();
+                    } catch (e) {
+                      setL4Error(String(e));
+                    } finally {
+                      setL4Busy(false);
+                    }
+                  })();
+                }}
+              >
+                Désactiver
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="panel" aria-label="Hector — LLM Claude">

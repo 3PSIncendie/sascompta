@@ -88,11 +88,13 @@ fn parse_autonomy_level(raw: &str) -> DbResult<String> {
         "L1" | "1" | "CONSEILLER" => Ok("L1".into()),
         "L2" | "2" | "EXECUTANT" | "EXÉCUTANT" => Ok("L2".into()),
         "L3" | "L4" | "3" | "4" => Err(
-            "L3/L4 hors Phase A (connecteurs organismes requis) — choisissez L0, L1 ou L2"
+            "L3/L4 ne sont pas un radio d’autonomie globale — utilisez les connecteurs \
+             (HITL) et la délégation L4 opt-in (Ma SAS, Phase F). Choisissez L0, L1 ou L2."
                 .into(),
         ),
         _ => Err(
-            "Niveau d’autonomie invalide (Phase A : L0, L1 ou L2 uniquement)".into(),
+            "Niveau d’autonomie invalide (L0, L1 ou L2 uniquement — L4 = délégation séparée)"
+                .into(),
         ),
     }
 }
