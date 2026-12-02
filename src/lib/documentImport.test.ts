@@ -39,6 +39,17 @@ const sample: DocumentImport = {
 };
 
 describe("documentImport registry", () => {
+  it("keeps extraction fields for editable review forms", () => {
+    const form = formFromImport(sample);
+    expect(form.docType).toBe("supplier_invoice");
+    expect(form.entryDate).toBe("2026-03-15");
+    expect(form.pieceRef).toBe("FA-42");
+    expect(form.htStr).toBe("100,00");
+    expect(form.vatStr).toBe("20,00");
+    expect(form.thirdPartyId).toBe(3);
+    expect(form.journalCode).toBe("ACH");
+  });
+
   it("exposes posting for practical document types", () => {
     expect(DOC_TYPE_REGISTRY.length).toBeGreaterThanOrEqual(6);
     expect(docTypeMeta("supplier_invoice").postingSupported).toBe(true);

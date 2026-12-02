@@ -1231,6 +1231,14 @@ pub fn get_document_import(
 }
 
 #[tauri::command]
+pub fn read_document_import_file(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<DocumentImportFileData, String> {
+    db::with_conn(&state, |c| db::documents::read_document_import_file(c, id)).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn confirm_document_import(
     state: State<'_, AppState>,
     id: i64,

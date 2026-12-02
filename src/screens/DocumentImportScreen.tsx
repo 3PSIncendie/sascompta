@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { CompanionBridgePanel } from "../components/CompanionBridgePanel";
 import { FolderWatchPanel } from "../components/FolderWatchPanel";
+import { ImportDocumentPreview } from "../components/ImportDocumentPreview";
 import { LabelWithHelp } from "../components/FieldHelp";
 import { PageChrome } from "../components/PageChrome";
 import { ThirdPartySelect } from "../components/ThirdPartySelect";
@@ -139,6 +140,18 @@ export function DocumentImportScreen({ onNavigate }: Props) {
     setImports(list);
     setTiers(t);
     setVatCodes(v);
+    // Auto-ouvrir la revue : sans sélection, le panneau restait vide alors
+    // que des imports étaient déjà en file (pas de visu / champs).
+    setSelectedId((prev) => {
+      if (prev != null && list.some((d) => d.id === prev)) return prev;
+      const firstPending = list.find((d) => d.status === "pending_review");
+      if (firstPending) {
+        setForm(formFromImport(firstPending));
+        return firstPending.id;
+      }
+      setForm(null);
+      return null;
+    });
   }, []);
 
   useEffect(() => {
@@ -607,6 +620,12 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                 </header>
 
                 <div className="document-import-review-body">
+                  <div className="document-import-review-split">
+                    <ImportDocumentPreview
+                      doc={selected}
+                      previewMode={PREVIEW || !isTauriRuntime()}
+                    />
+                    <div className="document-import-review-fields">
                   <div className="form-grid">
                     <label>
                       <LabelWithHelp topic="importDocType">
@@ -1069,6 +1088,8 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                       <pre>{selected.extraction.rawTextPreview}</pre>
                     </details>
                   )}
+                    </div>
+                  </div>
                 </div>
 
                 {(selected.status === "pending_review" ||

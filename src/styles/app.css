@@ -2310,6 +2310,124 @@ label {
   padding: 0.45rem 0.85rem 0.55rem;
 }
 
+/* Visu pièce + champs côte à côte (revue non vide) */
+.document-import-review-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 0.65rem;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.document-import-review-fields {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Mode revue : aperçu fixe + champs scrollables ; pied Confirmer/Supprimer inchangé (#98) */
+.document-import-screen.is-reviewing .document-import-review-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.document-import-screen.is-reviewing .document-import-review-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.document-import-screen.is-reviewing .document-import-review-fields {
+  overflow: auto;
+  min-height: 0;
+  padding-right: 0.15rem;
+}
+
+.import-doc-preview {
+  min-width: 0;
+  min-height: 12rem;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background:
+    linear-gradient(160deg, rgba(31, 201, 112, 0.1), transparent 45%),
+    var(--surface-tint);
+  overflow: hidden;
+}
+
+.import-doc-preview-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.4rem 0.55rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.import-doc-preview-head .tiny {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-doc-preview-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.import-doc-preview-embed {
+  width: 100%;
+  min-height: 18rem;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+.import-doc-preview-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  margin: auto;
+  padding: 0.35rem;
+}
+
+.import-doc-preview-placeholder {
+  margin: auto;
+  padding: 0.85rem 1rem;
+  text-align: center;
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
+.document-import-screen.is-reviewing .import-doc-preview {
+  min-height: 0;
+  height: 100%;
+}
+
+.document-import-screen.is-reviewing .import-doc-preview-embed {
+  min-height: 0;
+}
+
+@media (max-width: 1100px) {
+  .document-import-review-split {
+    grid-template-columns: 1fr;
+  }
+
+  .import-doc-preview {
+    min-height: 14rem;
+    max-height: 22rem;
+  }
+
+  .import-doc-preview-embed {
+    min-height: 14rem;
+  }
+}
+
 /* Densifier : libellés + champs plus bas pour tenir dans le viewport */
 .document-import-review-body .field-hint {
   -webkit-line-clamp: 1;
@@ -2538,6 +2656,19 @@ button.linkish {
   }
 
   .document-import-review-body {
+    overflow: visible;
+  }
+
+  .document-import-screen.is-reviewing .document-import-review-body {
+    display: block;
+    overflow: visible;
+  }
+
+  .document-import-screen.is-reviewing .document-import-review-split {
+    height: auto;
+  }
+
+  .document-import-screen.is-reviewing .document-import-review-fields {
     overflow: visible;
   }
 }

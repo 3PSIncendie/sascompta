@@ -95,6 +95,14 @@ export type DocumentImport = {
   sourceOriginPath?: string | null;
 };
 
+/** Contenu binaire renvoyé par `read_document_import_file` (aperçu revue). */
+export type DocumentImportFileData = {
+  fileName: string;
+  mimeType: string;
+  base64: string;
+  byteLen: number;
+};
+
 export type ConfirmDocumentImportInput = {
   docType: string;
   entryDate: string;

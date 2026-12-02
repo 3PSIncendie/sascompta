@@ -1213,6 +1213,17 @@ pub struct DocumentImport {
     pub source_origin_path: Option<String>,
 }
 
+/// Contenu binaire d’une pièce importée pour l’aperçu revue (PDF / image).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentImportFileData {
+    pub file_name: String,
+    pub mime_type: String,
+    /// Contenu fichier encodé base64 (STANDARD).
+    pub base64: String,
+    pub byte_len: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmDocumentImportInput {
