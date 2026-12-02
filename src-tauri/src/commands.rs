@@ -1605,6 +1605,99 @@ pub fn refresh_einvoice_dossier(
 }
 
 #[tauri::command]
+pub fn ensure_is_dossiers(state: State<'_, AppState>) -> Result<Vec<DeclarationDossier>, String> {
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    db::with_conn(&state, |c| db::declarations::ensure_is_dossiers(c, &today)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn prepare_is_dossier(
+    state: State<'_, AppState>,
+    period_key: Option<String>,
+    due_date: Option<String>,
+) -> Result<DeclarationDossier, String> {
+    db::with_conn(&state, |c| {
+        if let Some(due) = due_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return db::declarations::prepare_is_for_due_date(c, due);
+        }
+        if let Some(key) = period_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let _ = db::declarations::ensure_is_dossiers(c, &today)?;
+            return db::declarations::prepare_is_dossier(c, key);
+        }
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let ensured = db::declarations::ensure_is_dossiers(c, &today)?;
+        let key = ensured
+            .first()
+            .map(|d| d.period_key.clone())
+            .ok_or_else(|| {
+                "Aucun dossier IS dans la fenêtre J−N — précisez periodKey ou dueDate".to_string()
+            })?;
+        db::declarations::prepare_is_dossier(c, &key)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn refresh_is_dossier(
+    state: State<'_, AppState>,
+    period_key: String,
+) -> Result<DeclarationDossier, String> {
+    db::with_conn(&state, |c| db::declarations::refresh_is_dossier(c, &period_key)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ensure_liasse_dossiers(
+    state: State<'_, AppState>,
+) -> Result<Vec<DeclarationDossier>, String> {
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    db::with_conn(&state, |c| {
+        db::declarations::ensure_liasse_dossiers(c, &today)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn prepare_liasse_dossier(
+    state: State<'_, AppState>,
+    period_key: Option<String>,
+    due_date: Option<String>,
+) -> Result<DeclarationDossier, String> {
+    db::with_conn(&state, |c| {
+        if let Some(due) = due_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return db::declarations::prepare_liasse_for_due_date(c, due);
+        }
+        if let Some(key) = period_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let _ = db::declarations::ensure_liasse_dossiers(c, &today)?;
+            return db::declarations::prepare_liasse_dossier(c, key);
+        }
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let ensured = db::declarations::ensure_liasse_dossiers(c, &today)?;
+        let key = ensured
+            .first()
+            .map(|d| d.period_key.clone())
+            .ok_or_else(|| {
+                "Aucun dossier liasse dans la fenêtre J−N — précisez periodKey ou dueDate"
+                    .to_string()
+            })?;
+        db::declarations::prepare_liasse_dossier(c, &key)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn refresh_liasse_dossier(
+    state: State<'_, AppState>,
+    period_key: String,
+) -> Result<DeclarationDossier, String> {
+    db::with_conn(&state, |c| {
+        db::declarations::refresh_liasse_dossier(c, &period_key)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_proposals(
     state: State<'_, AppState>,
     status: Option<String>,

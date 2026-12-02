@@ -6,7 +6,9 @@ export type DeadlineKind =
   | "cloture"
   | "depot"
   | "ag"
-  | "einvoice";
+  | "einvoice"
+  | "is"
+  | "liasse";
 
 export type DeadlineItem = {
   id: string;
@@ -23,6 +25,73 @@ export type DeadlinePrepareNav =
   | "paie"
   | "cloture"
   | "einvoice";
+
+/** Acomptes IS : 15 mars / juin / septembre / décembre. */
+export function nextIsAcompteDue(today: string): string {
+  const t = parseYmd(today);
+  const y = t.getFullYear();
+  const candidates = [
+    new Date(y, 2, 15),
+    new Date(y, 5, 15),
+    new Date(y, 8, 15),
+    new Date(y, 11, 15),
+    new Date(y + 1, 2, 15),
+  ];
+  for (const c of candidates) {
+    if (t.getTime() <= c.getTime()) return formatYmd(c);
+  }
+  return formatYmd(new Date(y + 1, 2, 15));
+}
+
+/** Période acompte IS (alignée Rust `is_acompte_period_for_due`). */
+export function isAcomptePeriodForDue(dueDate: string): Ca3PeriodInfo {
+  const [yStr, mStr] = dueDate.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  let anum: number;
+  let qStartM: number;
+  if (m <= 3) {
+    anum = 1;
+    qStartM = 1;
+  } else if (m <= 6) {
+    anum = 2;
+    qStartM = 4;
+  } else if (m <= 9) {
+    anum = 3;
+    qStartM = 7;
+  } else {
+    anum = 4;
+    qStartM = 10;
+  }
+  const qEndM = qStartM + 2;
+  const last = lastDayOfMonth(y, qEndM);
+  return {
+    periodKey: `${y}-A${anum}`,
+    periodFrom: `${y}-${String(qStartM).padStart(2, "0")}-01`,
+    periodTo: `${y}-${String(qEndM).padStart(2, "0")}-${String(last).padStart(2, "0")}`,
+    dueDate,
+  };
+}
+
+/** Liasse / solde : 15 mai de l’année suivant la clôture. */
+export function liasseDueForFyEnd(fyEnd: string): string {
+  const y = Number(fyEnd.slice(0, 4));
+  return `${y + 1}-05-15`;
+}
+
+export function liassePeriodForFy(input: {
+  label: string;
+  startDate: string;
+  endDate: string;
+  dueDate: string;
+}): Ca3PeriodInfo {
+  return {
+    periodKey: `${input.label}-liasse`,
+    periodFrom: input.startDate,
+    periodTo: input.endDate,
+    dueDate: input.dueDate,
+  };
+}
 
 export type DeadlineInput = {
   today: string; // YYYY-MM-DD
@@ -97,6 +166,8 @@ export function nextMonthlyDsnDue(today: string): string {
 export function deadlinePrepareNav(kind: DeadlineKind): DeadlinePrepareNav {
   switch (kind) {
     case "tva":
+    case "is":
+    case "liasse":
       return "tva";
     case "dsn":
       return "paie";
@@ -118,6 +189,10 @@ export function deadlinePrepareLabel(kind: DeadlineKind): string {
       return "Préparer DSN";
     case "einvoice":
       return "Préparer e-facture";
+    case "is":
+      return "Préparer IS";
+    case "liasse":
+      return "Préparer liasse";
     case "cloture":
       return "Checklist clôture";
     case "ag":
@@ -328,6 +403,28 @@ export function buildDeadlines(input: DeadlineInput): DeadlineItem[] {
     detail:
       "Préparez imports CII/UBL et la file inbound. Dates ajustables dans Ma SAS ; SasCompta n’est pas une PDP.",
     severity: severityFor(today, receiveDue),
+  });
+
+  const isDue = nextIsAcompteDue(today);
+  items.push({
+    id: `is-acompte-${isDue}`,
+    kind: "is",
+    title: "Acompte IS (estimation simplifiée)",
+    dueDate: isDue,
+    detail:
+      "Dossier local : résultat comptable → IS PME indicatif (15 % / 25 %). Paiement = HITL hors app.",
+    severity: severityFor(today, isDue),
+  });
+
+  const liasseDue = liasseDueForFyEnd(fiscalYearEnd);
+  items.push({
+    id: `liasse-${liasseDue}`,
+    kind: "liasse",
+    title: "Liasse / solde IS (brouillon orienté)",
+    dueDate: liasseDue,
+    detail:
+      "Synthèse annuelle locale (CR + IS estimé). Pas une liasse 2065 certifiée — dépôt = HITL / EC.",
+    severity: severityFor(today, liasseDue),
   });
 
   return items.sort((a, b) => a.dueDate.localeCompare(b.dueDate));

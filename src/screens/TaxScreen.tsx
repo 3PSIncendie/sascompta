@@ -6,6 +6,10 @@ import { OrganismSendJournalTable } from "../components/OrganismSendJournalTable
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import { formatDeclarationDiff } from "../lib/declarationDiffs";
+import {
+  liasseDueForFyEnd,
+  nextIsAcompteDue,
+} from "../lib/deadlines";
 import { formatEuros, formatRateBp } from "../lib/money";
 import {
   confirmOrganismResult,
@@ -27,7 +31,16 @@ import type {
   VatReport,
 } from "../lib/types";
 
-type Tab = "ca3" | "aux" | "codes" | "tiers";
+type Tab = "ca3" | "is" | "aux" | "codes" | "tiers";
+
+function summaryCents(
+  summary: Record<string, unknown> | null | undefined,
+  key: string,
+): number | null {
+  if (!summary) return null;
+  const v = summary[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -124,34 +137,55 @@ export function TaxScreen() {
   useEffect(() => {
     let cancelled = false;
     async function boot() {
-      const ctx = loadPrepareContext("ca3");
-      if (ctx && !PREVIEW && isTauriRuntime()) {
+      const ctxIs = loadPrepareContext("is");
+      const ctxLiasse = loadPrepareContext("liasse");
+      const ctxCa3 = loadPrepareContext("ca3");
+      const ctx = ctxIs ?? ctxLiasse ?? ctxCa3;
+      if (!ctx) return;
+
+      if (!PREVIEW && isTauriRuntime()) {
         try {
-          const d =
-            ctx.dossierId > 0
-              ? await api.getDeclarationDossier(ctx.dossierId)
-              : await api.prepareCa3Dossier({
-                  periodKey: ctx.periodKey,
-                  dueDate: ctx.dueDate,
-                });
+          let d: DeclarationDossier;
+          if (ctx.dossierId > 0) {
+            d = await api.getDeclarationDossier(ctx.dossierId);
+          } else if (ctx.kind === "is") {
+            d = await api.prepareIsDossier({
+              periodKey: ctx.periodKey,
+              dueDate: ctx.dueDate,
+            });
+          } else if (ctx.kind === "liasse") {
+            d = await api.prepareLiasseDossier({
+              periodKey: ctx.periodKey,
+              dueDate: ctx.dueDate,
+            });
+          } else {
+            d = await api.prepareCa3Dossier({
+              periodKey: ctx.periodKey,
+              dueDate: ctx.dueDate,
+            });
+          }
           if (cancelled) return;
           setDossier(d);
           setFromDate(d.periodFrom);
           setToDate(d.periodTo);
-          setTab("ca3");
-          if (ctx.intent === "send") {
+          setTab(d.kind === "is" || d.kind === "liasse" ? "is" : "ca3");
+          if (ctx.intent === "send" && d.kind === "ca3") {
             setStatus(
               "Envoi depuis Accueil/Agenda — confirmez « Envoyer CA3 (EDI) » ou Accepté/Refusé ci-dessous (HITL).",
+            );
+          } else if (d.kind === "is" || d.kind === "liasse") {
+            setStatus(
+              "Dossier fiscal local — estimation simplifiée, paiement / dépôt = HITL hors app.",
             );
           }
         } catch (e) {
           if (!cancelled) setError(String(e));
         }
-      } else if (ctx) {
+      } else {
         setFromDate(ctx.periodFrom);
         setToDate(ctx.periodTo);
-        setTab("ca3");
-        if (ctx.intent === "send") {
+        setTab(ctx.kind === "is" || ctx.kind === "liasse" ? "is" : "ca3");
+        if (ctx.intent === "send" && ctx.kind === "ca3") {
           setStatus(
             "Envoi depuis Accueil/Agenda — confirmez « Envoyer CA3 (EDI) » ci-dessous (HITL).",
           );
@@ -198,11 +232,60 @@ export function TaxScreen() {
   async function refreshDossier() {
     if (!dossier || PREVIEW || !isTauriRuntime()) return;
     try {
-      const d = await api.refreshCa3Dossier(dossier.periodKey);
+      const d =
+        dossier.kind === "is"
+          ? await api.refreshIsDossier(dossier.periodKey)
+          : dossier.kind === "liasse"
+            ? await api.refreshLiasseDossier(dossier.periodKey)
+            : await api.refreshCa3Dossier(dossier.periodKey);
       setDossier(d);
-      await refreshConnector();
+      if (d.kind === "ca3") await refreshConnector();
     } catch (e) {
       setError(String(e));
+    }
+  }
+
+  async function prepareIsNow(kind: "is" | "liasse") {
+    const today = new Date();
+    const todayYmd = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, "0"),
+      String(today.getDate()).padStart(2, "0"),
+    ].join("-");
+    const dueDate =
+      kind === "is"
+        ? nextIsAcompteDue(todayYmd)
+        : liasseDueForFyEnd(toDate.slice(0, 4) + "-12-31");
+
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(
+        kind === "is"
+          ? `Dossier IS (aperçu) — échéance ${dueDate}.`
+          : `Dossier liasse (aperçu) — échéance ${dueDate}.`,
+      );
+      setTab("is");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const d =
+        kind === "is"
+          ? await api.prepareIsDossier({ dueDate })
+          : await api.prepareLiasseDossier({ dueDate });
+      setDossier(d);
+      setFromDate(d.periodFrom);
+      setToDate(d.periodTo);
+      setTab("is");
+      setStatus(
+        kind === "is"
+          ? `Dossier IS ${d.periodKey} préparé (estimation PME simplifiée).`
+          : `Dossier liasse ${d.periodKey} préparé (brouillon local).`,
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -268,10 +351,11 @@ export function TaxScreen() {
       header={
         <header className="panel-head">
           <div>
-            <h1>TVA &amp; tiers</h1>
+            <h1>TVA &amp; fiscal</h1>
             <p>
-              Codes TVA, ventilation, balance auxiliaire et{" "}
-              <LabelWithHelp topic="ca3">brouillon CA3</LabelWithHelp>.
+              Codes TVA,{" "}
+              <LabelWithHelp topic="ca3">brouillon CA3</LabelWithHelp>, acomptes
+              IS / liasse (estimation simplifiée) et balance auxiliaire.
             </p>
           </div>
         </header>
@@ -280,34 +364,83 @@ export function TaxScreen() {
       <aside className="help-callout">
         <strong>Rappel</strong>
         <p>
-          SasCompta prépare un brouillon (y compris{" "}
+          SasCompta prépare des brouillons (CA3, IS simplifié, liasse-oriented —
+          y compris{" "}
           <LabelWithHelp topic="autoliquidationBtp">
             autoliquidation BTP
           </LabelWithHelp>
-          ). Le dépôt officiel passe par un connecteur EDI/partenaire HITL (ou
-          impôts.gouv). Aucun envoi réseau automatique.
+          ). Dépôt / paiement officiel = HITL (EDI partenaire ou impôts.gouv).
+          Aucun envoi ni prélèvement automatique.
         </p>
       </aside>
 
       {status && <div className="ok-banner">{status}</div>}
 
       {dossier && (
-        <section className="help-callout" aria-label="Dossier CA3 période">
+        <section
+          className="help-callout"
+          aria-label={
+            dossier.kind === "is"
+              ? "Dossier acompte IS"
+              : dossier.kind === "liasse"
+                ? "Dossier liasse"
+                : "Dossier CA3 période"
+          }
+        >
           <strong>
-            Dossier CA3 {dossier.periodKey}{" "}
+            {dossier.kind === "is"
+              ? "Dossier IS"
+              : dossier.kind === "liasse"
+                ? "Dossier liasse"
+                : "Dossier CA3"}{" "}
+            {dossier.periodKey}{" "}
             <span className="muted">
               ({dossier.periodFrom} → {dossier.periodTo}) · échéance{" "}
               {dossier.dueDate} · {dossier.status}
             </span>
           </strong>
           <p className="hint">
-            Préparé localement — envoi connecteur = confirmation HITL.
-            {tvaProfile
-              ? ` Mode ${tvaProfile.connectorMode}${
-                  tvaProfile.provider ? ` · ${tvaProfile.provider}` : ""
-                }.`
-              : " Configurez le connecteur TVA EDI dans Ma SAS."}
+            {dossier.kind === "ca3" ? (
+              <>
+                Préparé localement — envoi connecteur = confirmation HITL.
+                {tvaProfile
+                  ? ` Mode ${tvaProfile.connectorMode}${
+                      tvaProfile.provider ? ` · ${tvaProfile.provider}` : ""
+                    }.`
+                  : " Configurez le connecteur TVA EDI dans Ma SAS."}
+              </>
+            ) : (
+              <>
+                Brouillon local (résultat comptable → IS PME 15&nbsp;%/25&nbsp;%).
+                Pas de télédéclaration ni paiement automatique.
+              </>
+            )}
           </p>
+          {(dossier.kind === "is" || dossier.kind === "liasse") && (
+            <p className="hint" style={{ marginTop: "0.35rem" }}>
+              {(() => {
+                const res = summaryCents(
+                  dossier.summary as Record<string, unknown>,
+                  "resultatCents",
+                );
+                const est = summaryCents(
+                  dossier.summary as Record<string, unknown>,
+                  "estimatedIsCents",
+                );
+                const ac = summaryCents(
+                  dossier.summary as Record<string, unknown>,
+                  "suggestedAcompteCents",
+                );
+                const parts: string[] = [];
+                if (res !== null) parts.push(`Résultat ${formatEuros(res)}`);
+                if (est !== null) parts.push(`IS estimé ${formatEuros(est)}`);
+                if (ac !== null && dossier.kind === "is") {
+                  parts.push(`Acompte proposé ${formatEuros(ac)}`);
+                }
+                return parts.join(" · ") || "Agrégats en cours de calcul.";
+              })()}
+            </p>
+          )}
           <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
             {dossier.checklist.map((it) => (
               <li key={it.code} className={it.ok ? "ok" : "error"}>
@@ -327,7 +460,7 @@ export function TaxScreen() {
               {diffLabel}
             </p>
           )}
-          {dossierRun && (
+          {dossier.kind === "ca3" && dossierRun && (
             <p className="hint" style={{ marginTop: "0.5rem" }}>
               Envoi TVA EDI #{dossierRun.id} · {dossierRun.status}
               {dossierRun.summary ? ` — ${dossierRun.summary}` : ""}
@@ -341,7 +474,8 @@ export function TaxScreen() {
             >
               Rafraîchir le dossier
             </button>
-            {dossier.status === "prepared" &&
+            {dossier.kind === "ca3" &&
+              dossier.status === "prepared" &&
               (!dossierRun ||
                 dossierRun.status === "refused" ||
                 dossierRun.status === "error") && (
@@ -354,7 +488,7 @@ export function TaxScreen() {
                   Envoyer CA3 (EDI)
                 </button>
               )}
-            {dossierRun?.status === "sent" && (
+            {dossier.kind === "ca3" && dossierRun?.status === "sent" && (
               <>
                 <button
                   type="button"
@@ -392,6 +526,7 @@ export function TaxScreen() {
         {(
           [
             ["ca3", "Brouillon CA3"],
+            ["is", "IS / liasse"],
             ["aux", "Balance auxiliaire"],
             ["codes", "Codes TVA"],
             ["tiers", "Tiers"],
@@ -408,33 +543,69 @@ export function TaxScreen() {
         ))}
       </div>
 
-      <div className="toolbar">
-        <label>
-          Du
-          <input
-            type="date"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-          />
-        </label>
-        <label>
-          Au
-          <input
-            type="date"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-          />
-        </label>
-        <button
-          type="button"
-          className="primary"
-          onClick={() => void refresh()}
-        >
-          Actualiser
-        </button>
-      </div>
+      {tab !== "is" && (
+        <div className="toolbar">
+          <label>
+            Du
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+            />
+          </label>
+          <label>
+            Au
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => void refresh()}
+          >
+            Actualiser
+          </button>
+        </div>
+      )}
 
       {error && <div className="error">{error}</div>}
+
+      {tab === "is" && (
+        <section className="help-callout" aria-label="IS et liasse">
+          <strong>Acomptes IS &amp; liasse (brouillon)</strong>
+          <p className="hint">
+            Estimation locale sur le résultat comptable (barème PME indicatif
+            15&nbsp;% / 25&nbsp;%). Ce n’est pas un résultat fiscal ni une liasse
+            2065. Paiement et dépôt = confirmation humaine hors app.
+          </p>
+          <div className="btn-row" style={{ marginTop: "0.75rem" }}>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => void prepareIsNow("is")}
+            >
+              Préparer acompte IS
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={busy}
+              onClick={() => void prepareIsNow("liasse")}
+            >
+              Préparer liasse
+            </button>
+          </div>
+          {(!dossier || (dossier.kind !== "is" && dossier.kind !== "liasse")) && (
+            <p className="hint" style={{ marginTop: "0.75rem" }}>
+              Ou utilisez « Préparer IS / liasse » depuis l’agenda Accueil.
+            </p>
+          )}
+        </section>
+      )}
 
       {tab === "ca3" && vat && (
         <>

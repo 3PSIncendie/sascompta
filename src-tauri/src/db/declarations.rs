@@ -4,7 +4,7 @@
 //! baseline pour diffs « depuis la dernière déclaration ».
 //! Jamais d’envoi ni de post ledger ici — préparation HITL uniquement.
 
-use super::{closing, einvoice, hr, tax, DbResult};
+use super::{closing, einvoice, hr, statements, tax, DbResult};
 use crate::models::*;
 use chrono::Datelike;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -18,6 +18,13 @@ pub const SOCIAL_LEAD_DAYS: i64 = 21;
 pub const CLOSING_LEAD_DAYS: i64 = 21;
 /// Même fenêtre pour la phase e-facture (réception indicative).
 pub const EINVOICE_LEAD_DAYS: i64 = 21;
+/// Même fenêtre pour acomptes IS (15/03·06·09·12).
+pub const IS_LEAD_DAYS: i64 = 21;
+/// Même fenêtre pour liasse / solde IS (indicatif 15/05 N+1).
+pub const LIASSE_LEAD_DAYS: i64 = 21;
+
+/// Seuil PME simplifié (42 500 €) — barème indicative, pas un moteur fiscal.
+pub const IS_REDUCED_RATE_THRESHOLD_CENTS: i64 = 4_250_000;
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -1376,6 +1383,501 @@ pub fn refresh_einvoice_dossier(
     )
 }
 
+// ─── Phase E2 — Acomptes IS + liasse (brouillon local) ─────────────────────
+
+/// Estimate IS PME simplifié (centimes). Résultat ≤ 0 → 0.
+/// 15 % jusqu’à 42 500 €, 25 % au-delà. Disclaimer : pas un résultat fiscal.
+pub fn estimate_is_cents(resultat_cents: i64) -> i64 {
+    if resultat_cents <= 0 {
+        return 0;
+    }
+    let thr = IS_REDUCED_RATE_THRESHOLD_CENTS;
+    if resultat_cents <= thr {
+        resultat_cents * 15 / 100
+    } else {
+        thr * 15 / 100 + (resultat_cents - thr) * 25 / 100
+    }
+}
+
+/// Prochaine échéance acompte IS : 15 mars / juin / septembre / décembre.
+pub fn next_is_acompte_due(today: &str) -> String {
+    let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
+    let candidates = [
+        (y, 3u32),
+        (y, 6),
+        (y, 9),
+        (y, 12),
+        (y + 1, 3),
+    ];
+    for (cy, cm) in candidates {
+        if cy > y || (cy == y && (cm > m || (cm == m && d <= 15))) {
+            return format!("{cy:04}-{cm:02}-15");
+        }
+    }
+    format!("{:04}-03-15", y + 1)
+}
+
+/// Période acompte : due 15/03 → A1, 15/06 → A2, 15/09 → A3, 15/12 → A4.
+/// Période calendaire = exercice civil de l’année de l’échéance (indicatif).
+pub fn is_acompte_period_for_due(due_date: &str) -> DbResult<Ca3Period> {
+    let (y, m, _d) = parse_ymd(due_date)
+        .ok_or_else(|| format!("Date d’échéance IS invalide : {due_date}"))?;
+    let (anum, q_start_m) = match m {
+        1..=3 => (1u32, 1u32),
+        4..=6 => (2, 4),
+        7..=9 => (3, 7),
+        _ => (4, 10),
+    };
+    let q_end_m = q_start_m + 2;
+    let last = last_day_of_month(y, q_end_m);
+    Ok(Ca3Period {
+        period_key: format!("{y:04}-A{anum}"),
+        period_from: format!("{y:04}-{q_start_m:02}-01"),
+        period_to: format!("{y:04}-{q_end_m:02}-{last:02}"),
+        due_date: due_date.to_string(),
+    })
+}
+
+/// Liasse / solde : échéance indicative 15 mai de l’année suivant la clôture.
+pub fn liasse_due_for_fy_end(fy_end: &str) -> DbResult<String> {
+    let (y, _m, _d) = parse_ymd(fy_end)
+        .ok_or_else(|| format!("Date de clôture invalide : {fy_end}"))?;
+    Ok(format!("{:04}-05-15", y + 1))
+}
+
+pub fn liasse_period_for_fy(fy: &FiscalYear, due_date: &str) -> Ca3Period {
+    Ca3Period {
+        period_key: format!("{}-liasse", fy.label),
+        period_from: fy.start_date.clone(),
+        period_to: fy.end_date.clone(),
+        due_date: due_date.to_string(),
+    }
+}
+
+fn resultat_for_range(conn: &Connection, from: &str, to: &str) -> DbResult<i64> {
+    let filter = statements::year_filter(from, to);
+    let cr = statements::build_income_statement(conn, &filter)?;
+    Ok(cr.resultat_cents)
+}
+
+fn build_is_snapshot(
+    conn: &Connection,
+    period: &Ca3Period,
+) -> DbResult<(Vec<ChecklistItem>, Value, Vec<MissingPiece>, Option<Value>)> {
+    let org = super::load_organization(conn)?;
+    let fy = load_latest_fy(conn)?;
+    // Agrégat : résultat de l’exercice courant (YTD jusqu’à period_to ou fin FY).
+    let to = if period.period_to.as_str() < fy.end_date.as_str() {
+        period.period_to.clone()
+    } else {
+        fy.end_date.clone()
+    };
+    let from = fy.start_date.clone();
+    let resultat = resultat_for_range(conn, &from, &to)?;
+    let is_est = estimate_is_cents(resultat);
+    let acompte = if is_est > 0 { is_est / 4 } else { 0 };
+
+    let siret_ok = org
+        .siret
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_result = true; // always computed
+    let positive = resultat > 0;
+
+    let checklist = vec![
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "SIRET renseigné (Ma SAS)".into(),
+            ok: siret_ok,
+            detail: Some(if siret_ok {
+                org.siret.clone().unwrap_or_default()
+            } else {
+                "Manquant".into()
+            }),
+        },
+        ChecklistItem {
+            code: "RESULTAT".into(),
+            label: "Résultat comptable calculé (CR simplifié)".into(),
+            ok: has_result,
+            detail: Some(format!("{resultat} centimes")),
+        },
+        ChecklistItem {
+            code: "IS_ESTIMATE".into(),
+            label: "Estimation IS PME simplifiée (15 % / 25 %)".into(),
+            ok: true,
+            detail: Some(format!(
+                "{is_est} centimes · acompte proposé {acompte} (¼) · non fiscal"
+            )),
+        },
+        ChecklistItem {
+            code: "HITL_PAY".into(),
+            label: "Paiement IS = confirmation humaine (jamais auto)".into(),
+            ok: true,
+            detail: Some("SasCompta prépare le dossier — aucun prélèvement".into()),
+        },
+        ChecklistItem {
+            code: "PROFIT".into(),
+            label: if positive {
+                "Résultat positif — acompte potentiel".into()
+            } else {
+                "Résultat ≤ 0 — acompte proposé à 0".into()
+            },
+            ok: true,
+            detail: Some(if positive {
+                "Vérifiez avec un EC si besoin".into()
+            } else {
+                "Pas d’acompte estimé".into()
+            }),
+        },
+    ];
+
+    let mut missing = Vec::new();
+    for item in &checklist {
+        if !item.ok {
+            missing.push(MissingPiece {
+                code: item.code.clone(),
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                nav_target: match item.code.as_str() {
+                    "SIRET" => Some("ma-sas".into()),
+                    _ => Some("tva".into()),
+                },
+            });
+        }
+    }
+
+    let summary = json!({
+        "kind": "is",
+        "periodKey": period.period_key,
+        "periodFrom": period.period_from,
+        "periodTo": period.period_to,
+        "fiscalYearLabel": fy.label,
+        "resultatCents": resultat,
+        "estimatedIsCents": is_est,
+        "suggestedAcompteCents": acompte,
+        "rateNote": "PME simplifié 15%/25% — pas un résultat fiscal",
+        "dueDate": period.due_date,
+        "disclaimer": "Brouillon local. Pas de télédéclaration. Paiement = HITL.",
+    });
+
+    let prev = previous_prepared_baseline(conn, "is", &period.period_key)?;
+    let diff = prev.map(|baseline| {
+        let prev_acompte = baseline
+            .get("suggestedAcompteCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_is = baseline
+            .get("estimatedIsCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        json!({
+            "previousPeriodKey": baseline.get("periodKey").cloned().unwrap_or(Value::Null),
+            "deltaSuggestedAcompteCents": acompte - prev_acompte,
+            "previousSuggestedAcompteCents": prev_acompte,
+            "currentSuggestedAcompteCents": acompte,
+            "deltaEstimatedIsCents": is_est - prev_is,
+            "previousEstimatedIsCents": prev_is,
+            "currentEstimatedIsCents": is_est,
+        })
+    });
+
+    Ok((checklist, summary, missing, diff))
+}
+
+fn build_liasse_snapshot(
+    conn: &Connection,
+    fy: &FiscalYear,
+    period: &Ca3Period,
+) -> DbResult<(Vec<ChecklistItem>, Value, Vec<MissingPiece>, Option<Value>)> {
+    let org = super::load_organization(conn)?;
+    let resultat = resultat_for_range(conn, &fy.start_date, &fy.end_date)?;
+    let is_est = estimate_is_cents(resultat);
+    let pack = closing::build_publication_pack(conn, fy)?;
+    let cl = closing::closing_checklist(conn)?;
+
+    let siret_ok = org
+        .siret
+        .as_ref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let pack_balanced = pack.balance_ecart_cents == 0
+        && pack.total_actif_cents == pack.total_passif_cents;
+
+    let checklist = vec![
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "SIRET renseigné (Ma SAS)".into(),
+            ok: siret_ok,
+            detail: Some(if siret_ok {
+                org.siret.clone().unwrap_or_default()
+            } else {
+                "Manquant".into()
+            }),
+        },
+        ChecklistItem {
+            code: "CLOSING_OK".into(),
+            label: "Checklist clôture globale".into(),
+            ok: cl.all_ok,
+            detail: Some(format!("résultat checklist {}", cl.resultat_cents)),
+        },
+        ChecklistItem {
+            code: "PACK".into(),
+            label: "Pack greffe / états calculables".into(),
+            ok: pack_balanced,
+            detail: Some(format!(
+                "écart {} · résultat pack {}",
+                pack.balance_ecart_cents, pack.resultat_cents
+            )),
+        },
+        ChecklistItem {
+            code: "IS_ESTIMATE".into(),
+            label: "IS estimé sur résultat comptable (simplifié)".into(),
+            ok: true,
+            detail: Some(format!("{is_est} centimes — non certifié")),
+        },
+        ChecklistItem {
+            code: "LIASSE_HITL".into(),
+            label: "Liasse / dépôt fiscal = validation humaine".into(),
+            ok: true,
+            detail: Some(
+                "Export local orienté liasse — pas de télédéclaration dans SasCompta".into(),
+            ),
+        },
+    ];
+
+    let mut missing = Vec::new();
+    for item in &checklist {
+        if !item.ok && item.code != "LIASSE_HITL" {
+            missing.push(MissingPiece {
+                code: item.code.clone(),
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                nav_target: match item.code.as_str() {
+                    "SIRET" => Some("ma-sas".into()),
+                    "CLOSING_OK" | "PACK" => Some("cloture".into()),
+                    _ => Some("tva".into()),
+                },
+            });
+        }
+    }
+
+    let summary = json!({
+        "kind": "liasse",
+        "periodKey": period.period_key,
+        "fiscalYearLabel": fy.label,
+        "periodFrom": period.period_from,
+        "periodTo": period.period_to,
+        "resultatCents": resultat,
+        "estimatedIsCents": is_est,
+        "packResultatCents": pack.resultat_cents,
+        "packBalanceEcartCents": pack.balance_ecart_cents,
+        "dueDate": period.due_date,
+        "disclaimer": "Brouillon liasse-oriented. Pas une liasse 2065 certifiée. Dépôt = HITL / EC.",
+    });
+
+    let prev = previous_prepared_baseline(conn, "liasse", &period.period_key)?;
+    let diff = prev.map(|baseline| {
+        let prev_res = baseline
+            .get("resultatCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_is = baseline
+            .get("estimatedIsCents")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        json!({
+            "previousPeriodKey": baseline.get("periodKey").cloned().unwrap_or(Value::Null),
+            "deltaResultatCents": resultat - prev_res,
+            "previousResultatCents": prev_res,
+            "currentResultatCents": resultat,
+            "deltaEstimatedIsCents": is_est - prev_is,
+            "previousEstimatedIsCents": prev_is,
+            "currentEstimatedIsCents": is_est,
+        })
+    });
+
+    Ok((checklist, summary, missing, diff))
+}
+
+pub fn ensure_is_dossiers(conn: &Connection, today: &str) -> DbResult<Vec<DeclarationDossier>> {
+    let due = next_is_acompte_due(today);
+    let delta = days_between(today, &due).unwrap_or(i64::MAX);
+    if delta > IS_LEAD_DAYS {
+        return Ok(vec![]);
+    }
+    let period = is_acompte_period_for_due(&due)?;
+    let (checklist, summary, missing, diff) = build_is_snapshot(conn, &period)?;
+    let dossier = upsert_dossier_row(
+        conn, "is", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    Ok(vec![dossier])
+}
+
+pub fn prepare_is_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "is", period_key)?.ok_or_else(|| {
+        format!("Dossier IS {period_key} introuvable — assurez d’abord l’échéance")
+    })?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    let (checklist, mut summary, missing, diff) = build_is_snapshot(conn, &period)?;
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("periodKey".into(), json!(period.period_key));
+    }
+    let now = now_iso();
+    let checklist_json = serde_json::to_string(&checklist).unwrap_or_else(|_| "[]".into());
+    let summary_json = summary.to_string();
+    let missing_json = serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into());
+    let diff_json = diff.as_ref().map(|d| d.to_string());
+    let baseline_json = summary_json.clone();
+
+    conn.execute(
+        "UPDATE declaration_dossier SET
+            status = 'prepared',
+            checklist_json = ?1,
+            summary_json = ?2,
+            missing_json = ?3,
+            diff_json = ?4,
+            baseline_json = ?5,
+            prepared_at = ?6,
+            updated_at = ?6
+         WHERE id = ?7",
+        params![
+            checklist_json,
+            summary_json,
+            missing_json,
+            diff_json,
+            baseline_json,
+            now,
+            existing.id,
+        ],
+    )?;
+    get_dossier(conn, existing.id)
+}
+
+pub fn prepare_is_for_due_date(conn: &Connection, due_date: &str) -> DbResult<DeclarationDossier> {
+    let period = is_acompte_period_for_due(due_date)?;
+    let (checklist, summary, missing, diff) = build_is_snapshot(conn, &period)?;
+    upsert_dossier_row(conn, "is", &period, &checklist, &summary, &missing, &diff, true)?;
+    prepare_is_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_is_dossier(conn: &Connection, period_key: &str) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "is", period_key)?
+        .ok_or_else(|| format!("Dossier IS {period_key} introuvable"))?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_is_snapshot(conn, &period)?;
+    upsert_dossier_row(conn, "is", &period, &checklist, &summary, &missing, &diff, true)
+}
+
+pub fn ensure_liasse_dossiers(
+    conn: &Connection,
+    today: &str,
+) -> DbResult<Vec<DeclarationDossier>> {
+    let fy = load_latest_fy(conn)?;
+    let due = liasse_due_for_fy_end(&fy.end_date)?;
+    let delta = days_between(today, &due).unwrap_or(i64::MAX);
+    if delta > LIASSE_LEAD_DAYS {
+        return Ok(vec![]);
+    }
+    let period = liasse_period_for_fy(&fy, &due);
+    let (checklist, summary, missing, diff) = build_liasse_snapshot(conn, &fy, &period)?;
+    let dossier = upsert_dossier_row(
+        conn, "liasse", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    Ok(vec![dossier])
+}
+
+pub fn prepare_liasse_dossier(
+    conn: &Connection,
+    period_key: &str,
+) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "liasse", period_key)?.ok_or_else(|| {
+        format!("Dossier liasse {period_key} introuvable — assurez d’abord l’échéance")
+    })?;
+    let fy = load_latest_fy(conn)?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    let (checklist, mut summary, missing, diff) = build_liasse_snapshot(conn, &fy, &period)?;
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("periodKey".into(), json!(period.period_key));
+    }
+    let now = now_iso();
+    let checklist_json = serde_json::to_string(&checklist).unwrap_or_else(|_| "[]".into());
+    let summary_json = summary.to_string();
+    let missing_json = serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into());
+    let diff_json = diff.as_ref().map(|d| d.to_string());
+    let baseline_json = summary_json.clone();
+
+    conn.execute(
+        "UPDATE declaration_dossier SET
+            status = 'prepared',
+            checklist_json = ?1,
+            summary_json = ?2,
+            missing_json = ?3,
+            diff_json = ?4,
+            baseline_json = ?5,
+            prepared_at = ?6,
+            updated_at = ?6
+         WHERE id = ?7",
+        params![
+            checklist_json,
+            summary_json,
+            missing_json,
+            diff_json,
+            baseline_json,
+            now,
+            existing.id,
+        ],
+    )?;
+    get_dossier(conn, existing.id)
+}
+
+pub fn prepare_liasse_for_due_date(
+    conn: &Connection,
+    due_date: &str,
+) -> DbResult<DeclarationDossier> {
+    let fy = load_latest_fy(conn)?;
+    let period = liasse_period_for_fy(&fy, due_date);
+    let (checklist, summary, missing, diff) = build_liasse_snapshot(conn, &fy, &period)?;
+    upsert_dossier_row(
+        conn, "liasse", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    prepare_liasse_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_liasse_dossier(
+    conn: &Connection,
+    period_key: &str,
+) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "liasse", period_key)?
+        .ok_or_else(|| format!("Dossier liasse {period_key} introuvable"))?;
+    let fy = load_latest_fy(conn)?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_liasse_snapshot(conn, &fy, &period)?;
+    upsert_dossier_row(
+        conn, "liasse", &period, &checklist, &summary, &missing, &diff, true,
+    )
+}
+
 fn next_monthly_vat_due(today: &str) -> String {
     let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
     if d <= 19 {
@@ -1556,6 +2058,79 @@ mod tests {
 
         // Avant J−N : due 01/09 depuis le 01/07 = 62 j > 21
         let early = ensure_einvoice_dossiers(&conn, "2026-07-01").unwrap();
+        assert!(early.is_empty());
+    }
+
+    #[test]
+    fn estimate_is_pme_bands() {
+        assert_eq!(estimate_is_cents(0), 0);
+        assert_eq!(estimate_is_cents(-100), 0);
+        // 10 000 € → 15 % = 1 500 €
+        assert_eq!(estimate_is_cents(1_000_000), 150_000);
+        // 50 000 € → 42 500×15% + 7 500×25% = 6 375 + 1 875 = 8 250 €
+        assert_eq!(estimate_is_cents(5_000_000), 825_000);
+    }
+
+    #[test]
+    fn is_acompte_period_march_is_a1() {
+        let p = is_acompte_period_for_due("2026-03-15").unwrap();
+        assert_eq!(p.period_key, "2026-A1");
+        assert_eq!(p.period_from, "2026-01-01");
+        assert_eq!(p.period_to, "2026-03-31");
+    }
+
+    #[test]
+    fn next_is_acompte_rolls_after_15() {
+        assert_eq!(next_is_acompte_due("2026-03-10"), "2026-03-15");
+        assert_eq!(next_is_acompte_due("2026-03-16"), "2026-06-15");
+        assert_eq!(next_is_acompte_due("2026-12-16"), "2027-03-15");
+    }
+
+    #[test]
+    fn ensure_and_prepare_is_on_demo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("is.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        // 2026-03-01 → due 15/03 → dans J−21
+        let ensured = ensure_is_dossiers(&conn, "2026-03-01").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "is");
+        assert_eq!(ensured[0].period_key, "2026-A1");
+        assert!(!ensured[0].checklist.is_empty());
+
+        let prepared = prepare_is_dossier(&conn, "2026-A1").unwrap();
+        assert_eq!(prepared.status, "prepared");
+        assert!(prepared.baseline.is_some());
+        assert!(prepared.summary.get("estimatedIsCents").is_some());
+        assert!(prepared.summary.get("suggestedAcompteCents").is_some());
+
+        let early = ensure_is_dossiers(&conn, "2026-02-01").unwrap();
+        assert!(early.is_empty());
+    }
+
+    #[test]
+    fn ensure_and_prepare_liasse_on_demo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("liasse.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let fy = load_latest_fy(&conn).unwrap();
+        // FY end 2026-12-31 → liasse due 2027-05-15
+        let ensured = ensure_liasse_dossiers(&conn, "2027-05-01").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "liasse");
+        assert_eq!(
+            ensured[0].period_key,
+            format!("{}-liasse", fy.label)
+        );
+
+        let prepared = prepare_liasse_dossier(&conn, &ensured[0].period_key).unwrap();
+        assert_eq!(prepared.status, "prepared");
+        assert!(prepared.baseline.is_some());
+
+        let early = ensure_liasse_dossiers(&conn, "2026-06-01").unwrap();
         assert!(early.is_empty());
     }
 }
