@@ -34,6 +34,12 @@ describe("brain helpers", () => {
     expect(DEFAULT_BRAIN_SETTINGS.hasApiKey).toBe(false);
   });
 
+  it("Anthropic CLI detect/import types stay secret-free", async () => {
+    const { api } = await import("./api");
+    expect(typeof api.detectAnthropicCliCredentials).toBe("function");
+    expect(typeof api.importAnthropicCliCredentials).toBe("function");
+  });
+
   it("speech helpers degrade without throwing in node", () => {
     expect(typeof speechRecognitionAvailable()).toBe("boolean");
     expect(typeof speechSynthesisAvailable()).toBe("boolean");

@@ -3811,6 +3811,8 @@ Total TTC                 120,00
             iban: None,
             bic: None,
             invoice_billing_notes: None,
+            cfe_enabled: false,
+            cvae_enabled: false,
         };
         let payload =
             build_extraction_payload(text, "pdf_text", "customer_invoice", 0.8, None, Some(&org));

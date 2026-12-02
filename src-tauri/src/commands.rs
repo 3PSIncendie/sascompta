@@ -1848,6 +1848,22 @@ pub fn set_brain_settings(
 }
 
 #[tauri::command]
+pub fn detect_anthropic_cli_credentials() -> Result<AnthropicCliDetectResult, String> {
+    Ok(crate::anthropic_cli::detect_anthropic_cli_credentials())
+}
+
+#[tauri::command]
+pub fn import_anthropic_cli_credentials(
+    state: State<'_, AppState>,
+    confirmed: bool,
+) -> Result<AnthropicCliImportResult, String> {
+    db::with_conn(&state, |c| {
+        crate::anthropic_cli::import_anthropic_cli_credentials(c, confirmed)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn get_brain_context(state: State<'_, AppState>) -> Result<BrainWorkspaceContext, String> {
     db::with_conn(&state, db::brain::build_workspace_context).map_err(map_err)
 }

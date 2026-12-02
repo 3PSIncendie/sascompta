@@ -1502,6 +1502,31 @@ pub struct BrainSettingsInput {
     pub tts_enabled: Option<bool>,
 }
 
+/// Résultat de détection CLI Anthropic / Claude Code — jamais de secret en clair.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnthropicCliDetectResult {
+    pub found: bool,
+    pub source: Option<String>,
+    pub source_label: Option<String>,
+    /// `api_key` | `oauth`
+    pub auth_kind: Option<String>,
+    /// Masque type `sk-ant-…abcd` (derniers caractères seulement).
+    pub hint: Option<String>,
+    pub cli_ant_present: bool,
+    pub cli_claude_present: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnthropicCliImportResult {
+    pub settings: BrainSettings,
+    pub source_label: String,
+    pub auth_kind: String,
+    pub hint: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrainWorkspaceContext {

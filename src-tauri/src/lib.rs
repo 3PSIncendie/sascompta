@@ -1,3 +1,4 @@
+mod anthropic_cli;
 mod commands;
 mod companion;
 pub mod db;
@@ -225,6 +226,8 @@ pub fn run() {
             commands::hector_recheck_imports,
             commands::get_brain_settings,
             commands::set_brain_settings,
+            commands::detect_anthropic_cli_credentials,
+            commands::import_anthropic_cli_credentials,
             commands::get_brain_context,
             commands::list_brain_messages,
             commands::clear_brain_messages,
