@@ -63,6 +63,7 @@ import type { FolderWatchStatus } from "./folderWatch";
 import type {
   ConfirmDocumentImportInput,
   DocumentImport,
+  DocumentImportFileData,
 } from "./documentImport";
 import type { Proposal, ProposalInbox } from "./proposals";
 import type {
@@ -316,6 +317,8 @@ export const api = {
     }),
   getDocumentImport: (id: number) =>
     invoke<DocumentImport>("get_document_import", { id }),
+  readDocumentImportFile: (id: number) =>
+    invoke<DocumentImportFileData>("read_document_import_file", { id }),
   confirmDocumentImport: (id: number, input: ConfirmDocumentImportInput) =>
     invoke<DocumentImport>("confirm_document_import", { id, input }),
   discardDocumentImport: (id: number) =>

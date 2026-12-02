@@ -132,6 +132,7 @@ pub fn run() {
             commands::analyze_document_import,
             commands::list_document_imports,
             commands::get_document_import,
+            commands::read_document_import_file,
             commands::confirm_document_import,
             commands::discard_document_import,
             companion::companion_start,

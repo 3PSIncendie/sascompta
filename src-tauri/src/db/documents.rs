@@ -16,6 +16,7 @@ use super::ledger;
 use super::tax;
 use super::DbResult;
 use crate::models::*;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,9 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+/// Plafond aperçu revue — au-delà, l’UI affiche un message (pas de data URL géante).
+pub const IMPORT_PREVIEW_MAX_BYTES: u64 = 25 * 1024 * 1024;
 
 fn now_iso() -> String {
     Utc::now().to_rfc3339()
@@ -2068,6 +2072,39 @@ pub fn get_document_import(conn: &Connection, id: i64) -> DbResult<DocumentImpor
     })
 }
 
+/// Lit le fichier stocké d’un import pour l’aperçu revue (PDF / image).
+pub fn read_document_import_file(
+    conn: &Connection,
+    id: i64,
+) -> DbResult<DocumentImportFileData> {
+    let doc = get_document_import(conn, id)?;
+    let path = Path::new(&doc.stored_path);
+    if doc.stored_path.trim().is_empty() || !path.is_file() {
+        return Err("Fichier source introuvable pour cet import".into());
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("Métadonnées fichier: {e}"))?;
+    let byte_len = meta.len();
+    if byte_len > IMPORT_PREVIEW_MAX_BYTES {
+        return Err(format!(
+            "Fichier trop volumineux pour l’aperçu ({} Mo > {} Mo)",
+            (byte_len + 512 * 1024) / (1024 * 1024),
+            IMPORT_PREVIEW_MAX_BYTES / (1024 * 1024)
+        )
+        .into());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("Lecture fichier: {e}"))?;
+    let mime_type = doc
+        .mime_type
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| guess_mime(path));
+    Ok(DocumentImportFileData {
+        file_name: doc.source_file_name,
+        mime_type,
+        base64: B64.encode(&bytes),
+        byte_len,
+    })
+}
+
 pub fn list_document_imports(
     conn: &Connection,
     status: Option<&str>,
@@ -3999,6 +4036,27 @@ Total TTC                 120,00
         assert!(is_excluded(&conn, Some(&fp), None).unwrap());
         let err = analyze_document_auto(&conn, Path::new(&info.path), &noise, None).unwrap_err();
         assert!(err.to_string().contains("exclu"));
+    }
+
+    #[test]
+    fn read_document_import_file_returns_pdf_bytes() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) =
+            db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let pdf = dir.path().join("fa-preview.pdf");
+        write_simple_pdf(&pdf, sample_invoice_text());
+        let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
+
+        let data = read_document_import_file(&conn, doc.id).unwrap();
+        assert_eq!(data.file_name, doc.source_file_name);
+        assert!(data.mime_type.contains("pdf"));
+        assert!(data.byte_len > 0);
+        let decoded = B64.decode(&data.base64).unwrap();
+        assert_eq!(decoded.len() as u64, data.byte_len);
+        assert!(decoded.starts_with(b"%PDF"));
     }
 
     #[test]
