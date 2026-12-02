@@ -1824,18 +1824,50 @@ fn party_kind_for_doc(doc_type: &str) -> Option<&'static str> {
     }
 }
 
+/// Sur une VTE, le 1er nom/SIRET du PDF est souvent l’émetteur (= Ma SAS) : ne pas en faire un client.
+fn sanitize_customer_party(
+    org: Option<&Organization>,
+    party: Option<String>,
+    siret: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let Some(org) = org else {
+        return (party, siret);
+    };
+    let name_is_self = party
+        .as_deref()
+        .map(|n| tax::party_matches_organization(org, Some(n), None))
+        .unwrap_or(false);
+    let siret_is_self = siret
+        .as_deref()
+        .map(|s| tax::party_matches_organization(org, None, Some(s)))
+        .unwrap_or(false);
+    (
+        if name_is_self { None } else { party },
+        if siret_is_self { None } else { siret },
+    )
+}
+
 fn build_extraction_payload(
     text: &str,
     method: &str,
     doc_type: &str,
     confidence: f64,
     matched: Option<&ThirdParty>,
+    org: Option<&Organization>,
 ) -> serde_json::Value {
     let amounts = parse_amounts(text);
     let date = parse_date(text);
     let number = parse_invoice_number(text);
-    let siret = parse_siret(text);
-    let party_name = parse_supplier_name(text);
+    let raw_siret = parse_siret(text);
+    let raw_party = parse_supplier_name(text);
+    let (party_name, siret) = if matches!(
+        doc_type,
+        "customer_invoice" | "customer_quote" | "customer_order"
+    ) {
+        sanitize_customer_party(org, raw_party, raw_siret)
+    } else {
+        (raw_party, raw_siret)
+    };
     let reverse = detect_reverse_charge_implicit(text, &amounts)
         && matches!(
             doc_type,
@@ -2246,9 +2278,14 @@ fn analyze_text_pipeline(
             confidence = confidence.max(0.72);
         }
     }
-    let siret = parse_siret(text);
-    let party = parse_supplier_name(text);
+    let raw_siret = parse_siret(text);
+    let raw_party = parse_supplier_name(text);
     let kind = party_kind_for_doc(&doc_type).unwrap_or("supplier");
+    let (party, siret) = if kind == "customer" {
+        sanitize_customer_party(org.as_ref(), raw_party, raw_siret)
+    } else {
+        (raw_party, raw_siret)
+    };
     let matched = match_third_party(conn, kind, party.as_deref(), siret.as_deref())?;
     let mut payload = build_extraction_payload(
         text,
@@ -2256,6 +2293,7 @@ fn analyze_text_pipeline(
         &doc_type,
         confidence,
         matched.as_ref(),
+        org.as_ref(),
     );
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("sourceFingerprint".into(), json!(fingerprint));
@@ -2600,6 +2638,16 @@ fn ensure_party_for_confirm(
             .into_iter()
             .find(|t| t.id == id)
             .ok_or_else(|| "Tiers introuvable".to_string())?;
+        if kind == "customer" {
+            if let Ok(org) = super::load_organization(conn) {
+                if tax::is_workspace_self_customer(&org, &tp) {
+                    return Err(
+                        "La société du workspace (Ma SAS) ne peut pas être un client — c’est vous."
+                            .into(),
+                    );
+                }
+            }
+        }
         return Ok(Some((tp.id, tp.code)));
     }
     let name = input
@@ -2619,6 +2667,20 @@ fn ensure_party_for_confirm(
         return Ok(None);
     }
     let name = name.unwrap();
+    if kind == "customer" {
+        if let Ok(org) = super::load_organization(conn) {
+            if tax::party_matches_organization(
+                &org,
+                Some(name),
+                input.create_supplier_siret.as_deref(),
+            ) {
+                return Err(
+                    "La société du workspace (Ma SAS) ne peut pas être un client — c’est vous."
+                        .into(),
+                );
+            }
+        }
+    }
     let prefix = if kind == "customer" { "C" } else { "F" };
     let code = input
         .create_supplier_code
@@ -3736,7 +3798,22 @@ Total TTC                 120,00
         let text = include_str!("fixtures/import_ocr/2611-F-2026-1132-3PSI.txt");
         let amounts = parse_amounts(text);
         assert!(detect_reverse_charge_implicit(text, &amounts));
-        let payload = build_extraction_payload(text, "pdf_text", "customer_invoice", 0.8, None);
+        let org = Organization {
+            id: 1,
+            name: "3PSI".into(),
+            siren: "933627960".into(),
+            siret: Some("93362796000018".into()),
+            legal_form: "SAS".into(),
+            vat_regime: "reel_normal".into(),
+            address: None,
+            capital_cents: 0,
+            email: None,
+            iban: None,
+            bic: None,
+            invoice_billing_notes: None,
+        };
+        let payload =
+            build_extraction_payload(text, "pdf_text", "customer_invoice", 0.8, None, Some(&org));
         assert_eq!(
             payload.get("vatMode").and_then(|v| v.as_str()),
             Some("autoliquidation_chantier")
@@ -3746,6 +3823,20 @@ Total TTC                 120,00
         assert_eq!(payload.get("ttcCents").and_then(|v| v.as_i64()), Some(150_000));
         assert_eq!(payload.get("journalCode").and_then(|v| v.as_str()), Some("VTE"));
         assert_eq!(payload.get("reverseCharge").and_then(|v| v.as_bool()), Some(true));
+        // Émetteur = Ma SAS → ne pas préremplir « 3PSI » comme client.
+        let name = payload.get("supplierName").and_then(|v| v.as_str());
+        assert!(
+            name.map(|n| !tax::party_matches_organization(&org, Some(n), None))
+                .unwrap_or(true),
+            "supplierName must not be workspace self, got {name:?}"
+        );
+        let siret = payload.get("supplierSiret").and_then(|v| v.as_str());
+        assert!(
+            siret
+                .map(|s| !tax::party_matches_organization(&org, None, Some(s)))
+                .unwrap_or(true),
+            "supplierSiret must not be workspace self, got {siret:?}"
+        );
     }
 
     #[test]
@@ -3764,7 +3855,7 @@ Total TTC                 120,00
             }),
         );
         assert_eq!(t, "supplier_invoice");
-        let payload = build_extraction_payload(text, "pdf_text", "supplier_invoice", 0.8, None);
+        let payload = build_extraction_payload(text, "pdf_text", "supplier_invoice", 0.8, None, None);
         assert_eq!(
             payload.get("vatMode").and_then(|v| v.as_str()),
             Some("autoliquidation_sous_traitance")

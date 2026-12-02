@@ -27,7 +27,8 @@ import {
 import { FRAIS_SETTLEMENT_OPTIONS } from "../lib/guidedEntry";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
-import type { NavId, ThirdParty, VatCode } from "../lib/types";
+import type { NavId, Organization, ThirdParty, VatCode } from "../lib/types";
+import { partyMatchesOrganization } from "../modules/tax/thirdParty";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -43,6 +44,7 @@ export function DocumentImportScreen({ onNavigate }: Props) {
   const [form, setForm] = useState<ReviewFormState | null>(null);
   const [tiers, setTiers] = useState<ThirdParty[]>([]);
   const [vatCodes, setVatCodes] = useState<VatCode[]>([]);
+  const [organization, setOrganization] = useState<Organization | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -175,19 +177,31 @@ export function DocumentImportScreen({ onNavigate }: Props) {
           active: true,
         },
       ]);
+      setOrganization({
+        id: 1,
+        name: "Demo SAS",
+        siren: "123456782",
+        siret: "12345678200002",
+        legalForm: "SAS",
+        vatRegime: "reel_normal",
+        address: null,
+        capitalCents: 1000,
+      });
       openNextOrClear(list);
       restoreScroll();
       return;
     }
     // File active seulement : pending_review (confirmés / discarded hors liste).
-    const [list, t, v] = await Promise.all([
+    const [list, t, v, ws] = await Promise.all([
       api.listDocumentImports("pending_review"),
       api.listThirdParties(),
       api.listVatCodes(),
+      api.getWorkspaceInfo(),
     ]);
     setImports(list);
     setTiers(t);
     setVatCodes(v);
+    setOrganization(ws.organization);
     // Auto-ouvrir la revue : sans sélection, le panneau restait vide alors
     // que des imports étaient déjà en file (pas de visu / champs).
     // Si une sélection voisin est déjà en place (après validate/supprimer),
@@ -382,6 +396,21 @@ export function DocumentImportScreen({ onNavigate }: Props) {
         partyKind === "customer"
           ? "Choisissez un client existant ou saisissez un nom pour en créer un."
           : "Choisissez un fournisseur existant ou saisissez un nom pour en créer un.",
+      );
+      return;
+    }
+    if (
+      partyKind === "customer" &&
+      organization &&
+      !form.thirdPartyId &&
+      partyMatchesOrganization(
+        organization,
+        form.createSupplierName,
+        form.createSupplierSiret,
+      )
+    ) {
+      setError(
+        "La société du workspace (Ma SAS) ne peut pas être un client — c’est vous.",
       );
       return;
     }
@@ -957,6 +986,7 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                             partyKind === "customer" ? "customer" : "supplier"
                           }
                           disabled={selected.status !== "pending_review"}
+                          organization={organization}
                           onChange={(id) =>
                             setForm({
                               ...form,

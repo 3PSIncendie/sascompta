@@ -1,7 +1,8 @@
 import { useState } from "react";
-import type { ThirdParty } from "../lib/types";
+import type { Organization, ThirdParty } from "../lib/types";
 import {
   createActionLabel,
+  excludeWorkspaceSelfCustomers,
   type ThirdPartyKind,
 } from "../modules/tax/thirdParty";
 import { NewThirdPartyModal } from "./NewThirdPartyModal";
@@ -25,13 +26,17 @@ export type ThirdPartySelectProps = {
   className?: string;
   /** Compact row layout for line editors. */
   compact?: boolean;
+  /** Ma SAS — exclut « moi » des clients + bloque création. */
+  organization?: Pick<Organization, "name" | "siren" | "siret"> | null;
 };
 
 function filterTiers(
   tiers: ThirdParty[],
   kind: ThirdPartyKind | "any",
+  organization?: Pick<Organization, "name" | "siren" | "siret"> | null,
 ): ThirdParty[] {
-  const active = tiers.filter((t) => t.active);
+  const withoutSelf = excludeWorkspaceSelfCustomers(tiers, organization);
+  const active = withoutSelf.filter((t) => t.active);
   if (kind === "any") return active;
   return active.filter(
     (t) =>
@@ -55,9 +60,10 @@ export function ThirdPartySelect({
   hideCreate = false,
   className,
   compact = false,
+  organization = null,
 }: ThirdPartySelectProps) {
   const [open, setOpen] = useState(false);
-  const options = filterTiers(tiers, kind);
+  const options = filterTiers(tiers, kind, organization);
   const createKind: ThirdPartyKind =
     kind === "any" ? "customer" : kind;
   const lockKind = kind !== "any";
@@ -122,6 +128,7 @@ export function ThirdPartySelect({
         defaultKind={createKind}
         lockKind={lockKind}
         allowAnyKind={kind === "any"}
+        organization={organization}
       />
     </>
   );

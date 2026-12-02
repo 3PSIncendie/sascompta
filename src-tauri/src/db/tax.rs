@@ -85,26 +85,128 @@ pub fn seed_demo_third_parties(conn: &Connection) -> DbResult<()> {
     Ok(())
 }
 
+/// Chiffres seuls (SIREN/SIRET).
+pub fn digits_only(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
+/// Raison sociale normalisée pour comparer « moi » (Ma SAS) vs un tiers.
+pub fn normalize_party_name(s: &str) -> String {
+    let collapsed = s
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let suffixes = [" sasu", " sas", " sarl", " eurl", " sci", " sa"];
+    let mut out = collapsed;
+    for suf in suffixes {
+        if out.ends_with(suf) && out.len() > suf.len() + 1 {
+            out = out[..out.len() - suf.len()].trim_end().to_string();
+            break;
+        }
+    }
+    out
+}
+
+/// Match SIRET/SIREN ou raison sociale contre la société du workspace.
+pub fn party_matches_organization(
+    org: &Organization,
+    name: Option<&str>,
+    siret: Option<&str>,
+) -> bool {
+    if let Some(s) = siret {
+        let party = digits_only(s);
+        let siren = digits_only(&org.siren);
+        if party.len() >= 9 && siren.len() == 9 && party.starts_with(&siren) {
+            return true;
+        }
+        if let Some(ref org_siret) = org.siret {
+            let org_digits = digits_only(org_siret);
+            if !party.is_empty() && !org_digits.is_empty() {
+                if party == org_digits {
+                    return true;
+                }
+                if party.len() >= 9
+                    && org_digits.len() >= 9
+                    && party[..9] == org_digits[..9]
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(n) = name {
+        let a = normalize_party_name(n);
+        let b = normalize_party_name(&org.name);
+        if a.len() >= 2 && a == b {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_workspace_self_customer(org: &Organization, tp: &ThirdParty) -> bool {
+    tp.kind == "customer" && party_matches_organization(org, Some(&tp.name), tp.siret.as_deref())
+}
+
+const SELF_AS_CUSTOMER_ERR: &str =
+    "La société du workspace (Ma SAS) ne peut pas être un client — c’est vous.";
+
+fn map_third_party_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThirdParty> {
+    Ok(ThirdParty {
+        id: r.get(0)?,
+        code: r.get(1)?,
+        name: r.get(2)?,
+        kind: r.get(3)?,
+        account_number: r.get(4)?,
+        active: r.get::<_, i32>(5)? != 0,
+        siret: r.get(6)?,
+        email: r.get(7)?,
+        address: r.get(8)?,
+        routing_id: r.get(9)?,
+    })
+}
+
+/// Désactive les clients qui sont en réalité la société du workspace (idempotent).
+pub fn purge_workspace_self_customers(conn: &Connection) -> DbResult<usize> {
+    let org = match crate::db::load_organization(conn) {
+        Ok(o) => o,
+        Err(_) => return Ok(0),
+    };
+    let mut stmt = conn.prepare(
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id
+         FROM third_party WHERE kind = 'customer' AND active = 1",
+    )?;
+    let rows = stmt.query_map([], map_third_party_row)?;
+    let mut n = 0usize;
+    for tp in rows.filter_map(|r| r.ok()) {
+        if is_workspace_self_customer(&org, &tp) {
+            conn.execute(
+                "UPDATE third_party SET active = 0 WHERE id = ?1",
+                params![tp.id],
+            )?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 pub fn list_third_parties(conn: &Connection) -> DbResult<Vec<ThirdParty>> {
+    let org = crate::db::load_organization(conn).ok();
     let mut stmt = conn.prepare(
         "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id
          FROM third_party ORDER BY code",
     )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(ThirdParty {
-            id: r.get(0)?,
-            code: r.get(1)?,
-            name: r.get(2)?,
-            kind: r.get(3)?,
-            account_number: r.get(4)?,
-            active: r.get::<_, i32>(5)? != 0,
-            siret: r.get(6)?,
-            email: r.get(7)?,
-            address: r.get(8)?,
-            routing_id: r.get(9)?,
+    let rows = stmt.query_map([], map_third_party_row)?;
+    Ok(rows
+        .filter_map(|r| r.ok())
+        .filter(|t| {
+            org.as_ref()
+                .map(|o| !is_workspace_self_customer(o, t))
+                .unwrap_or(true)
         })
-    })?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+        .collect())
 }
 
 pub fn create_third_party(conn: &Connection, input: &CreateThirdPartyInput) -> DbResult<ThirdParty> {
@@ -113,6 +215,13 @@ pub fn create_third_party(conn: &Connection, input: &CreateThirdPartyInput) -> D
         "customer" => "411",
         _ => return Err("Type de tiers invalide (supplier|customer)".into()),
     };
+    if input.kind == "customer" {
+        if let Ok(org) = crate::db::load_organization(conn) {
+            if party_matches_organization(&org, Some(&input.name), input.siret.as_deref()) {
+                return Err(SELF_AS_CUSTOMER_ERR.into());
+            }
+        }
+    }
     conn.execute(
         "INSERT INTO third_party(code, name, kind, account_number, active, siret, email, address, routing_id)
          VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8)",
@@ -479,6 +588,107 @@ mod tests {
         assert_eq!(t20r.base_cents, 10_000);
         assert_eq!(t20r.vat_cents, 2_000);
         assert_eq!(t20r.direction, "reverse");
+    }
+
+    #[test]
+    fn rejects_and_purges_workspace_self_as_customer() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("self-client.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "UPDATE organization SET name = '3PSI', siren = '933627960', siret = '93362796000018'",
+            [],
+        )
+        .unwrap();
+
+        let by_name = create_third_party(
+            &conn,
+            &CreateThirdPartyInput {
+                code: "C900".into(),
+                name: "3PSI".into(),
+                kind: "customer".into(),
+                siret: None,
+                email: None,
+                address: None,
+                routing_id: None,
+            },
+        );
+        assert!(by_name.is_err(), "name match must refuse");
+
+        let by_siret = create_third_party(
+            &conn,
+            &CreateThirdPartyInput {
+                code: "C901".into(),
+                name: "Autre Libellé".into(),
+                kind: "customer".into(),
+                siret: Some("93362796000018".into()),
+                email: None,
+                address: None,
+                routing_id: None,
+            },
+        );
+        assert!(by_siret.is_err(), "SIRET match must refuse");
+
+        // Bypass guard to simulate legacy row, then purge + list filter.
+        conn.execute(
+            "INSERT INTO third_party(code, name, kind, account_number, active, siret)
+             VALUES ('C902', '3PSI SAS', 'customer', '411', 1, '93362796000018')",
+            [],
+        )
+        .unwrap();
+        let purged = purge_workspace_self_customers(&conn).unwrap();
+        assert!(purged >= 1);
+        let listed = list_third_parties(&conn).unwrap();
+        assert!(
+            listed
+                .iter()
+                .filter(|t| t.kind == "customer")
+                .all(|t| !is_workspace_self_customer(
+                    &crate::db::load_organization(&conn).unwrap(),
+                    t
+                )),
+            "self must not appear in client list"
+        );
+        assert!(!listed.iter().any(|t| t.code == "C902"));
+
+        // Supplier with same SIRET still allowed (preference = clients only).
+        let supplier = create_third_party(
+            &conn,
+            &CreateThirdPartyInput {
+                code: "F900".into(),
+                name: "3PSI".into(),
+                kind: "supplier".into(),
+                siret: Some("93362796000018".into()),
+                email: None,
+                address: None,
+                routing_id: None,
+            },
+        );
+        assert!(supplier.is_ok());
+    }
+
+    #[test]
+    fn party_name_normalize_strips_legal_form() {
+        assert_eq!(normalize_party_name("  3PSI  SAS "), "3psi");
+        assert!(party_matches_organization(
+            &Organization {
+                id: 1,
+                name: "3PSI".into(),
+                siren: "933627960".into(),
+                siret: Some("93362796000018".into()),
+                legal_form: "SAS".into(),
+                vat_regime: "reel_normal".into(),
+                address: None,
+                capital_cents: 0,
+                email: None,
+                iban: None,
+                bic: None,
+                invoice_billing_notes: None,
+            },
+            Some("3PSI SAS"),
+            None,
+        ));
     }
 
     #[test]

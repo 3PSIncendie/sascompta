@@ -242,6 +242,9 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
     documents::backfill_imported_customer_invoices(conn)?;
 
+    // Mono-SAS : la société du workspace n’est pas un client — désactive les « moi » déjà créés.
+    let _ = tax::purge_workspace_self_customers(conn)?;
+
     // Stance temporaire : garder tous les exercices ouverts (pas de blocage import/UI).
     // Idempotent — no-op si déjà ouverts. La clôture manuelle reste possible en session
     // mais une FY clôturée est rouverte à la prochaine ouverture du workspace.

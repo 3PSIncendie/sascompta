@@ -1237,6 +1237,7 @@ export function InvoicesScreen({
                   kind="customer"
                   required
                   emptyLabel="Choisir…"
+                  organization={organization}
                 />
               </div>
               <label>
