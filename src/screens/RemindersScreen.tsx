@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { formatEuros } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
@@ -75,6 +76,32 @@ export function RemindersScreen() {
       await api.markReminderSent(id);
       setStatus("Relance marquée comme envoyée.");
       await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExportPdf(r: Reminder) {
+    const base =
+      r.invoiceNumber?.replace(/[^\w.-]+/g, "_") ?? `facture-${r.invoiceId}`;
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(
+        `PDF relance J+${r.level} ${base} — disponible dans l’application bureau.`,
+      );
+      return;
+    }
+    const path = await save({
+      defaultPath: `relance-J${r.level}-${base}.pdf`,
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+    if (!path) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.exportReminderPdf(r.id, String(path));
+      setStatus(`PDF relance enregistré : ${path}`);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -159,6 +186,15 @@ export function RemindersScreen() {
                       </button>
                       <button
                         type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => void onExportPdf(r)}
+                        title="Enregistrer la lettre de relance en PDF"
+                      >
+                        PDF
+                      </button>
+                      <button
+                        type="button"
                         className="primary"
                         disabled={busy}
                         onClick={() => void onMarkSent(r.id)}
@@ -219,13 +255,23 @@ export function RemindersScreen() {
                 {selected.invoiceNumber}
               </h2>
             </div>
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => setSelected(null)}
-            >
-              Fermer
-            </button>
+            <div className="btn-row tight">
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => void onExportPdf(selected)}
+              >
+                Exporter PDF
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setSelected(null)}
+              >
+                Fermer
+              </button>
+            </div>
           </header>
           <pre className="reminder-body">{selected.bodySnapshot}</pre>
         </div>

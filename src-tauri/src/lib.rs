@@ -121,6 +121,7 @@ pub fn run() {
             commands::list_reminders,
             commands::generate_due_reminders,
             commands::mark_reminder_sent,
+            commands::export_reminder_pdf,
             commands::list_document_sequences,
             commands::set_document_sequences,
             commands::get_einvoice_profile,

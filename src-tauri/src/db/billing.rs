@@ -4668,6 +4668,84 @@ pub fn mark_reminder_sent(conn: &Connection, id: i64) -> DbResult<Reminder> {
         .ok_or_else(|| "Relance introuvable".into())
 }
 
+/// Export PDF local du corps de relance (`body_snapshot`) — pas d’email.
+pub fn export_reminder_pdf(conn: &Connection, reminder_id: i64, path: &Path) -> DbResult<()> {
+    let rem = list_reminders(conn)?
+        .into_iter()
+        .find(|r| r.id == reminder_id)
+        .ok_or_else(|| "Relance introuvable".to_string())?;
+    let org = crate::db::load_organization(conn)?;
+    let body = rem
+        .body_snapshot
+        .clone()
+        .unwrap_or_else(|| "(corps de relance vide)".into());
+    let title = format!("Relance J+{}", rem.level);
+    let inv_label = rem
+        .invoice_number
+        .clone()
+        .unwrap_or_else(|| format!("#{}", rem.invoice_id));
+
+    let (doc, page1, layer1) = PdfDocument::new("SasCompta Relance", Mm(210.0), Mm(PAGE_H_MM), "L1");
+    let font = doc
+        .add_builtin_font(BuiltinFont::Helvetica)
+        .map_err(|e| format!("PDF font: {e}"))?;
+    let font_bold = doc
+        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .map_err(|e| format!("PDF font bold: {e}"))?;
+    let layer = doc.get_page(page1).get_layer(layer1);
+
+    let margin_l = 18.0_f32;
+    let mut y = 270.0_f32;
+    let leading = 5.2_f32;
+
+    layer.set_fill_color(ink_color());
+    layer.use_text(ascii_safe(&org.name), 12.0, Mm(margin_l), Mm(y), &font_bold);
+    y -= 7.0;
+    if let Some(addr) = &org.address {
+        for line in addr.lines().take(3) {
+            layer.use_text(ascii_safe(line), 8.0, Mm(margin_l), Mm(y), &font);
+            y -= leading;
+        }
+    }
+    y -= 6.0;
+    layer.use_text(ascii_safe(&title), 16.0, Mm(margin_l), Mm(y), &font_bold);
+    y -= 8.0;
+    layer.use_text(
+        ascii_safe(&format!(
+            "Facture {inv_label} — {} ({})",
+            rem.third_party_name, rem.third_party_code
+        )),
+        9.0,
+        Mm(margin_l),
+        Mm(y),
+        &font,
+    );
+    y -= 10.0;
+
+    for line in wrap_text_pre(&body, 92) {
+        if y < 24.0 {
+            break;
+        }
+        layer.use_text(ascii_safe(&line), 10.0, Mm(margin_l), Mm(y), &font);
+        y -= leading + 0.6;
+    }
+
+    y = 18.0;
+    layer.use_text(
+        ascii_safe("Document généré par SasCompta — envoi manuel (pas d'email automatique)."),
+        7.0,
+        Mm(margin_l),
+        Mm(y),
+        &font,
+    );
+
+    doc.save(&mut BufWriter::new(
+        File::create(path).map_err(|e| format!("PDF write: {e}"))?,
+    ))
+    .map_err(|e| format!("PDF save: {e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5757,6 +5835,16 @@ mod tests {
             .unwrap();
         let marked = mark_reminder_sent(&conn, first.id).unwrap();
         assert!(marked.sent_at.is_some());
+
+        let pdf = dir.path().join("relance.pdf");
+        export_reminder_pdf(&conn, first.id, &pdf).unwrap();
+        assert!(pdf.exists());
+        assert!(pdf.metadata().unwrap().len() > 100);
+        let bytes = std::fs::read(&pdf).unwrap();
+        assert!(
+            !contains_bytes(&bytes, b"/SMask"),
+            "relance PDF must stay Adobe-safe (no SoftMask)"
+        );
     }
 
     #[test]
