@@ -697,6 +697,18 @@ pub fn update_invoice(
 }
 
 #[tauri::command]
+pub fn update_invoice_issue_date(
+    state: State<'_, AppState>,
+    id: i64,
+    issue_date: String,
+) -> Result<Invoice, String> {
+    db::with_conn(&state, |c| {
+        db::billing::update_invoice_issue_date(c, id, &issue_date)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn delete_invoice(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     db::with_conn(&state, |c| db::billing::delete_invoice(c, id)).map_err(map_err)
 }

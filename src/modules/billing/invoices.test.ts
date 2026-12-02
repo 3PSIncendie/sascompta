@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildInvoiceCreateInput,
+  canEditInvoicePieceDate,
   canUnvalidateInvoice,
   defaultAccountForKind,
   defaultInvoiceDueDate,
@@ -43,6 +44,27 @@ describe("billing invoices helpers", () => {
     expect(isImportedInvoice({ source: "import" })).toBe(true);
     expect(isImportedInvoice({ source: "native" })).toBe(false);
     expect(previewInvoices().some((i) => i.source === "import")).toBe(true);
+    expect(
+      canEditInvoicePieceDate({
+        source: "import",
+        documentImportId: 12,
+        status: "issued",
+      }),
+    ).toBe(true);
+    expect(
+      canEditInvoicePieceDate({
+        source: "native",
+        documentImportId: null,
+        status: "draft",
+      }),
+    ).toBe(false);
+    expect(
+      canEditInvoicePieceDate({
+        source: "import",
+        documentImportId: 1,
+        status: "cancelled",
+      }),
+    ).toBe(false);
   });
 
   it("compte 4191 pour acompte", () => {

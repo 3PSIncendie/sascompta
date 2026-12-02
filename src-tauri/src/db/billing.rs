@@ -1513,6 +1513,60 @@ pub fn update_invoice(
     get_invoice(conn, id)
 }
 
+/// Corrige uniquement la date facture / compta (`issue_date`) — sans toucher
+/// lignes, tiers, montants. Synchronise l’écriture VTE liée (`entry_date` /
+/// `piece_date` / exercice) pour que la comptabilisation suive la pièce.
+pub fn update_invoice_issue_date(
+    conn: &Connection,
+    id: i64,
+    issue_date: &str,
+) -> DbResult<Invoice> {
+    let existing = get_invoice(conn, id)?;
+    if existing.status == "cancelled" {
+        return Err("Facture annulée — date non modifiable".into());
+    }
+    let date = issue_date.trim();
+    if date.is_empty() {
+        return Err(
+            "Date facture / pièce requise (date figurant sur le document, pas la date d’import)"
+                .into(),
+        );
+    }
+    if NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+        return Err("Date facture / pièce invalide (attendu AAAA-MM-JJ)".into());
+    }
+
+    // Même stance que l’import : garantir un exercice ouvert couvrant la pièce.
+    let fy_id = super::closing::ensure_open_fiscal_years_for_import(conn, date)?;
+
+    // Recalcule l’échéance « 45 j fin de mois » seulement si elle était encore
+    // au défaut dérivé de l’ancienne date (surcharge manuelle conservée).
+    let due_date = match &existing.due_date {
+        Some(prev) if default_due_date(&existing.issue_date).as_deref() == Some(prev.as_str()) => {
+            default_due_date(date)
+        }
+        other => other.clone(),
+    };
+
+    let now = now_iso();
+    conn.execute(
+        "UPDATE invoice SET issue_date = ?1, due_date = ?2, updated_at = ?3 WHERE id = ?4",
+        params![date, due_date, now, id],
+    )?;
+
+    if let Some(entry_id) = existing.entry_id {
+        super::closing::assert_entry_fy_writable(conn, entry_id)?;
+        conn.execute(
+            "UPDATE entry SET entry_date = ?1, fiscal_year_id = ?2,
+                piece_date = CASE WHEN status = 'posted' THEN ?1 ELSE piece_date END
+             WHERE id = ?3",
+            params![date, fy_id, entry_id],
+        )?;
+    }
+
+    get_invoice(conn, id)
+}
+
 pub fn delete_invoice(conn: &Connection, id: i64) -> DbResult<()> {
     let existing = get_invoice(conn, id)?;
     if existing.status != "draft" {
@@ -5584,6 +5638,53 @@ mod tests {
         // Pas de double post silencieux
         ledger::post_entry(&conn, entry_id).unwrap();
         assert!(build_invoice_entry_draft(&conn, issued.id).is_err());
+    }
+
+    #[test]
+    fn update_invoice_issue_date_syncs_linked_entry() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("invoice-date-only.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .expect("demo draft");
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let entry_id = issued.entry_id.expect("VTE draft");
+        ledger::post_entry(&conn, entry_id).unwrap();
+
+        let updated = update_invoice_issue_date(&conn, issued.id, "2026-02-10").unwrap();
+        assert_eq!(updated.issue_date, "2026-02-10");
+        assert_eq!(updated.ht_cents, issued.ht_cents);
+        assert_eq!(updated.third_party_id, issued.third_party_id);
+        assert_eq!(updated.lines.len(), issued.lines.len());
+
+        let entry_date: String = conn
+            .query_row(
+                "SELECT entry_date FROM entry WHERE id = ?1",
+                params![entry_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let piece_date: String = conn
+            .query_row(
+                "SELECT piece_date FROM entry WHERE id = ?1",
+                params![entry_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(entry_date, "2026-02-10");
+        assert_eq!(piece_date, "2026-02-10");
+
+        let empty = update_invoice_issue_date(&conn, issued.id, "  ").unwrap_err();
+        assert!(
+            empty.to_string().contains("Date facture")
+                || empty.to_string().contains("pièce"),
+            "got: {empty}"
+        );
     }
 
     #[test]
