@@ -1,10 +1,10 @@
-//! Phase C — Dossiers période déclaratifs (CA3, social/DSN, clôture/greffe).
+//! Phase C — Dossiers période déclaratifs (CA3, social/DSN, clôture/greffe, e-facture).
 //!
 //! Artefacts locaux générés à J−N : checklist, résumé, pièces manquantes,
 //! baseline pour diffs « depuis la dernière déclaration ».
 //! Jamais d’envoi ni de post ledger ici — préparation HITL uniquement.
 
-use super::{closing, hr, tax, DbResult};
+use super::{closing, einvoice, hr, tax, DbResult};
 use crate::models::*;
 use chrono::Datelike;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -16,6 +16,8 @@ pub const CA3_LEAD_DAYS: i64 = 21;
 pub const SOCIAL_LEAD_DAYS: i64 = 21;
 /// Même fenêtre pour clôture / AG / dépôt greffe.
 pub const CLOSING_LEAD_DAYS: i64 = 21;
+/// Même fenêtre pour la phase e-facture (réception indicative).
+pub const EINVOICE_LEAD_DAYS: i64 = 21;
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -1104,6 +1106,276 @@ pub fn refresh_closing_dossier(
     )
 }
 
+/// Période e-facture (année civile de l’échéance réception indicative).
+pub fn einvoice_period_for_due(due_date: &str) -> DbResult<Ca3Period> {
+    let (y, _m, _d) = parse_ymd(due_date)
+        .ok_or_else(|| format!("Date d’échéance e-facture invalide : {due_date}"))?;
+    Ok(Ca3Period {
+        period_key: format!("einvoice-{y:04}"),
+        period_from: format!("{y:04}-01-01"),
+        period_to: format!("{y:04}-12-31"),
+        due_date: due_date.to_string(),
+    })
+}
+
+fn einvoice_receive_due(today: &str) -> String {
+    let (y, _, _) = parse_ymd(today).unwrap_or((2026, 1, 1));
+    format!("{y:04}-09-01")
+}
+
+fn build_einvoice_snapshot(
+    conn: &Connection,
+    period: &Ca3Period,
+) -> DbResult<(Vec<ChecklistItem>, Value, Vec<MissingPiece>, Option<Value>)> {
+    let _ = einvoice::migrate_einvoice(conn);
+    let profile = einvoice::get_party_profile(conn)?;
+    let queue = einvoice::list_queue(conn)?;
+    let batches = einvoice::list_ereporting_batches(conn)?;
+
+    let siret_ok = profile
+        .siret
+        .as_deref()
+        .map(|s| s.trim().len() >= 9)
+        .unwrap_or(false);
+    let pdp_ok = profile
+        .pdp_provider
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    let outbound: Vec<_> = queue
+        .iter()
+        .filter(|q| q.direction == "outbound")
+        .collect();
+    let outbound_ready = outbound
+        .iter()
+        .filter(|q| matches!(q.lifecycle_status.as_str(), "local_ready" | "acked" | "sent"))
+        .count() as i64;
+    let outbound_queued = outbound
+        .iter()
+        .filter(|q| q.lifecycle_status == "queued")
+        .count() as i64;
+    let inbound_count = queue.iter().filter(|q| q.direction == "inbound").count() as i64;
+
+    let draft_batches: Vec<_> = batches
+        .iter()
+        .filter(|b| {
+            b.period_from == period.period_from
+                && b.period_to == period.period_to
+                && matches!(b.status.as_str(), "draft" | "exported")
+        })
+        .collect();
+    let draft_count = draft_batches.len() as i64;
+    let draft_entries: i64 = draft_batches.iter().map(|b| b.entry_count).sum();
+
+    // File « prête » : aucun outbound encore `queued` (local_ready / traité, ou file vide).
+    let queue_ready = outbound_queued == 0;
+
+    let checklist = vec![
+        ChecklistItem {
+            code: "SIRET".into(),
+            label: "Profil e-facture (SIRET) renseigné".into(),
+            ok: siret_ok,
+            detail: Some(
+                profile
+                    .siret
+                    .clone()
+                    .unwrap_or_else(|| "manquant".into()),
+            ),
+        },
+        ChecklistItem {
+            code: "PDP_STUB".into(),
+            label: "Opérateur PDP stub configuré (Ma SAS)".into(),
+            ok: pdp_ok,
+            detail: Some(
+                profile
+                    .pdp_provider
+                    .clone()
+                    .unwrap_or_else(|| "non configuré".into()),
+            ),
+        },
+        ChecklistItem {
+            code: "QUEUE_READY".into(),
+            label: "File outbound prête (local_ready) — stub HITL".into(),
+            ok: queue_ready,
+            detail: Some(format!(
+                "{outbound_ready} prêt(s) · {outbound_queued} encore queued · {inbound_count} inbound"
+            )),
+        },
+        ChecklistItem {
+            code: "EREPORTING".into(),
+            label: "Brouillon(s) e-reporting période".into(),
+            ok: draft_count > 0,
+            detail: Some(format!(
+                "{draft_count} lot(s) · {draft_entries} ligne(s) — pas de dépôt"
+            )),
+        },
+        ChecklistItem {
+            code: "HITL_SEND".into(),
+            label: "Envoi PDP / dépôt = validation humaine".into(),
+            ok: true,
+            detail: Some("SasCompta ne transmet rien — stub local seulement".into()),
+        },
+    ];
+
+    let mut missing = Vec::new();
+    for item in &checklist {
+        if !item.ok && item.code != "HITL_SEND" {
+            missing.push(MissingPiece {
+                code: item.code.clone(),
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                nav_target: match item.code.as_str() {
+                    "SIRET" | "PDP_STUB" => Some("ma-sas".into()),
+                    "QUEUE_READY" | "EREPORTING" => Some("einvoice".into()),
+                    _ => Some("einvoice".into()),
+                },
+            });
+        }
+    }
+
+    let summary = json!({
+        "periodKey": period.period_key,
+        "periodFrom": period.period_from,
+        "periodTo": period.period_to,
+        "dueDate": period.due_date,
+        "obligationPhase": profile.obligation_phase,
+        "outboundCount": outbound.len() as i64,
+        "outboundReadyCount": outbound_ready,
+        "outboundQueuedCount": outbound_queued,
+        "inboundCount": inbound_count,
+        "ereportingDraftCount": draft_count,
+        "ereportingEntryCount": draft_entries,
+        "pdpConfigured": pdp_ok,
+        "queueReady": queue_ready,
+    });
+
+    let prev = previous_prepared_baseline(conn, "einvoice", &period.period_key)?;
+    let diff = prev.map(|baseline| {
+        let prev_ready = baseline
+            .get("outboundReadyCount")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_drafts = baseline
+            .get("ereportingDraftCount")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let prev_entries = baseline
+            .get("ereportingEntryCount")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        json!({
+            "previousPeriodKey": baseline.get("periodKey").cloned().unwrap_or(Value::Null),
+            "deltaOutboundReady": outbound_ready - prev_ready,
+            "deltaEreportingDrafts": draft_count - prev_drafts,
+            "deltaEreportingEntries": draft_entries - prev_entries,
+            "previousOutboundReady": prev_ready,
+            "currentOutboundReady": outbound_ready,
+        })
+    });
+
+    Ok((checklist, summary, missing, diff))
+}
+
+/// Applique les effets préparation C5 : file local_ready + brouillons e-reporting.
+/// Aucun stub PDP submit / aucun réseau.
+fn apply_einvoice_prepare_effects(
+    conn: &Connection,
+    period: &Ca3Period,
+) -> DbResult<()> {
+    let _ = einvoice::mark_outbound_queue_local_ready(conn)?;
+    for kind in ["payments", "b2c", "international"] {
+        let _ = einvoice::ensure_ereporting_draft(
+            conn,
+            &period.period_from,
+            &period.period_to,
+            kind,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn ensure_einvoice_dossiers(
+    conn: &Connection,
+    today: &str,
+) -> DbResult<Vec<DeclarationDossier>> {
+    let due = einvoice_receive_due(today);
+    let delta = days_between(today, &due).unwrap_or(i64::MAX);
+    if delta > EINVOICE_LEAD_DAYS {
+        return Ok(vec![]);
+    }
+    let period = einvoice_period_for_due(&due)?;
+    let (checklist, summary, missing, diff) = build_einvoice_snapshot(conn, &period)?;
+    let dossier = upsert_dossier_row(
+        conn, "einvoice", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    Ok(vec![dossier])
+}
+
+pub fn prepare_einvoice_dossier(
+    conn: &Connection,
+    period_key: &str,
+) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "einvoice", period_key)?.ok_or_else(|| {
+        format!("Dossier e-facture {period_key} introuvable — assurez d’abord l’échéance")
+    })?;
+    let period = Ca3Period {
+        period_key: existing.period_key.clone(),
+        period_from: existing.period_from.clone(),
+        period_to: existing.period_to.clone(),
+        due_date: existing.due_date.clone(),
+    };
+    apply_einvoice_prepare_effects(conn, &period)?;
+    let (checklist, summary, missing, diff) = build_einvoice_snapshot(conn, &period)?;
+    upsert_dossier_row(
+        conn, "einvoice", &period, &checklist, &summary, &missing, &diff, false,
+    )?;
+    let now = now_iso();
+    let summary_json = summary.to_string();
+    let baseline_json = summary_json.clone();
+    conn.execute(
+        "UPDATE declaration_dossier SET
+            status = 'prepared',
+            baseline_json = ?1,
+            prepared_at = COALESCE(prepared_at, ?2),
+            updated_at = ?2
+         WHERE kind = 'einvoice' AND period_key = ?3",
+        params![baseline_json, now, period_key],
+    )?;
+    get_dossier_by_key(conn, "einvoice", period_key)?
+        .ok_or_else(|| "Dossier e-facture introuvable après préparation".into())
+}
+
+pub fn prepare_einvoice_for_due_date(
+    conn: &Connection,
+    due_date: &str,
+) -> DbResult<DeclarationDossier> {
+    let period = einvoice_period_for_due(due_date)?;
+    let (checklist, summary, missing, diff) = build_einvoice_snapshot(conn, &period)?;
+    upsert_dossier_row(
+        conn, "einvoice", &period, &checklist, &summary, &missing, &diff, true,
+    )?;
+    prepare_einvoice_dossier(conn, &period.period_key)
+}
+
+pub fn refresh_einvoice_dossier(
+    conn: &Connection,
+    period_key: &str,
+) -> DbResult<DeclarationDossier> {
+    let existing = get_dossier_by_key(conn, "einvoice", period_key)?
+        .ok_or_else(|| format!("Dossier e-facture {period_key} introuvable"))?;
+    let period = Ca3Period {
+        period_key: existing.period_key,
+        period_from: existing.period_from,
+        period_to: existing.period_to,
+        due_date: existing.due_date,
+    };
+    let (checklist, summary, missing, diff) = build_einvoice_snapshot(conn, &period)?;
+    upsert_dossier_row(
+        conn, "einvoice", &period, &checklist, &summary, &missing, &diff, true,
+    )
+}
+
 fn next_monthly_vat_due(today: &str) -> String {
     let (y, m, d) = parse_ymd(today).unwrap_or((2026, 1, 1));
     if d <= 19 {
@@ -1252,6 +1524,38 @@ mod tests {
 
         // Loin avant clôture / AG / dépôt
         let early = ensure_closing_dossiers(&conn, "2026-06-01").unwrap();
+        assert!(early.is_empty());
+    }
+
+    #[test]
+    fn ensure_and_prepare_einvoice_on_demo() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("einvoice.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        // 2026-08-20 → due 01/09 → dans J−21
+        let ensured = ensure_einvoice_dossiers(&conn, "2026-08-20").unwrap();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0].kind, "einvoice");
+        assert_eq!(ensured[0].period_key, "einvoice-2026");
+        assert!(!ensured[0].checklist.is_empty());
+
+        let prepared = prepare_einvoice_dossier(&conn, "einvoice-2026").unwrap();
+        assert_eq!(prepared.status, "prepared");
+        assert!(prepared.baseline.is_some());
+        // Préparation → brouillons e-reporting + file local_ready
+        let drafts = einvoice::list_ereporting_batches(&conn).unwrap();
+        assert!(drafts.iter().any(|b| b.status == "draft"));
+        let queue_ready = prepared
+            .checklist
+            .iter()
+            .find(|c| c.code == "QUEUE_READY")
+            .unwrap();
+        assert!(queue_ready.ok);
+
+        // Avant J−N : due 01/09 depuis le 01/07 = 62 j > 21
+        let early = ensure_einvoice_dossiers(&conn, "2026-07-01").unwrap();
         assert!(early.is_empty());
     }
 }

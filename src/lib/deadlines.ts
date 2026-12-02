@@ -117,7 +117,7 @@ export function deadlinePrepareLabel(kind: DeadlineKind): string {
     case "dsn":
       return "Préparer DSN";
     case "einvoice":
-      return "Ouvrir e-facture";
+      return "Préparer e-facture";
     case "cloture":
       return "Checklist clôture";
     case "ag":
@@ -168,6 +168,17 @@ export function socialPeriodForDue(dueDate: string): Ca3PeriodInfo {
     periodKey: `${py}-${String(pm).padStart(2, "0")}`,
     periodFrom: `${py}-${String(pm).padStart(2, "0")}-01`,
     periodTo: `${py}-${String(pm).padStart(2, "0")}-${String(last).padStart(2, "0")}`,
+    dueDate,
+  };
+}
+
+/** Période e-facture : année civile de l’échéance réception (aligné Rust). */
+export function einvoicePeriodForDue(dueDate: string): Ca3PeriodInfo {
+  const y = Number(dueDate.slice(0, 4));
+  return {
+    periodKey: `einvoice-${y}`,
+    periodFrom: `${y}-01-01`,
+    periodTo: `${y}-12-31`,
     dueDate,
   };
 }

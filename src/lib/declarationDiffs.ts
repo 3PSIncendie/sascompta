@@ -8,7 +8,7 @@ import type {
 } from "./types";
 import type { DeadlineKind } from "./deadlines";
 
-export type DossierKind = "ca3" | "social" | "closing";
+export type DossierKind = "ca3" | "social" | "closing" | "einvoice";
 
 export function dossierKindLabel(kind: string): string {
   switch (kind) {
@@ -18,6 +18,8 @@ export function dossierKindLabel(kind: string): string {
       return "Social / DSN";
     case "closing":
       return "Clôture / greffe";
+    case "einvoice":
+      return "E-facture / PDP";
     default:
       return kind;
   }
@@ -31,6 +33,8 @@ export function dossierKindNav(kind: string): NavId {
       return "paie";
     case "closing":
       return "cloture";
+    case "einvoice":
+      return "einvoice";
     default:
       return "guide";
   }
@@ -49,6 +53,8 @@ export function dossierKindForDeadline(
     case "ag":
     case "depot":
       return "closing";
+    case "einvoice":
+      return "einvoice";
     default:
       return null;
   }
@@ -130,6 +136,16 @@ export function formatDeclarationDiff(
     const delta = num(diff, "deltaResultatCents");
     if (delta === null) return null;
     return `Diff clôture${vs} : Δ résultat ${formatEuros(delta)}`;
+  }
+
+  if (dossier.kind === "einvoice") {
+    const deltaReady = num(diff, "deltaOutboundReady");
+    const deltaDrafts = num(diff, "deltaEreportingDrafts");
+    if (deltaReady === null && deltaDrafts === null) return null;
+    const parts: string[] = [];
+    if (deltaReady !== null) parts.push(`Δ file prête ${deltaReady}`);
+    if (deltaDrafts !== null) parts.push(`Δ brouillons e-reporting ${deltaDrafts}`);
+    return `Diff e-facture${vs} : ${parts.join(" · ")}`;
   }
 
   return null;

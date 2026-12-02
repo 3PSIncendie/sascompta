@@ -5,6 +5,7 @@ import {
   closingPeriodForFy,
   deadlinePrepareLabel,
   deadlinePrepareNav,
+  einvoicePeriodForDue,
   formatDueLabel,
   nextMonthlyDsnDue,
   nextMonthlyVatDue,
@@ -82,7 +83,17 @@ describe("deadlinePrepareNav / label", () => {
   it("libellés CTA métier", () => {
     expect(deadlinePrepareLabel("tva")).toContain("CA3");
     expect(deadlinePrepareLabel("dsn")).toContain("DSN");
+    expect(deadlinePrepareLabel("einvoice")).toContain("e-facture");
     expect(deadlinePrepareLabel("cloture")).toContain("clôture");
+  });
+});
+
+describe("einvoicePeriodForDue", () => {
+  it("année civile de l’échéance réception", () => {
+    const p = einvoicePeriodForDue("2026-09-01");
+    expect(p.periodKey).toBe("einvoice-2026");
+    expect(p.periodFrom).toBe("2026-01-01");
+    expect(p.periodTo).toBe("2026-12-31");
   });
 });
 

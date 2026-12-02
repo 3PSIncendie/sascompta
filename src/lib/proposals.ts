@@ -134,6 +134,9 @@ export function acceptActionLabelFr(p: Proposal): string {
   if (p.type === "purge_non_comptable") {
     return "Purger non-comptable";
   }
+  if (p.type === "einvoice_queue") {
+    return "Préparer e-facture";
+  }
   if (p.domain === "import") {
     const docType =
       (typeof p.impact.docType === "string" && p.impact.docType) ||

@@ -223,6 +223,105 @@ pub fn list_queue(conn: &Connection) -> DbResult<Vec<EinvoiceQueueItem>> {
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
+/// Passe la file outbound `queued` → `local_ready` (prête pour stub PDP HITL).
+/// Aucun appel réseau — préparation dossier Phase C5 uniquement.
+pub fn mark_outbound_queue_local_ready(conn: &Connection) -> DbResult<i64> {
+    let now = now_iso();
+    let n = conn.execute(
+        "UPDATE einvoice_queue
+         SET lifecycle_status = 'local_ready',
+             summary = CASE
+               WHEN summary IS NULL OR trim(summary) = ''
+                 THEN 'local_ready — prêt stub PDP (HITL, pas d’envoi)'
+               WHEN summary LIKE '%local_ready%' THEN summary
+               ELSE summary || ' · local_ready (HITL stub)'
+             END,
+             updated_at = ?1
+         WHERE direction = 'outbound' AND lifecycle_status = 'queued'",
+        params![now],
+    )?;
+    Ok(n as i64)
+}
+
+fn count_ereporting_entries(
+    conn: &Connection,
+    period_from: &str,
+    period_to: &str,
+    kind: &str,
+) -> DbResult<i64> {
+    match kind {
+        "payments" => conn
+            .query_row(
+                "SELECT COUNT(*) FROM payment p
+                 WHERE p.paid_on >= ?1 AND p.paid_on <= ?2",
+                params![period_from, period_to],
+                |r| r.get(0),
+            )
+            .map_err(Into::into),
+        "b2c" | "international" => {
+            let invoices = list_invoices(conn)?;
+            let mut n = 0i64;
+            for inv in invoices {
+                if inv.issue_date.as_str() < period_from || inv.issue_date.as_str() > period_to {
+                    continue;
+                }
+                if matches!(inv.status.as_str(), "draft" | "cancelled") {
+                    continue;
+                }
+                let cat: String = conn
+                    .query_row(
+                        "SELECT reporting_category FROM invoice WHERE id = ?1",
+                        params![inv.id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or_else(|_| "b2b".into());
+                if cat == kind {
+                    n += 1;
+                }
+            }
+            Ok(n)
+        }
+        _ => Err("Type e-reporting invalide (b2c|international|payments)".into()),
+    }
+}
+
+/// Crée (ou réutilise) un lot e-reporting **brouillon** sans fichier ni dépôt.
+/// Idempotent sur (period_from, period_to, kind) pour status draft|exported.
+pub fn ensure_ereporting_draft(
+    conn: &Connection,
+    period_from: &str,
+    period_to: &str,
+    kind: &str,
+) -> DbResult<EreportingBatch> {
+    let kind = kind.trim();
+    if !matches!(kind, "b2c" | "international" | "payments") {
+        return Err("Type e-reporting invalide (b2c|international|payments)".into());
+    }
+    if let Some(existing) = list_ereporting_batches(conn)?
+        .into_iter()
+        .find(|b| {
+            b.period_from == period_from
+                && b.period_to == period_to
+                && b.kind == kind
+                && matches!(b.status.as_str(), "draft" | "exported")
+        })
+    {
+        return Ok(existing);
+    }
+    let count = count_ereporting_entries(conn, period_from, period_to, kind)?;
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO ereporting_batch(period_from, period_to, kind, status, payload_path, entry_count, created_at)
+         VALUES (?1, ?2, ?3, 'draft', NULL, ?4, ?5)",
+        params![period_from, period_to, kind, count, now],
+    )?;
+    let id = conn.last_insert_rowid();
+    list_ereporting_batches(conn)?
+        .into_iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| "Lot e-reporting brouillon introuvable".into())
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")

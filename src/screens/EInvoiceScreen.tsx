@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
+import { formatDeclarationDiff } from "../lib/declarationDiffs";
+import {
+  clearPrepareContext,
+  loadPrepareContext,
+} from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
 import {
   phaseLabel,
@@ -10,6 +15,7 @@ import {
   queueStatusLabel,
 } from "../modules/billing/einvoice";
 import type {
+  DeclarationDossier,
   EinvoicePartyProfile,
   EinvoiceQueueItem,
   EreportingBatch,
@@ -21,15 +27,19 @@ const PREVIEW =
   new URLSearchParams(window.location.search).has("preview");
 
 export function EInvoiceScreen() {
+  const prepared = loadPrepareContext("einvoice");
   const [profile, setProfile] = useState<EinvoicePartyProfile | null>(null);
   const [queue, setQueue] = useState<EinvoiceQueueItem[]>([]);
   const [batches, setBatches] = useState<EreportingBatch[]>([]);
+  const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reportKind, setReportKind] = useState("payments");
-  const [periodFrom, setPeriodFrom] = useState("2026-01-01");
-  const [periodTo, setPeriodTo] = useState("2026-12-31");
+  const [periodFrom, setPeriodFrom] = useState(
+    prepared?.periodFrom ?? "2026-01-01",
+  );
+  const [periodTo, setPeriodTo] = useState(prepared?.periodTo ?? "2026-12-31");
 
   async function refresh() {
     setError(null);
@@ -56,6 +66,68 @@ export function EInvoiceScreen() {
   useEffect(() => {
     void refresh();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function bootDossier() {
+      const ctx = loadPrepareContext("einvoice");
+      if (!ctx) return;
+      if (PREVIEW || !isTauriRuntime()) {
+        if (!cancelled) {
+          setDossier({
+            id: ctx.dossierId,
+            kind: "einvoice",
+            periodKey: ctx.periodKey,
+            periodFrom: ctx.periodFrom,
+            periodTo: ctx.periodTo,
+            dueDate: ctx.dueDate,
+            status: ctx.status,
+            checklist: [],
+            summary: {},
+            missing: [],
+            createdAt: "",
+            updatedAt: "",
+          });
+          setPeriodFrom(ctx.periodFrom);
+          setPeriodTo(ctx.periodTo);
+        }
+        return;
+      }
+      try {
+        const d =
+          ctx.dossierId > 0
+            ? await api.getDeclarationDossier(ctx.dossierId)
+            : await api.prepareEinvoiceDossier({
+                periodKey: ctx.periodKey,
+                dueDate: ctx.dueDate,
+              });
+        if (!cancelled) {
+          setDossier(d);
+          setPeriodFrom(d.periodFrom);
+          setPeriodTo(d.periodTo);
+        }
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    }
+    void bootDossier();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function refreshDossier() {
+    if (!dossier || PREVIEW || !isTauriRuntime()) return;
+    try {
+      const d = await api.refreshEinvoiceDossier(dossier.periodKey);
+      setDossier(d);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  const diffLabel = dossier ? formatDeclarationDiff(dossier) : null;
 
   async function onImport() {
     if (PREVIEW || !isTauriRuntime()) {
@@ -175,6 +247,60 @@ export function EInvoiceScreen() {
     >
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
+
+      {dossier && (
+        <section className="help-callout" aria-label="Dossier e-facture période">
+          <strong>
+            Dossier e-facture {dossier.periodKey}{" "}
+            <span className="muted">
+              ({dossier.periodFrom} → {dossier.periodTo}) · échéance{" "}
+              {dossier.dueDate} · {dossier.status}
+            </span>
+          </strong>
+          <p className="hint">
+            Préparé localement — file outbound local_ready + brouillons
+            e-reporting. Stub PDP / dépôt = HITL. Aucun envoi automatique.
+          </p>
+          <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
+            {dossier.checklist.map((it) => (
+              <li key={it.code} className={it.ok ? "ok" : "error"}>
+                {it.ok ? "✓" : "✗"} {it.label}
+                {it.detail ? ` — ${it.detail}` : ""}
+              </li>
+            ))}
+          </ul>
+          {dossier.missing.length > 0 && (
+            <p className="error" style={{ marginTop: "0.5rem" }}>
+              Points manquants :{" "}
+              {dossier.missing.map((m) => m.label).join(" · ")}
+            </p>
+          )}
+          {diffLabel && (
+            <p className="hint" style={{ marginTop: "0.5rem" }}>
+              {diffLabel}
+            </p>
+          )}
+          <div className="btn-row" style={{ marginTop: "0.5rem" }}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void refreshDossier()}
+            >
+              Rafraîchir le dossier
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                clearPrepareContext();
+                setDossier(null);
+              }}
+            >
+              Masquer le dossier
+            </button>
+          </div>
+        </section>
+      )}
 
       {profile ? (
         <section className="einvoice-profile-card">
