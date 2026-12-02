@@ -33,8 +33,8 @@ export function queueStatusLabel(status: string): string {
     validated: "Validé",
     queued: "En file",
     local_ready: "Prêt local",
-    sent: "Envoyé (stub)",
-    acked: "Ack stub",
+    sent: "Envoyé (outbox)",
+    acked: "Accepté",
     refused: "Refusé",
     error: "Erreur",
   };
@@ -58,6 +58,8 @@ export function previewEinvoiceProfile(): EinvoicePartyProfile {
     pdpApiBase: "https://example.invalid/pdp",
     pdpTechId: "TECH-DEMO",
     certificateRef: null,
+    pdpConnectorMode: "local_stub",
+    pdpOutboxDir: null,
   };
 }
 

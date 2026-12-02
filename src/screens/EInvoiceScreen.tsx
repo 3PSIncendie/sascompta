@@ -19,6 +19,7 @@ import type {
   EinvoicePartyProfile,
   EinvoiceQueueItem,
   EreportingBatch,
+  OrganismSendJournalEntry,
 } from "../lib/types";
 import { PageChrome } from "../components/PageChrome";
 
@@ -31,6 +32,7 @@ export function EInvoiceScreen() {
   const [profile, setProfile] = useState<EinvoicePartyProfile | null>(null);
   const [queue, setQueue] = useState<EinvoiceQueueItem[]>([]);
   const [batches, setBatches] = useState<EreportingBatch[]>([]);
+  const [journal, setJournal] = useState<OrganismSendJournalEntry[]>([]);
   const [dossier, setDossier] = useState<DeclarationDossier | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -47,17 +49,20 @@ export function EInvoiceScreen() {
       setProfile(previewEinvoiceProfile());
       setQueue(previewEinvoiceQueue());
       setBatches(previewEreportingBatches());
+      setJournal([]);
       return;
     }
     try {
-      const [p, q, b] = await Promise.all([
+      const [p, q, b, j] = await Promise.all([
         api.getEinvoiceProfile(),
         api.listEinvoiceQueue(),
         api.listEreportingBatches(),
+        api.listOrganismSendJournal("pdp"),
       ]);
       setProfile(p);
       setQueue(q);
       setBatches(b);
+      setJournal(j);
     } catch (e) {
       setError(String(e));
     }
@@ -154,28 +159,77 @@ export function EInvoiceScreen() {
     }
   }
 
-  async function onStubSubmit(id: number) {
+  async function onPdpSubmit(id: number) {
+    const mode = profile?.pdpConnectorMode || "local_stub";
+    const ok = window.confirm(
+      mode === "partner_outbox"
+        ? "Confirmer l’envoi HITL vers l’outbox partenaire PDP ? Aucun appel réseau — un paquet local sera écrit."
+        : "Confirmer la simulation PDP (local_stub) ? Aucun envoi réseau réel.",
+    );
+    if (!ok) return;
     if (PREVIEW || !isTauriRuntime()) {
       setQueue((prev) =>
         prev.map((q) =>
           q.id === id
             ? {
                 ...q,
-                lifecycleStatus: "acked",
+                lifecycleStatus: mode === "partner_outbox" ? "sent" : "acked",
                 attempts: q.attempts + 1,
-                summary: "STUB PDP ack (aperçu)",
+                summary:
+                  mode === "partner_outbox"
+                    ? "PDP partner_outbox (aperçu)"
+                    : "PDP local_stub ack (aperçu)",
               }
             : q,
         ),
       );
-      setStatus("Simulation PDP (aperçu) — aucun réseau.");
+      setStatus("Connecteur PDP (aperçu) — aucun réseau.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const item = await api.pdpStubSubmit(id);
-      setStatus(item.summary ?? "Stub PDP OK");
+      const item = await api.pdpSubmit({ queueId: id, hitlConfirmed: true });
+      setStatus(item.summary ?? "Soumission PDP enregistrée");
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPdpResult(id: number, outcome: "accepted" | "refused") {
+    const ok = window.confirm(
+      outcome === "accepted"
+        ? "Enregistrer l’acceptation partenaire PDP (HITL) ?"
+        : "Enregistrer le refus partenaire PDP (HITL) ?",
+    );
+    if (!ok) return;
+    if (PREVIEW || !isTauriRuntime()) {
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === id
+            ? {
+                ...q,
+                lifecycleStatus: outcome === "accepted" ? "acked" : "refused",
+                summary: `Résultat PDP ${outcome} (aperçu)`,
+              }
+            : q,
+        ),
+      );
+      setStatus(`Résultat PDP ${outcome} (aperçu).`);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const item = await api.pdpRecordResult({
+        queueId: id,
+        outcome,
+        hitlConfirmed: true,
+      });
+      setStatus(item.summary ?? "Résultat PDP enregistré");
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -228,8 +282,9 @@ export function EInvoiceScreen() {
           <div>
             <h1>E-facture</h1>
             <p className="muted">
-              Factur-X local (CII BASIC + PDF), file d’attente et stub PDP —
-              SasCompta n’est pas une PDP et n’envoie rien sur le réseau.
+              Factur-X local (CII BASIC + PDF) et connecteur PDP Phase D
+              (local_stub ou partner_outbox) — aucun HTTP ; envoi = confirmation
+              HITL.
             </p>
           </div>
           <div className="btn-row" style={{ marginTop: 0 }}>
@@ -259,7 +314,7 @@ export function EInvoiceScreen() {
           </strong>
           <p className="hint">
             Préparé localement — file outbound local_ready + brouillons
-            e-reporting. Stub PDP / dépôt = HITL. Aucun envoi automatique.
+            e-reporting. Connecteur PDP / dépôt = HITL. Aucun envoi automatique.
           </p>
           <ul className="deadline-list" style={{ marginTop: "0.5rem" }}>
             {dossier.checklist.map((it) => (
@@ -321,10 +376,11 @@ export function EInvoiceScreen() {
               </strong>
             </div>
             <div className="meta-item">
-              <span>PDP stub</span>
+              <span>Connecteur PDP</span>
               <strong>
-                {profile.pdpProvider || "non configuré"}{" "}
-                {profile.pdpTechId ? `(${profile.pdpTechId})` : ""}
+                {profile.pdpProvider || "non configuré"} ·{" "}
+                {profile.pdpConnectorMode || "local_stub"}
+                {profile.pdpTechId ? ` (${profile.pdpTechId})` : ""}
               </strong>
             </div>
             <div className="meta-item">
@@ -380,10 +436,29 @@ export function EInvoiceScreen() {
                         type="button"
                         className="ghost"
                         disabled={busy}
-                        onClick={() => void onStubSubmit(q.id)}
+                        onClick={() => void onPdpSubmit(q.id)}
                       >
-                        Stub PDP
+                        Envoyer PDP
                       </button>
+                    ) : q.lifecycleStatus === "sent" ? (
+                      <span className="btn-row">
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={busy}
+                          onClick={() => void onPdpResult(q.id, "accepted")}
+                        >
+                          Accepté
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={busy}
+                          onClick={() => void onPdpResult(q.id, "refused")}
+                        >
+                          Refusé
+                        </button>
+                      </span>
                     ) : (
                       <span className="muted">—</span>
                     )}
@@ -422,6 +497,48 @@ export function EInvoiceScreen() {
                   <td>{q.entryId ? `#${q.entryId}` : "—"}</td>
                   <td>{queueStatusLabel(q.lifecycleStatus)}</td>
                   <td className="small">{q.summary}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <h2 className="section-title">Journal envois PDP</h2>
+      <p className="muted small">
+        Audit trail L3 — chaque soumission / ack / refus HITL. Réutilisable pour
+        TVA et DSN (Phase D3/D4).
+      </p>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Id</th>
+              <th>Action</th>
+              <th>Réf.</th>
+              <th>Statut</th>
+              <th>HITL</th>
+              <th>Quand</th>
+            </tr>
+          </thead>
+          <tbody>
+            {journal.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="muted">
+                  Aucun envoi journalisé.
+                </td>
+              </tr>
+            ) : (
+              journal.slice(0, 30).map((j) => (
+                <tr key={j.id}>
+                  <td>#{j.id}</td>
+                  <td>{j.action}</td>
+                  <td>
+                    {j.refKind} #{j.refId}
+                  </td>
+                  <td>{j.status}</td>
+                  <td>{j.hitlConfirmed ? "oui" : "non"}</td>
+                  <td className="small">{j.createdAt}</td>
                 </tr>
               ))
             )}

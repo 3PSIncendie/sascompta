@@ -1,7 +1,8 @@
-//! Factur-X local (CII BASIC subset), file d’attente PDP stub, e-reporting brouillon.
+//! Factur-X local (CII BASIC subset), file d’attente PDP, e-reporting brouillon.
 //!
 //! MVP honnête : génération XML CII + PDF côte à côte (pas de PDF/A-3 hybrid embarqué),
-//! import best-effort, « envoi » PDP = simulation locale sans réseau.
+//! import best-effort. Connecteur PDP Phase D2 : modes `local_stub` (ack simulé) et
+//! `partner_outbox` (paquet fichier local pour partenaire) — **aucun HTTP**, HITL obligatoire.
 
 use super::billing::{export_invoice_pdf, get_invoice, list_invoices};
 use super::ledger;
@@ -72,6 +73,19 @@ pub fn migrate_einvoice(conn: &Connection) -> DbResult<()> {
             entry_count INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS organism_send_journal (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel TEXT NOT NULL CHECK (channel IN ('pdp','tva','dsn')),
+            action TEXT NOT NULL,
+            ref_kind TEXT NOT NULL,
+            ref_id INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            hitl_confirmed INTEGER NOT NULL DEFAULT 1 CHECK (hitl_confirmed IN (0, 1)),
+            provider TEXT,
+            detail_json TEXT,
+            created_at TEXT NOT NULL
+        );
         "#,
     )?;
     // reporting_category sur factures (best-effort)
@@ -83,6 +97,33 @@ pub fn migrate_einvoice(conn: &Connection) -> DbResult<()> {
     if !cols.iter().any(|c| c == "reporting_category") {
         conn.execute(
             "ALTER TABLE invoice ADD COLUMN reporting_category TEXT NOT NULL DEFAULT 'b2b'",
+            [],
+        )?;
+    }
+    ensure_pdp_connector_columns(conn)?;
+    Ok(())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> DbResult<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(cols)
+}
+
+fn ensure_pdp_connector_columns(conn: &Connection) -> DbResult<()> {
+    let cols = table_columns(conn, "einvoice_party_profile")?;
+    if !cols.iter().any(|c| c == "pdp_connector_mode") {
+        conn.execute(
+            "ALTER TABLE einvoice_party_profile ADD COLUMN pdp_connector_mode TEXT NOT NULL DEFAULT 'local_stub'",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "pdp_outbox_dir") {
+        conn.execute(
+            "ALTER TABLE einvoice_party_profile ADD COLUMN pdp_outbox_dir TEXT",
             [],
         )?;
     }
@@ -111,6 +152,13 @@ fn ensure_default_profile(conn: &Connection) -> DbResult<()> {
     Ok(())
 }
 
+fn normalize_pdp_mode(raw: Option<&str>) -> String {
+    match raw.map(str::trim).unwrap_or("") {
+        "partner_outbox" => "partner_outbox".into(),
+        _ => "local_stub".into(),
+    }
+}
+
 fn map_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<EinvoicePartyProfile> {
     Ok(EinvoicePartyProfile {
         organization_id: r.get(0)?,
@@ -128,15 +176,19 @@ fn map_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<EinvoicePartyProfile> 
         pdp_api_base: r.get(12)?,
         pdp_tech_id: r.get(13)?,
         certificate_ref: r.get(14)?,
+        pdp_connector_mode: normalize_pdp_mode(r.get::<_, Option<String>>(15)?.as_deref()),
+        pdp_outbox_dir: r.get(16)?,
     })
 }
 
 pub fn get_party_profile(conn: &Connection) -> DbResult<EinvoicePartyProfile> {
     ensure_default_profile(conn)?;
+    ensure_pdp_connector_columns(conn)?;
     conn.query_row(
         "SELECT organization_id, siret, siren, vat_number, legal_name, address_structured,
                 routing_scheme, routing_id, obligation_phase, obligation_receive_from,
-                obligation_emit_from, pdp_provider, pdp_api_base, pdp_tech_id, certificate_ref
+                obligation_emit_from, pdp_provider, pdp_api_base, pdp_tech_id, certificate_ref,
+                pdp_connector_mode, pdp_outbox_dir
          FROM einvoice_party_profile WHERE organization_id = 1",
         [],
         map_profile,
@@ -148,6 +200,7 @@ pub fn upsert_party_profile(
     conn: &Connection,
     input: &UpdateEinvoiceProfileInput,
 ) -> DbResult<EinvoicePartyProfile> {
+    ensure_pdp_connector_columns(conn)?;
     let phase = input.obligation_phase.trim();
     if !matches!(
         phase,
@@ -155,12 +208,27 @@ pub fn upsert_party_profile(
     ) {
         return Err("Phase d’obligation e-facture invalide".into());
     }
+    let mode = normalize_pdp_mode(input.pdp_connector_mode.as_deref());
+    if mode == "partner_outbox" {
+        let outbox = input
+            .pdp_outbox_dir
+            .as_deref()
+            .unwrap_or("")
+            .trim();
+        if outbox.is_empty() {
+            return Err(
+                "Mode partner_outbox : indiquez un dossier outbox local (aucun envoi réseau)"
+                    .into(),
+            );
+        }
+    }
     conn.execute(
         "INSERT INTO einvoice_party_profile(
             organization_id, siret, siren, vat_number, legal_name, address_structured,
             routing_scheme, routing_id, obligation_phase, obligation_receive_from,
-            obligation_emit_from, pdp_provider, pdp_api_base, pdp_tech_id, certificate_ref
-         ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            obligation_emit_from, pdp_provider, pdp_api_base, pdp_tech_id, certificate_ref,
+            pdp_connector_mode, pdp_outbox_dir
+         ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(organization_id) DO UPDATE SET
             siret = excluded.siret,
             siren = excluded.siren,
@@ -175,7 +243,9 @@ pub fn upsert_party_profile(
             pdp_provider = excluded.pdp_provider,
             pdp_api_base = excluded.pdp_api_base,
             pdp_tech_id = excluded.pdp_tech_id,
-            certificate_ref = excluded.certificate_ref",
+            certificate_ref = excluded.certificate_ref,
+            pdp_connector_mode = excluded.pdp_connector_mode,
+            pdp_outbox_dir = excluded.pdp_outbox_dir",
         params![
             input.siret,
             input.siren,
@@ -191,6 +261,8 @@ pub fn upsert_party_profile(
             input.pdp_api_base,
             input.pdp_tech_id,
             input.certificate_ref,
+            mode,
+            input.pdp_outbox_dir,
         ],
     )?;
     get_party_profile(conn)
@@ -559,20 +631,151 @@ pub fn export_facturx(
         .ok_or_else(|| "File e-facture introuvable".into())
 }
 
-/// Stub PDP : simule un envoi puis un ack local (aucun appel réseau).
+fn insert_organism_journal(
+    conn: &Connection,
+    channel: &str,
+    action: &str,
+    ref_kind: &str,
+    ref_id: i64,
+    status: &str,
+    hitl_confirmed: bool,
+    provider: Option<&str>,
+    detail: &serde_json::Value,
+) -> DbResult<i64> {
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO organism_send_journal(
+            channel, action, ref_kind, ref_id, status, hitl_confirmed, provider, detail_json, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            channel,
+            action,
+            ref_kind,
+            ref_id,
+            status,
+            if hitl_confirmed { 1 } else { 0 },
+            provider,
+            detail.to_string(),
+            now,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn map_journal(r: &rusqlite::Row<'_>) -> rusqlite::Result<OrganismSendJournalEntry> {
+    Ok(OrganismSendJournalEntry {
+        id: r.get(0)?,
+        channel: r.get(1)?,
+        action: r.get(2)?,
+        ref_kind: r.get(3)?,
+        ref_id: r.get(4)?,
+        status: r.get(5)?,
+        hitl_confirmed: r.get::<_, i64>(6)? != 0,
+        provider: r.get(7)?,
+        detail_json: r.get(8)?,
+        created_at: r.get(9)?,
+    })
+}
+
+pub fn list_organism_send_journal(
+    conn: &Connection,
+    channel: Option<&str>,
+) -> DbResult<Vec<OrganismSendJournalEntry>> {
+    ensure_pdp_connector_columns(conn)?;
+    if let Some(ch) = channel {
+        let mut stmt = conn.prepare(
+            "SELECT id, channel, action, ref_kind, ref_id, status, hitl_confirmed,
+                    provider, detail_json, created_at
+             FROM organism_send_journal
+             WHERE channel = ?1
+             ORDER BY id DESC
+             LIMIT 200",
+        )?;
+        let rows = stmt
+            .query_map(params![ch], map_journal)?
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(rows);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, channel, action, ref_kind, ref_id, status, hitl_confirmed,
+                provider, detail_json, created_at
+         FROM organism_send_journal
+         ORDER BY id DESC
+         LIMIT 200",
+    )?;
+    let rows = stmt
+        .query_map([], map_journal)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn write_partner_outbox_packet(
+    profile: &EinvoicePartyProfile,
+    item: &EinvoiceQueueItem,
+    now: &str,
+) -> DbResult<PathBuf> {
+    let outbox = profile
+        .pdp_outbox_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Mode partner_outbox : dossier outbox manquant (Ma SAS → e-facture)".to_string()
+        })?;
+    let dir = PathBuf::from(outbox);
+    fs::create_dir_all(&dir)?;
+    let packet_path = dir.join(format!("pdp-queue-{}.json", item.id));
+    let packet = serde_json::json!({
+        "schema": "sascompta.pdp.partner_outbox.v1",
+        "queueId": item.id,
+        "invoiceId": item.invoice_id,
+        "format": item.format,
+        "payloadPath": item.payload_path,
+        "provider": profile.pdp_provider,
+        "techId": profile.pdp_tech_id,
+        "apiBaseConfigured": profile.pdp_api_base,
+        "note": "Paquet local pour partenaire PDP — SasCompta n’appelle aucun endpoint réseau.",
+        "submittedAt": now,
+    });
+    fs::write(
+        &packet_path,
+        serde_json::to_string_pretty(&packet).map_err(|e| e.to_string())?,
+    )?;
+    Ok(packet_path)
+}
+
+/// Compat : ancien stub → submit HITL en mode profil (souvent `local_stub`).
 pub fn pdp_stub_submit(conn: &Connection, queue_id: i64) -> DbResult<EinvoiceQueueItem> {
+    pdp_submit(
+        conn,
+        &PdpSubmitInput {
+            queue_id,
+            hitl_confirmed: true,
+        },
+    )
+}
+
+/// Soumission PDP HITL : `local_stub` (ack simulé) ou `partner_outbox` (fichier local).
+/// Aucun appel HTTP. Exige `hitl_confirmed = true`.
+pub fn pdp_submit(conn: &Connection, input: &PdpSubmitInput) -> DbResult<EinvoiceQueueItem> {
+    if !input.hitl_confirmed {
+        return Err(
+            "Confirmation HITL requise — aucun envoi PDP automatique (Phase D)".into(),
+        );
+    }
     let profile = get_party_profile(conn)?;
     if profile.pdp_provider.as_deref().unwrap_or("").trim().is_empty() {
         return Err(
-            "Configurez un opérateur PDP (stub) dans Ma SAS avant simulation d’envoi".into(),
+            "Configurez un opérateur PDP dans Ma SAS avant envoi (connecteur)".into(),
         );
     }
+    let mode = normalize_pdp_mode(Some(&profile.pdp_connector_mode));
     let item = list_queue(conn)?
         .into_iter()
-        .find(|q| q.id == queue_id)
+        .find(|q| q.id == input.queue_id)
         .ok_or("Élément de file introuvable")?;
     if item.direction != "outbound" {
-        return Err("Seul un flux outbound peut être soumis au stub PDP".into());
+        return Err("Seul un flux outbound peut être soumis au connecteur PDP".into());
     }
     if !matches!(
         item.lifecycle_status.as_str(),
@@ -584,27 +787,183 @@ pub fn pdp_stub_submit(conn: &Connection, queue_id: i64) -> DbResult<EinvoiceQue
         )
         .into());
     }
+
     let now = now_iso();
     let attempts = item.attempts + 1;
-    let summary = format!(
-        "STUB PDP « {} » — ack local (aucune transmission réelle). TechId={}",
-        profile.pdp_provider.as_deref().unwrap_or("?"),
-        profile.pdp_tech_id.as_deref().unwrap_or("n/a")
-    );
+    let provider = profile.pdp_provider.clone();
+
+    // Étape 1 : marquer envoyé (journal)
+    let mut detail = serde_json::json!({
+        "mode": mode,
+        "queueId": item.id,
+        "invoiceId": item.invoice_id,
+        "payloadPath": item.payload_path,
+        "techId": profile.pdp_tech_id,
+    });
+    let (final_status, summary, invoice_status) = if mode == "partner_outbox" {
+        let packet_path = write_partner_outbox_packet(&profile, &item, &now)?;
+        detail["outboxPacket"] = serde_json::json!(packet_path.display().to_string());
+        (
+            "sent".to_string(),
+            format!(
+                "PDP partner_outbox « {} » — paquet local {} (HITL, pas de réseau). TechId={}",
+                provider.as_deref().unwrap_or("?"),
+                packet_path.display(),
+                profile.pdp_tech_id.as_deref().unwrap_or("n/a")
+            ),
+            "pdp_sent".to_string(),
+        )
+    } else {
+        (
+            "acked".to_string(),
+            format!(
+                "PDP local_stub « {} » — ack simulé (aucune transmission réelle). TechId={}",
+                provider.as_deref().unwrap_or("?"),
+                profile.pdp_tech_id.as_deref().unwrap_or("n/a")
+            ),
+            "stub_acked".to_string(),
+        )
+    };
+
     conn.execute(
-        "UPDATE einvoice_queue SET lifecycle_status = 'acked', attempts = ?1,
-            summary = ?2, last_error = NULL, updated_at = ?3 WHERE id = ?4",
-        params![attempts, summary, now, queue_id],
+        "UPDATE einvoice_queue SET lifecycle_status = ?1, attempts = ?2,
+            summary = ?3, last_error = NULL, updated_at = ?4 WHERE id = ?5",
+        params![final_status, attempts, summary, now, input.queue_id],
     )?;
     if let Some(inv_id) = item.invoice_id {
         conn.execute(
-            "UPDATE invoice SET einvoice_status = 'stub_acked', updated_at = ?1 WHERE id = ?2",
-            params![now, inv_id],
+            "UPDATE invoice SET einvoice_status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![invoice_status, now, inv_id],
         )?;
     }
+
+    insert_organism_journal(
+        conn,
+        "pdp",
+        "submit",
+        "einvoice_queue",
+        input.queue_id,
+        if mode == "partner_outbox" {
+            "sent"
+        } else {
+            "accepted"
+        },
+        true,
+        provider.as_deref(),
+        &detail,
+    )?;
+
+    if mode == "local_stub" {
+        // Journalise aussi le passage sent→accepted pour l’audit trail L3.
+        insert_organism_journal(
+            conn,
+            "pdp",
+            "ack_simulated",
+            "einvoice_queue",
+            input.queue_id,
+            "accepted",
+            true,
+            provider.as_deref(),
+            &serde_json::json!({
+                "mode": "local_stub",
+                "note": "Ack local immédiat — pas un accusé PDP réel"
+            }),
+        )?;
+    }
+
     list_queue(conn)?
         .into_iter()
-        .find(|q| q.id == queue_id)
+        .find(|q| q.id == input.queue_id)
+        .ok_or_else(|| "File e-facture introuvable".into())
+}
+
+/// Enregistre le résultat partenaire (accepté / refusé) — HITL, hors réseau.
+pub fn pdp_record_result(
+    conn: &Connection,
+    input: &PdpRecordResultInput,
+) -> DbResult<EinvoiceQueueItem> {
+    if !input.hitl_confirmed {
+        return Err("Confirmation HITL requise pour enregistrer le résultat PDP".into());
+    }
+    let outcome = input.outcome.trim();
+    let (lifecycle, invoice_status, journal_status, action) = match outcome {
+        "accepted" | "acked" => ("acked", "pdp_acked", "accepted", "partner_ack"),
+        "refused" | "rejected" => ("refused", "pdp_refused", "refused", "partner_refuse"),
+        _ => {
+            return Err(
+                "Résultat PDP invalide — utilisez accepted ou refused".into(),
+            )
+        }
+    };
+    let profile = get_party_profile(conn)?;
+    let item = list_queue(conn)?
+        .into_iter()
+        .find(|q| q.id == input.queue_id)
+        .ok_or("Élément de file introuvable")?;
+    if item.direction != "outbound" {
+        return Err("Seul un flux outbound accepte un résultat PDP".into());
+    }
+    if item.lifecycle_status != "sent" && item.lifecycle_status != "error" {
+        return Err(format!(
+            "Résultat PDP seulement depuis statut sent (actuel : {})",
+            item.lifecycle_status
+        )
+        .into());
+    }
+    let now = now_iso();
+    let note = input
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if lifecycle == "acked" {
+            "Résultat partenaire : accepté"
+        } else {
+            "Résultat partenaire : refusé"
+        });
+    let summary = format!(
+        "PDP « {} » — {note} (HITL, hors réseau)",
+        profile.pdp_provider.as_deref().unwrap_or("?")
+    );
+    conn.execute(
+        "UPDATE einvoice_queue SET lifecycle_status = ?1, summary = ?2,
+            last_error = ?3, updated_at = ?4 WHERE id = ?5",
+        params![
+            lifecycle,
+            summary,
+            if lifecycle == "refused" {
+                Some(note)
+            } else {
+                None
+            },
+            now,
+            input.queue_id
+        ],
+    )?;
+    if let Some(inv_id) = item.invoice_id {
+        conn.execute(
+            "UPDATE invoice SET einvoice_status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![invoice_status, now, inv_id],
+        )?;
+    }
+    insert_organism_journal(
+        conn,
+        "pdp",
+        action,
+        "einvoice_queue",
+        input.queue_id,
+        journal_status,
+        true,
+        profile.pdp_provider.as_deref(),
+        &serde_json::json!({
+            "outcome": outcome,
+            "note": note,
+            "mode": profile.pdp_connector_mode,
+        }),
+    )?;
+    list_queue(conn)?
+        .into_iter()
+        .find(|q| q.id == input.queue_id)
         .ok_or_else(|| "File e-facture introuvable".into())
 }
 
@@ -1077,7 +1436,8 @@ pub fn build_ereporting_batch(
 mod tests {
     use super::*;
     use crate::db::{create_demo_workspace, open_connection};
-    use crate::db::billing::{issue_invoice, list_invoices};
+    use crate::db::billing::{create_invoice, issue_invoice, list_invoices};
+    use crate::models::{CreateInvoiceInput, InvoiceLineInput};
     use tempfile::tempdir;
 
     #[test]
@@ -1108,6 +1468,8 @@ mod tests {
                 pdp_api_base: Some("https://example.invalid/pdp".into()),
                 pdp_tech_id: Some("TECH-DEMO".into()),
                 certificate_ref: None,
+                pdp_connector_mode: Some("local_stub".into()),
+                pdp_outbox_dir: None,
             },
         )
         .unwrap();
@@ -1124,9 +1486,21 @@ mod tests {
         assert_eq!(q.lifecycle_status, "queued");
         assert!(PathBuf::from(q.payload_path.as_ref().unwrap()).exists());
 
+        let denied = pdp_submit(
+            &conn,
+            &PdpSubmitInput {
+                queue_id: q.id,
+                hitl_confirmed: false,
+            },
+        );
+        assert!(denied.is_err());
+
         let submitted = pdp_stub_submit(&conn, q.id).unwrap();
         assert_eq!(submitted.lifecycle_status, "acked");
         assert!(submitted.attempts >= 1);
+        let journal = list_organism_send_journal(&conn, Some("pdp")).unwrap();
+        assert!(journal.len() >= 2);
+        assert!(journal.iter().any(|j| j.action == "submit"));
 
         // Réimporter le XML généré
         let xml_path = PathBuf::from(submitted.payload_path.unwrap());
@@ -1148,5 +1522,125 @@ mod tests {
         .unwrap();
         assert_eq!(batch.status, "exported");
         assert!(batch_path.exists());
+    }
+
+    #[test]
+    fn pdp_partner_outbox_hitl_accept_refuse() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ei-outbox.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        migrate_einvoice(&conn).unwrap();
+
+        let outbox = dir.path().join("pdp-outbox");
+        upsert_party_profile(
+            &conn,
+            &UpdateEinvoiceProfileInput {
+                siret: Some("12345678200002".into()),
+                siren: Some("123456782".into()),
+                vat_number: Some("FR123456782".into()),
+                legal_name: Some("Demo SAS".into()),
+                address_structured: Some("1 rue Test".into()),
+                routing_scheme: Some("SIRET".into()),
+                routing_id: Some("12345678200002".into()),
+                obligation_phase: "emit_all".into(),
+                obligation_receive_from: Some("2026-09-01".into()),
+                obligation_emit_from: Some("2027-01-01".into()),
+                pdp_provider: Some("PartnerPDP".into()),
+                pdp_api_base: Some("https://example.invalid/pdp".into()),
+                pdp_tech_id: Some("TECH-OUT".into()),
+                certificate_ref: None,
+                pdp_connector_mode: Some("partner_outbox".into()),
+                pdp_outbox_dir: Some(outbox.to_string_lossy().to_string()),
+            },
+        )
+        .unwrap();
+
+        let draft = list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .unwrap();
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let q = export_facturx(&conn, issued.id, &dir.path().join("fx")).unwrap();
+
+        let sent = pdp_submit(
+            &conn,
+            &PdpSubmitInput {
+                queue_id: q.id,
+                hitl_confirmed: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(sent.lifecycle_status, "sent");
+        let packet = outbox.join(format!("pdp-queue-{}.json", q.id));
+        assert!(packet.exists());
+
+        let accepted = pdp_record_result(
+            &conn,
+            &PdpRecordResultInput {
+                queue_id: q.id,
+                outcome: "accepted".into(),
+                hitl_confirmed: true,
+                note: Some("Ack partenaire démo".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(accepted.lifecycle_status, "acked");
+
+        // Seconde facture → chemin refus
+        let draft2 = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: issued.third_party_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-06-15".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "normale".into(),
+                notes: None,
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines: vec![InvoiceLineInput {
+                    label: "Prestation PDP refuse".into(),
+                    description: None,
+                    quantity_milli: 1000,
+                    unit: "u".into(),
+                    unit_price_cents: 5_000,
+                    ht_cents: 5_000,
+                    vat_rate_bp: 2000,
+                    vat_code: Some("T20C".into()),
+                    account_number: "706".into(),
+                    analytic_code: None,
+                }],
+            },
+        )
+        .unwrap();
+        let issued2 = issue_invoice(&conn, draft2.id).unwrap();
+        let q2 = export_facturx(&conn, issued2.id, &dir.path().join("fx2")).unwrap();
+        let sent2 = pdp_submit(
+            &conn,
+            &PdpSubmitInput {
+                queue_id: q2.id,
+                hitl_confirmed: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(sent2.lifecycle_status, "sent");
+        let refused = pdp_record_result(
+            &conn,
+            &PdpRecordResultInput {
+                queue_id: q2.id,
+                outcome: "refused".into(),
+                hitl_confirmed: true,
+                note: Some("SIRET destinataire inconnu".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(refused.lifecycle_status, "refused");
+        let journal = list_organism_send_journal(&conn, Some("pdp")).unwrap();
+        assert!(journal.iter().any(|j| j.status == "refused"));
     }
 }

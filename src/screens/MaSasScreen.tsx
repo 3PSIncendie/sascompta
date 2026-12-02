@@ -178,6 +178,8 @@ export function MaSasScreen({
   const [pdpProvider, setPdpProvider] = useState("");
   const [pdpApiBase, setPdpApiBase] = useState("");
   const [pdpTechId, setPdpTechId] = useState("");
+  const [pdpConnectorMode, setPdpConnectorMode] = useState("local_stub");
+  const [pdpOutboxDir, setPdpOutboxDir] = useState("");
   const [eiStatus, setEiStatus] = useState<string | null>(null);
   const [sequences, setSequences] = useState<DocumentSequenceInfo[]>([]);
   const [seqDrafts, setSeqDrafts] = useState<Record<string, string>>({});
@@ -357,6 +359,8 @@ export function MaSasScreen({
         setPdpProvider(p.pdpProvider ?? "");
         setPdpApiBase(p.pdpApiBase ?? "");
         setPdpTechId(p.pdpTechId ?? "");
+        setPdpConnectorMode(p.pdpConnectorMode || "local_stub");
+        setPdpOutboxDir(p.pdpOutboxDir ?? "");
         applySequences(previewDocumentSequences(fy.label));
         return;
       }
@@ -371,6 +375,8 @@ export function MaSasScreen({
         setPdpProvider(p.pdpProvider ?? "");
         setPdpApiBase(p.pdpApiBase ?? "");
         setPdpTechId(p.pdpTechId ?? "");
+        setPdpConnectorMode(p.pdpConnectorMode || "local_stub");
+        setPdpOutboxDir(p.pdpOutboxDir ?? "");
       } catch {
         /* profil optionnel */
       }
@@ -451,6 +457,8 @@ export function MaSasScreen({
               pdpProvider,
               pdpApiBase,
               pdpTechId,
+              pdpConnectorMode,
+              pdpOutboxDir: pdpOutboxDir.trim() || null,
             }
           : prev,
       );
@@ -473,9 +481,11 @@ export function MaSasScreen({
         pdpApiBase: pdpApiBase.trim() || null,
         pdpTechId: pdpTechId.trim() || null,
         certificateRef: null,
+        pdpConnectorMode,
+        pdpOutboxDir: pdpOutboxDir.trim() || null,
       });
       setEiProfile(p);
-      setEiStatus("Profil e-facture / PDP stub enregistré.");
+      setEiStatus("Profil e-facture / connecteur PDP enregistré.");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1184,15 +1194,36 @@ export function MaSasScreen({
             />
           </label>
           <label>
-            Opérateur PDP (stub)
+            Opérateur PDP
             <input
               value={pdpProvider}
               onChange={(e) => setPdpProvider(e.target.value)}
-              placeholder="Nom commercial stub"
+              placeholder="Nom commercial / partenaire"
             />
           </label>
           <label>
-            URL API PDP (non appelée)
+            Mode connecteur
+            <select
+              value={pdpConnectorMode}
+              onChange={(e) => setPdpConnectorMode(e.target.value)}
+            >
+              <option value="local_stub">local_stub (ack simulé)</option>
+              <option value="partner_outbox">
+                partner_outbox (paquet fichier)
+              </option>
+            </select>
+          </label>
+          <label>
+            Dossier outbox partenaire
+            <input
+              value={pdpOutboxDir}
+              onChange={(e) => setPdpOutboxDir(e.target.value)}
+              placeholder="/chemin/local/outbox"
+              disabled={pdpConnectorMode !== "partner_outbox"}
+            />
+          </label>
+          <label>
+            URL API PDP (référence, non appelée)
             <input
               value={pdpApiBase}
               onChange={(e) => setPdpApiBase(e.target.value)}

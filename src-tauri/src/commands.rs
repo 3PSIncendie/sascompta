@@ -1104,6 +1104,33 @@ pub fn pdp_stub_submit(
 }
 
 #[tauri::command]
+pub fn pdp_submit(
+    state: State<'_, AppState>,
+    input: PdpSubmitInput,
+) -> Result<EinvoiceQueueItem, String> {
+    db::with_conn(&state, |c| db::einvoice::pdp_submit(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn pdp_record_result(
+    state: State<'_, AppState>,
+    input: PdpRecordResultInput,
+) -> Result<EinvoiceQueueItem, String> {
+    db::with_conn(&state, |c| db::einvoice::pdp_record_result(c, &input)).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_organism_send_journal(
+    state: State<'_, AppState>,
+    channel: Option<String>,
+) -> Result<Vec<OrganismSendJournalEntry>, String> {
+    db::with_conn(&state, |c| {
+        db::einvoice::list_organism_send_journal(c, channel.as_deref())
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_ereporting_batches(
     state: State<'_, AppState>,
 ) -> Result<Vec<EreportingBatch>, String> {

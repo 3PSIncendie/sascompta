@@ -501,6 +501,9 @@ export interface EinvoicePartyProfile {
   pdpApiBase: string | null;
   pdpTechId: string | null;
   certificateRef: string | null;
+  /** `local_stub` | `partner_outbox` */
+  pdpConnectorMode: string;
+  pdpOutboxDir: string | null;
 }
 
 export interface UpdateEinvoiceProfileInput {
@@ -518,6 +521,33 @@ export interface UpdateEinvoiceProfileInput {
   pdpApiBase?: string | null;
   pdpTechId?: string | null;
   certificateRef?: string | null;
+  pdpConnectorMode?: string | null;
+  pdpOutboxDir?: string | null;
+}
+
+export interface PdpSubmitInput {
+  queueId: number;
+  hitlConfirmed: boolean;
+}
+
+export interface PdpRecordResultInput {
+  queueId: number;
+  outcome: "accepted" | "refused" | string;
+  hitlConfirmed: boolean;
+  note?: string | null;
+}
+
+export interface OrganismSendJournalEntry {
+  id: number;
+  channel: string;
+  action: string;
+  refKind: string;
+  refId: number;
+  status: string;
+  hitlConfirmed: boolean;
+  provider: string | null;
+  detailJson: string | null;
+  createdAt: string;
 }
 
 export interface DocumentSequenceInfo {
