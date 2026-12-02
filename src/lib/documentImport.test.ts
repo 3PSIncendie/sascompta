@@ -58,8 +58,8 @@ describe("documentImport registry", () => {
     expect(docTypeMeta("supplier_invoice").postingSupported).toBe(true);
     expect(docTypeMeta("customer_invoice").postingSupported).toBe(true);
     expect(docTypeMeta("customer_quote").postingSupported).toBe(false);
-    expect(docTypeMeta("customer_quote").createsQuote).toBe(true);
-    expect(confirmSupported(docTypeMeta("customer_quote"))).toBe(true);
+    expect(docTypeMeta("customer_quote").createsQuote).toBe(false);
+    expect(confirmSupported(docTypeMeta("customer_quote"))).toBe(false);
     expect(docTypeMeta("customer_order").postingSupported).toBe(false);
     expect(docTypeMeta("customer_order").createsOrder).toBe(true);
     expect(confirmSupported(docTypeMeta("customer_order"))).toBe(true);

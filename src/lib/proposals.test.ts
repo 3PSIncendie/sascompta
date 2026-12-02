@@ -96,7 +96,7 @@ describe("proposals helpers", () => {
           impact: { docType: "customer_quote" },
         }),
       ),
-    ).toBe("Confirmer → créer le devis");
+    ).toBe("Purger devis parasite");
     expect(
       acceptActionLabelFr(
         stub({ id: 3, domain: "billing", confidence: "high", type: "post_entry" }),

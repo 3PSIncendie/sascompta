@@ -1165,6 +1165,43 @@ pub fn delete_quote(conn: &Connection, id: i64) -> DbResult<()> {
     Ok(())
 }
 
+/// Purge HITL d’un devis **importé** (`source=import`) — jamais un devis natif.
+/// Détache les factures liées (`quote_id`) puis hard-delete (lignes en CASCADE).
+pub fn purge_imported_quote(conn: &Connection, id: i64) -> DbResult<()> {
+    let existing = get_quote_header(conn, id)?;
+    if existing.source != "import" {
+        return Err("Purge devis : réservée aux devis importés (pas les natifs SasCompta)".into());
+    }
+    conn.execute(
+        "UPDATE invoice SET quote_id = NULL WHERE quote_id = ?1",
+        params![id],
+    )?;
+    let n = conn.execute("DELETE FROM quote WHERE id = ?1 AND source = 'import'", params![id])?;
+    if n == 0 {
+        return Err("Devis importé introuvable".into());
+    }
+    Ok(())
+}
+
+/// Purge tous les devis `source=import` (orphelins ou restants) — natifs intacts.
+pub fn purge_all_imported_quotes(conn: &Connection) -> DbResult<usize> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM quote WHERE source = 'import'")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        let mut out = Vec::new();
+        for id in rows {
+            out.push(id?);
+        }
+        out
+    };
+    let mut n = 0usize;
+    for id in ids {
+        purge_imported_quote(conn, id)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 fn map_invoice_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Invoice> {
     Ok(Invoice {
         id: r.get(0)?,

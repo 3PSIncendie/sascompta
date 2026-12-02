@@ -217,7 +217,7 @@ export const HELP: Record<string, HelpTopic> = {
   importDocType: {
     term: "Type de document",
     plain:
-      "Ce que SasCompta croit reconnaître : facture fournisseur (ACH), facture client (VTE), devis client (Commercial), commande client (Commercial), note de frais / reçu (ACH ou OD), ticket de caisse (OD), relevé bancaire (BQ). Vous pouvez corriger le type avant de confirmer. Pour un avoir, gardez le type facture et cochez « Avoir ».",
+      "Ce que SasCompta croit reconnaître : facture fournisseur (ACH), facture client (VTE), commande client (Commercial), note de frais / reçu (ACH ou OD), ticket de caisse (OD), relevé bancaire (BQ). Un devis PDF est détecté mais non importable (création native Commercial → Devis). Vous pouvez corriger le type avant de confirmer. Pour un avoir, gardez le type facture et cochez « Avoir ».",
     example: "PDF « BC-2024-0088 » → Commande client → Commercial / Commandes",
   },
   importAvoir: {
@@ -229,7 +229,7 @@ export const HELP: Record<string, HelpTopic> = {
   importRevue: {
     term: "Revue avant écriture",
     plain:
-      "Étape obligatoire : vous vérifiez type, date, montants, tiers et lignes proposées. Rien n’est comptabilisé tant que vous n’avez pas confirmé. À la confirmation l’écriture est postée (Grand livre / TVA / FEC) ; le fichier reste en pièce jointe. Une facture client crée aussi une fiche dans Factures (numéro externe conservé) pour Encaisser. Un devis ou une commande crée une fiche dans Commercial (sans écriture).",
+      "Étape obligatoire : vous vérifiez type, date, montants, tiers et lignes proposées. Rien n’est comptabilisé tant que vous n’avez pas confirmé. À la confirmation l’écriture est postée (Grand livre / TVA / FEC) ; le fichier reste en pièce jointe. Une facture client crée aussi une fiche dans Factures (numéro externe conservé) pour Encaisser. Une commande crée une fiche dans Commercial (sans écriture). Les devis PDF externes ne s’importent plus : créez-les dans Commercial → Devis.",
   },
   affacturage: {
     term: "Affacturage",
@@ -246,7 +246,7 @@ export const HELP: Record<string, HelpTopic> = {
   dossierSurveille: {
     term: "Dossiers surveillés",
     plain:
-      "Un ou plusieurs dossiers de votre PC (par défaut Documents/SasCompta-import) surveillés en profondeur. Seuls les PDF/images de type reconnu (facture fournisseur ACH, facture client VTE, frais, relevé, ticket, devis/commande…) avec confiance suffisante sont enfilés pour revue — pas tous les PDF. Une pièce déjà importée (même contenu), filtrée, ou déjà supprimée / purgée par Hector n’est pas réenfilée. Hector peut recontrôler la file et proposer une purge non-comptable (HITL).",
+      "Un ou plusieurs dossiers de votre PC (par défaut Documents/SasCompta-import) surveillés en profondeur. Seuls les PDF/images de type reconnu (facture fournisseur ACH, facture client VTE, frais, relevé, ticket, commande…) avec confiance suffisante sont enfilés pour revue — pas tous les PDF, et pas les devis PDF (création native Commercial uniquement). Une pièce déjà importée (même contenu), filtrée, ou déjà supprimée / purgée par Hector n’est pas réenfilée. Hector peut recontrôler la file et proposer une purge non-comptable / devis parasites (HITL).",
     example: "Scans/2024/mars → seulement les factures reconnues en « En revue »",
   },
 };

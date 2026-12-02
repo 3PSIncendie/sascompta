@@ -210,11 +210,11 @@ export const DOC_TYPE_REGISTRY: DocTypeMeta[] = [
   },
   {
     id: "customer_quote",
-    label: "Devis client",
+    label: "Devis client (non importable)",
     shortHelp:
-      "Ancien devis PDF → fiche Commercial / Devis (numéro externe). Aucune écriture comptable.",
+      "Devis PDF externe : ne s’importe plus. Créez le devis dans Commercial → Devis. Purgez via Hector (anti-réimport).",
     postingSupported: false,
-    createsQuote: true,
+    createsQuote: false,
     defaultJournal: "DEV",
     defaultHtAccount: "706",
     defaultCounterpart: "411",

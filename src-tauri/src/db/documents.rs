@@ -56,8 +56,8 @@ pub fn posting_supported(doc_type: &str) -> bool {
     )
 }
 
-/// Élément comptable (Hector) : facture ACH/VTE, ticket, relevé, frais/reçu.
-/// Devis / commande = commercial (hors purge « non-comptable »).
+/// Éléments comptables (auto-ingest + hors purge Hector).
+/// Devis PDF externes ≠ natifs SasCompta : filtrés / purgés (prefs 2026-12-02).
 pub const ACCOUNTING_ELEMENT_TYPES: &[&str] = &[
     "supplier_invoice",
     "customer_invoice",
@@ -74,17 +74,28 @@ pub fn is_commercial_document(doc_type: &str) -> bool {
     matches!(doc_type, "customer_quote" | "customer_order")
 }
 
+/// Devis PDF externe (import) — jamais auto-ingest ; candidat purge Hector.
+/// Les devis **natifs** (`quote.source = native`) ne passent pas par Import.
+pub fn is_imported_quote_doc(doc_type: &str) -> bool {
+    doc_type == "customer_quote"
+}
+
 /// Pièce en revue à purger : bruit / PDF non comptable (≠ facture, ticket, relevé, frais).
-/// Les devis/commandes commerciaux restent ; les pièces `confirmed` ne sont jamais candidates.
+/// Les commandes commerciales restent ; les devis importés sont gérés à part
+/// via [`is_purge_candidate`].
 pub fn is_non_comptable_noise(doc_type: &str) -> bool {
     !is_accounting_element_type(doc_type) && !is_commercial_document(doc_type)
 }
 
-/// Types confirmables : écriture journal **ou** fiche commerciale (devis / commande).
+/// Candidats purge Hector : bruit non comptable **ou** devis PDF importé.
+pub fn is_purge_candidate(doc_type: &str) -> bool {
+    is_non_comptable_noise(doc_type) || is_imported_quote_doc(doc_type)
+}
+
+/// Types confirmables : écriture journal **ou** commande commerciale.
+/// Devis : uniquement création native dans Commercial — pas de confirm Import.
 pub fn confirm_supported(doc_type: &str) -> bool {
-    posting_supported(doc_type)
-        || doc_type == "customer_quote"
-        || doc_type == "customer_order"
+    posting_supported(doc_type) || doc_type == "customer_order"
 }
 
 pub fn default_journal_for(doc_type: &str) -> &'static str {
@@ -148,11 +159,13 @@ pub enum DocumentIngestPolicy {
 }
 
 /// Types reconnus (≠ unknown) avec confiance suffisante pour l’auto-ingest.
-/// Watch / compagnon : éléments comptables + documents commerciaux (devis/commande).
+/// Watch / compagnon : éléments comptables + commandes — **pas** les devis PDF
+/// (devis = création native SasCompta uniquement).
 pub fn is_auto_ingestible(doc_type: &str, confidence: f64) -> bool {
     doc_type != "unknown"
         && DOC_TYPES.contains(&doc_type)
         && !is_non_comptable_noise(doc_type)
+        && !is_imported_quote_doc(doc_type)
         && confidence >= AUTO_INGEST_MIN_CONFIDENCE
 }
 
@@ -2453,8 +2466,9 @@ pub fn discard_document_import_with_reason(
     Ok(())
 }
 
-/// Recontrôle Hector : candidats « non élément comptable » parmi les imports récents en revue.
+/// Recontrôle Hector : candidats « non élément comptable » + devis PDF importés.
 /// Optionnellement reclasse depuis `rawTextPreview` pour rattraper un bruit mal typé.
+/// Inclut aussi les `customer_quote` **confirmés** (fiche Commercial parasite).
 pub fn scan_non_comptable_imports(
     conn: &Connection,
     reclassify: bool,
@@ -2517,15 +2531,23 @@ pub fn scan_non_comptable_imports(
                 }
             }
         }
-        if is_non_comptable_noise(&doc.doc_type) {
+        if is_purge_candidate(&doc.doc_type) {
+            out.push(doc);
+        }
+    }
+    // Devis déjà confirmés via Import → toujours candidats (fichiers parasites).
+    let confirmed = list_document_imports(conn, Some("confirmed"))?;
+    for doc in confirmed {
+        if is_imported_quote_doc(&doc.doc_type) {
             out.push(doc);
         }
     }
     Ok(out)
 }
 
-/// Purge confirmée (HITL) : supprime les imports non comptables + exclusion anti-réimport.
-/// Ne touche jamais aux pièces `confirmed` ni aux types comptables / commerciaux.
+/// Purge confirmée (HITL) : imports non comptables + devis PDF importés + exclusion.
+/// Ne touche jamais aux types comptables ni aux commandes ; devis **natifs** (`quote`)
+/// hors Import restent intacts. Les `customer_quote` confirmés sont purgés (fiche + PDF).
 pub fn purge_non_comptable_imports(conn: &Connection, ids: &[i64]) -> DbResult<usize> {
     let mut n = 0usize;
     for &id in ids {
@@ -2534,15 +2556,37 @@ pub fn purge_non_comptable_imports(conn: &Connection, ids: &[i64]) -> DbResult<u
             Err(_) => continue,
         };
         if doc.status == "confirmed" {
+            if !is_imported_quote_doc(&doc.doc_type) {
+                continue;
+            }
+            // Supprimer la fiche Commercial importée (jamais native), puis le PDF import.
+            if let Some(qid) = doc.quote_id {
+                let _ = super::billing::purge_imported_quote(conn, qid);
+            }
+            // discard refuse confirmed → hard-delete + exclusion manuelle.
+            remember_exclusion(
+                conn,
+                doc.source_fingerprint.as_deref(),
+                doc.source_origin_path.as_deref(),
+                "auto_filter",
+                Some(doc.source_file_name.as_str()),
+            )?;
+            hard_delete_import_row(conn, &doc)?;
+            n += 1;
             continue;
         }
-        if !is_non_comptable_noise(&doc.doc_type) {
+        if !is_purge_candidate(&doc.doc_type) {
             continue;
         }
         discard_document_import_with_reason(conn, id, "auto_filter")?;
         n += 1;
     }
     Ok(n)
+}
+
+/// Purge tous les devis `source=import` orphelins (sans ligne Import liée) + natifs intacts.
+pub fn purge_orphan_imported_quotes(conn: &Connection) -> DbResult<usize> {
+    super::billing::purge_all_imported_quotes(conn)
 }
 
 fn ensure_party_for_confirm(
@@ -2899,100 +2943,6 @@ fn journal_for_expense_counterpart(counterpart: &str, fallback: &str) -> String 
     }
 }
 
-/// Confirmation d’un devis importé → fiche Commercial / Devis (pas d’écriture).
-fn confirm_customer_quote_import(
-    conn: &Connection,
-    id: i64,
-    doc: &DocumentImport,
-    input: &ConfirmDocumentImportInput,
-) -> DbResult<DocumentImport> {
-    let ht = input.ht_cents;
-    if ht <= 0 {
-        return Err("Montant HT invalide pour le devis".into());
-    }
-    let vat_mode = input.vat_mode.as_str();
-    if !matches!(
-        vat_mode,
-        "normale" | "sans" | "autoliquidation_chantier"
-    ) {
-        return Err("Régime TVA invalide pour un devis client".into());
-    }
-    let rate = input.rate_bp.max(0);
-    let vat_code = if input.vat_code.trim().is_empty() {
-        "T20C".to_string()
-    } else {
-        input.vat_code.trim().to_string()
-    };
-    tax::ensure_vat_code(conn, &vat_code)?;
-    let ht_account = if input.ht_account.trim().is_empty() {
-        "706".to_string()
-    } else {
-        input.ht_account.trim().to_string()
-    };
-    let (tp_id, _) = ensure_party_for_confirm(conn, input, "customer", true)?
-        .ok_or_else(|| "Client requis".to_string())?;
-    let quote_vat = if vat_mode == "normale" {
-        input
-            .vat_cents
-            .filter(|v| *v >= 0)
-            .unwrap_or_else(|| compute_vat_cents(ht, rate))
-    } else {
-        0
-    };
-    let label = if input.label.trim().is_empty() {
-        let piece = input.piece_ref.trim().to_string().if_empty("devis");
-        format!("Import {piece}")
-    } else {
-        input.label.trim().to_string()
-    };
-
-    let tx = conn.unchecked_transaction()?;
-    let quote = billing::create_imported_quote(
-        &tx,
-        id,
-        tp_id,
-        &input.entry_date,
-        &input.piece_ref,
-        &label,
-        ht,
-        quote_vat,
-        rate,
-        vat_mode,
-        &vat_code,
-        &ht_account,
-        Some(doc.stored_path.as_str()),
-    )?;
-
-    let mut extraction = doc.extraction.clone();
-    if let Some(obj) = extraction.as_object_mut() {
-        obj.insert("confirmedDocType".into(), json!("customer_quote"));
-        obj.insert("confirmedHtCents".into(), json!(ht));
-        obj.insert("confirmedVatMode".into(), json!(vat_mode));
-        obj.insert("confirmedQuoteId".into(), json!(quote.id));
-        obj.insert("confirmedQuoteNumber".into(), json!(quote.number.clone()));
-    }
-    let now = now_iso();
-    let updated = tx.execute(
-        "UPDATE document_import SET
-            doc_type = 'customer_quote',
-            extraction_json = ?1,
-            status = 'confirmed',
-            quote_id = ?2,
-            confirmed_at = ?3
-         WHERE id = ?4 AND status = 'pending_review' AND quote_id IS NULL AND entry_id IS NULL",
-        params![extraction.to_string(), quote.id, now, id],
-    )?;
-    if updated != 1 {
-        return Err(
-            "Confirmation concurrente ou état incohérent — aucun devis en double n'a été créé"
-                .into(),
-        );
-    }
-    tx.commit()?;
-    get_document_import(conn, id)
-}
-
-
 /// Confirmation d’une commande importée → fiche Commercial / Commandes (pas d’écriture).
 fn confirm_customer_order_import(
     conn: &Connection,
@@ -3129,6 +3079,14 @@ pub fn confirm_document_import(
     if !DOC_TYPES.contains(&doc_type.as_str()) {
         return Err("Type de document invalide".into());
     }
+    // Devis PDF externes : refus explicite (création native Commercial uniquement).
+    if is_imported_quote_doc(&doc_type) {
+        return Err(
+            "Les devis ne s’importent plus : créez-les dans Commercial → Devis (SasCompta). \
+             Purgez ce PDF via Hector pour anti-réimport."
+                .into(),
+        );
+    }
     if !confirm_supported(&doc_type) {
         return Err(
             "Précisez le type de document (inconnu ne crée pas d’écriture ni de fiche commerciale)."
@@ -3145,9 +3103,6 @@ pub fn confirm_document_import(
     }
     if chrono::NaiveDate::parse_from_str(entry_date, "%Y-%m-%d").is_err() {
         return Err("Date facture / pièce invalide (attendu AAAA-MM-JJ)".into());
-    }
-    if doc_type == "customer_quote" {
-        return confirm_customer_quote_import(conn, id, &doc, input);
     }
     if doc_type == "customer_order" {
         return confirm_customer_order_import(conn, id, &doc, input);
@@ -4078,7 +4033,11 @@ Total TTC                 120,00
         assert!(!is_auto_ingestible("supplier_invoice", 0.2));
         assert!(is_auto_ingestible("supplier_invoice", 0.45));
         assert!(is_auto_ingestible("customer_invoice", 0.8));
-        assert!(is_auto_ingestible("customer_quote", 0.5));
+        assert!(
+            !is_auto_ingestible("customer_quote", 0.5),
+            "devis PDF : pas d’auto-ingest (natifs SasCompta seulement)"
+        );
+        assert!(is_auto_ingestible("customer_order", 0.5));
         assert!(!is_auto_ingestible("unknown", 0.99));
         assert!(is_accounting_element_type("supplier_invoice"));
         assert!(is_accounting_element_type("ticket"));
@@ -4086,6 +4045,12 @@ Total TTC                 120,00
         assert!(is_non_comptable_noise("unknown"));
         assert!(!is_non_comptable_noise("expense_receipt"));
         assert!(!is_non_comptable_noise("customer_order"));
+        assert!(!is_non_comptable_noise("customer_quote"));
+        assert!(is_purge_candidate("unknown"));
+        assert!(is_purge_candidate("customer_quote"));
+        assert!(!is_purge_candidate("customer_order"));
+        assert!(!confirm_supported("customer_quote"));
+        assert!(confirm_supported("customer_order"));
         assert_eq!(
             doc_type_fr_label("supplier_invoice"),
             "facture fournisseur (ACH)"
@@ -4114,22 +4079,73 @@ Total TTC                 120,00
         )
         .unwrap();
 
+        let devis = dir.path().join("devis-parasite.pdf");
+        write_simple_pdf(
+            &devis,
+            "DEVIS N° D-2024-0099\nProposition commerciale\nTotal HT 1 200,00\nTotal TTC 1 440,00",
+        );
+        let devis_doc = analyze_document(&conn, Path::new(&info.path), &devis).unwrap();
+        conn.execute(
+            "UPDATE document_import SET doc_type = 'customer_quote', confidence = 0.9 WHERE id = ?1",
+            params![devis_doc.id],
+        )
+        .unwrap();
+
         let ok = dir.path().join("fa-ok.pdf");
         write_simple_pdf(&ok, sample_invoice_text());
         let ok_doc = analyze_document(&conn, Path::new(&info.path), &ok).unwrap();
 
         let scanned = scan_non_comptable_imports(&conn, false).unwrap();
         assert!(scanned.iter().any(|d| d.id == noise_doc.id));
+        assert!(scanned.iter().any(|d| d.id == devis_doc.id));
         assert!(!scanned.iter().any(|d| d.id == ok_doc.id));
 
-        let n = purge_non_comptable_imports(&conn, &[noise_doc.id, ok_doc.id]).unwrap();
-        assert_eq!(n, 1);
+        let n = purge_non_comptable_imports(
+            &conn,
+            &[noise_doc.id, devis_doc.id, ok_doc.id],
+        )
+        .unwrap();
+        assert_eq!(n, 2);
         assert!(get_document_import(&conn, ok_doc.id).is_ok());
         assert!(get_document_import(&conn, noise_doc.id).is_err());
+        assert!(get_document_import(&conn, devis_doc.id).is_err());
         let fp = noise_doc.source_fingerprint.clone().unwrap();
         assert!(is_excluded(&conn, Some(&fp), None).unwrap());
+        let devis_fp = devis_doc.source_fingerprint.clone().unwrap();
+        assert!(is_excluded(&conn, Some(&devis_fp), None).unwrap());
         let err = analyze_document_auto(&conn, Path::new(&info.path), &noise, None).unwrap_err();
         assert!(err.to_string().contains("exclu"));
+        let err_devis =
+            analyze_document_auto(&conn, Path::new(&info.path), &devis, None).unwrap_err();
+        assert!(
+            err_devis.to_string().contains("exclu")
+                || err_devis.to_string().contains("ignoré")
+                || err_devis.to_string().contains("devis"),
+            "{err_devis}"
+        );
+    }
+
+    #[test]
+    fn auto_ingest_rejects_customer_quote_with_exclusion() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) =
+            db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let devis = dir.path().join("devis-watch.pdf");
+        write_simple_pdf(
+            &devis,
+            "DEVIS N° D-2025-0001\nProposition commerciale\nTotal HT 500,00\nTVA 100,00\nTotal TTC 600,00",
+        );
+        let err = analyze_document_auto(&conn, Path::new(&info.path), &devis, None).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ignoré") || msg.contains("devis"),
+            "{msg}"
+        );
+        let pending = list_document_imports(&conn, Some("pending_review")).unwrap();
+        assert!(pending.iter().all(|d| d.doc_type != "customer_quote"));
     }
 
     #[test]
@@ -4559,7 +4575,7 @@ Merci de votre confiance"#;
     }
 
     #[test]
-    fn confirm_customer_quote_creates_commercial_devis_without_entry() {
+    fn confirm_customer_quote_is_rejected_native_only() {
         let dir = tempdir().unwrap();
         let ws = dir.path().join("demo.sascompta");
         let info = db::create_demo_workspace(&ws).unwrap();
@@ -4580,7 +4596,7 @@ Merci de votre confiance"#;
         .unwrap();
         assert_eq!(doc.doc_type, "customer_quote");
 
-        let confirmed = confirm_document_import(
+        let err = confirm_document_import(
             &conn,
             doc.id,
             &ConfirmDocumentImportInput {
@@ -4604,67 +4620,90 @@ Merci de votre confiance"#;
                 is_credit_note: false,
             },
         )
-        .unwrap();
-        assert_eq!(confirmed.status, "confirmed");
-        assert!(confirmed.entry_id.is_none());
-        assert!(confirmed.invoice_id.is_none());
-        let qid = confirmed.quote_id.expect("devis Commercial lié");
-        let q = billing::get_quote(&conn, qid).unwrap();
-        assert_eq!(q.source, "import");
-        assert_eq!(q.status, "sent");
-        assert_eq!(q.number, "D-LEG-42");
-        assert_eq!(q.document_import_id, Some(confirmed.id));
-        assert_eq!(q.ht_cents, 10_000);
-        assert_eq!(q.vat_cents, 2_000);
-        assert_eq!(q.ttc_cents, 12_000);
-        assert!(!q.lines.is_empty());
-
-        // Re-confirmation refusée ; même empreinte renvoie l’existant.
-        let err = confirm_document_import(
-            &conn,
-            confirmed.id,
-            &ConfirmDocumentImportInput {
-                doc_type: "customer_quote".into(),
-                entry_date: "2024-06-01".into(),
-                piece_ref: "D-LEG-42".into(),
-                label: "Import D-LEG-42".into(),
-                journal_code: "DEV".into(),
-                ht_cents: 10_000,
-                vat_cents: Some(2_000),
-                rate_bp: 2000,
-                vat_mode: "normale".into(),
-                vat_code: "T20C".into(),
-                ht_account: "706".into(),
-                counterpart_account: Some("411".into()),
-                bank_direction: None,
-                third_party_id: None,
-                create_supplier_name: Some("ACME SAS".into()),
-                create_supplier_code: Some("C910".into()),
-                create_supplier_siret: None,
-                is_credit_note: false,
-            },
-        )
         .unwrap_err();
-        assert!(err.to_string().contains("revue") || err.to_string().contains("déjà"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ne s’importent plus") || msg.contains("Commercial"),
+            "{msg}"
+        );
+        assert!(get_document_import(&conn, doc.id).unwrap().quote_id.is_none());
+        assert!(billing::list_quotes(&conn)
+            .unwrap()
+            .iter()
+            .all(|q| q.source != "import"));
+    }
 
-        let again = analyze_document_idempotent(
+    #[test]
+    fn hector_purge_confirmed_imported_quote_keeps_native() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let native_before = billing::list_quotes(&conn)
+            .unwrap()
+            .into_iter()
+            .filter(|q| q.source == "native")
+            .count();
+
+        let pdf = dir.path().join("legacy-devis.pdf");
+        write_simple_pdf(
+            &pdf,
+            "DEVIS N° D-IMP-99\nProposition commerciale\nTotal HT 100,00",
+        );
+        let doc = analyze_document_with_hint(
             &conn,
             Path::new(&info.path),
             &pdf,
             Some("customer_quote"),
-            true,
-            DocumentIngestPolicy::Manual,
         )
         .unwrap();
-        assert_eq!(again.id, confirmed.id);
-        assert_eq!(again.quote_id, Some(qid));
-        let imported: Vec<_> = billing::list_quotes(&conn)
+        // Simule un ancien confirm (bridge) encore en base.
+        let tp_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE kind = 'customer' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let quote = billing::create_imported_quote(
+            &conn,
+            doc.id,
+            tp_id,
+            "2024-06-01",
+            "D-IMP-99",
+            "Import parasite",
+            10_000,
+            2_000,
+            2000,
+            "normale",
+            "T20C",
+            "706",
+            Some(doc.stored_path.as_str()),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE document_import SET status = 'confirmed', quote_id = ?1, confirmed_at = ?2,
+             doc_type = 'customer_quote' WHERE id = ?3",
+            params![quote.id, now_iso(), doc.id],
+        )
+        .unwrap();
+
+        let scanned = scan_non_comptable_imports(&conn, false).unwrap();
+        assert!(scanned.iter().any(|d| d.id == doc.id && d.status == "confirmed"));
+
+        let n = purge_non_comptable_imports(&conn, &[doc.id]).unwrap();
+        assert_eq!(n, 1);
+        assert!(get_document_import(&conn, doc.id).is_err());
+        assert!(billing::get_quote(&conn, quote.id).is_err());
+        let native_after = billing::list_quotes(&conn)
             .unwrap()
             .into_iter()
-            .filter(|q| q.source == "import" && q.document_import_id == Some(confirmed.id))
-            .collect();
-        assert_eq!(imported.len(), 1);
-        assert_eq!(imported[0].id, qid);
+            .filter(|q| q.source == "native")
+            .count();
+        assert_eq!(native_after, native_before);
+        let fp = doc.source_fingerprint.clone().unwrap();
+        assert!(is_excluded(&conn, Some(&fp), None).unwrap());
     }
 
     #[test]

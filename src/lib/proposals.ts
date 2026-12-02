@@ -142,7 +142,7 @@ export function acceptActionLabelFr(p: Proposal): string {
       (typeof p.impact.docType === "string" && p.impact.docType) ||
       (typeof p.payload.docType === "string" && p.payload.docType) ||
       "";
-    if (docType === "customer_quote") return "Confirmer → créer le devis";
+    if (docType === "customer_quote") return "Purger devis parasite";
     if (docType === "customer_order") return "Confirmer → créer la commande";
     const journal =
       (typeof p.impact.journalCode === "string" && p.impact.journalCode) ||
