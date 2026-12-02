@@ -9,6 +9,8 @@ import {
   formatDueLabel,
   isAcomptePeriodForDue,
   liasseDueForFyEnd,
+  nextCfeDue,
+  nextCvaeDue,
   nextIsAcompteDue,
   nextMonthlyDsnDue,
   nextMonthlyVatDue,
@@ -57,6 +59,15 @@ describe("nextIsAcompteDue / liasse", () => {
   });
 });
 
+describe("CFE / CVAE calendar", () => {
+  it("CFE 15/12 et CVAE acomptes / solde", () => {
+    expect(nextCfeDue("2026-11-01")).toBe("2026-12-15");
+    expect(nextCfeDue("2026-12-16")).toBe("2027-12-15");
+    expect(nextCvaeDue("2026-05-20")).toBe("2026-06-15");
+    expect(nextCvaeDue("2026-04-01")).toBe("2026-05-15");
+  });
+});
+
 describe("buildDeadlines", () => {
   it("inclut TVA, DSN, clôture, AG, dépôt, e-facture, IS et liasse", () => {
     const items = buildDeadlines({
@@ -71,6 +82,20 @@ describe("buildDeadlines", () => {
     expect(items.find((i) => i.kind === "dsn")?.dueDate).toBe("2026-05-05");
     expect(items.find((i) => i.kind === "is")?.dueDate).toBe("2026-06-15");
     expect(items.find((i) => i.kind === "liasse")?.dueDate).toBe("2027-05-15");
+    expect(items.find((i) => i.kind === "cfe")).toBeUndefined();
+    expect(items.find((i) => i.kind === "cvae")).toBeUndefined();
+  });
+
+  it("ajoute CFE/CVAE seulement si params société", () => {
+    const items = buildDeadlines({
+      today: "2026-12-01",
+      fiscalYearEnd: "2026-12-31",
+      vatRegime: "reel_mensuel",
+      cfeEnabled: true,
+      cvaeEnabled: true,
+    });
+    expect(items.find((i) => i.kind === "cfe")?.dueDate).toBe("2026-12-15");
+    expect(items.find((i) => i.kind === "cvae")).toBeTruthy();
   });
 
   it("signale les urgences", () => {
@@ -94,8 +119,12 @@ describe("deadlinePrepareNav / label", () => {
     expect(deadlinePrepareNav("einvoice")).toBe("einvoice");
     expect(deadlinePrepareNav("is")).toBe("tva");
     expect(deadlinePrepareNav("liasse")).toBe("tva");
+    expect(deadlinePrepareNav("cfe")).toBe("tva");
+    expect(deadlinePrepareNav("cvae")).toBe("tva");
     expect(deadlinePrepareLabel("is")).toBe("Préparer IS");
     expect(deadlinePrepareLabel("liasse")).toBe("Préparer liasse");
+    expect(deadlinePrepareLabel("cfe")).toBe("Préparer CFE");
+    expect(deadlinePrepareLabel("cvae")).toBe("Préparer CVAE");
   });
 
   it("libellés CTA métier", () => {

@@ -97,6 +97,8 @@ describe("collectMissingPieces / match", () => {
     expect(dossierKindForDeadline("einvoice")).toBe("einvoice");
     expect(dossierKindForDeadline("is")).toBe("is");
     expect(dossierKindForDeadline("liasse")).toBe("liasse");
+    expect(dossierKindForDeadline("cfe")).toBe("cfe");
+    expect(dossierKindForDeadline("cvae")).toBe("cvae");
 
     const dossiers = previewDeclarationDossiers();
     const hit = matchDossierForDeadline(dossiers, "tva", "2026-12-19");

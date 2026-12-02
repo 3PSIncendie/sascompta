@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 30;
+pub const SCHEMA_VERSION: i32 = 31;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -193,6 +193,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     migrate_organization_siret(conn)?;
     migrate_organization_contact_bank(conn)?;
     migrate_organization_invoice_billing_notes(conn)?;
+    migrate_organization_cfe_cvae(conn)?;
     billing::migrate_billing(conn)?;
     hr::migrate_hr(conn)?;
     einvoice::migrate_einvoice(conn)?;
@@ -231,6 +232,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v16 = backfill Factures pour customer_invoice confirmés avant #52 (sans invoice_id)
     // v17 = organization.email / iban / bic (PDF devis/facture calque 3PSI)
     // v18 = note permanente conditions de facturation (organization.invoice_billing_notes)
+    // v31 = organization.cfe_enabled / cvae_enabled (Phase E3 calendrier fiscal)
     // v19 = devis client importé → fiche Commercial / Devis + liens import↔quote
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
     // v21 = réouverture de tous les exercices (import 2026 / stance « tous ouverts »)
@@ -300,6 +302,28 @@ fn migrate_organization_invoice_billing_notes(conn: &Connection) -> DbResult<()>
     if !cols.iter().any(|c| c == "invoice_billing_notes") {
         conn.execute(
             "ALTER TABLE organization ADD COLUMN invoice_billing_notes TEXT",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Phase E3 — activation CFE / CVAE (calendrier + dossiers si paramétrés).
+fn migrate_organization_cfe_cvae(conn: &Connection) -> DbResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(organization)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    if !cols.iter().any(|c| c == "cfe_enabled") {
+        conn.execute(
+            "ALTER TABLE organization ADD COLUMN cfe_enabled INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "cvae_enabled") {
+        conn.execute(
+            "ALTER TABLE organization ADD COLUMN cvae_enabled INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -480,13 +504,16 @@ fn map_organization(r: &rusqlite::Row<'_>) -> rusqlite::Result<Organization> {
         iban: r.get(9)?,
         bic: r.get(10)?,
         invoice_billing_notes: r.get(11)?,
+        cfe_enabled: r.get::<_, i64>(12).unwrap_or(0) != 0,
+        cvae_enabled: r.get::<_, i64>(13).unwrap_or(0) != 0,
     })
 }
 
 pub fn load_organization(conn: &Connection) -> DbResult<Organization> {
     conn.query_row(
         "SELECT id, name, siren, siret, legal_form, vat_regime, address, capital_cents,
-                email, iban, bic, invoice_billing_notes
+                email, iban, bic, invoice_billing_notes,
+                COALESCE(cfe_enabled, 0), COALESCE(cvae_enabled, 0)
          FROM organization WHERE id = 1",
         [],
         map_organization,
@@ -652,7 +679,9 @@ pub fn update_organization(
             capital_cents = ?7,
             email = ?8,
             iban = ?9,
-            bic = ?10
+            bic = ?10,
+            cfe_enabled = ?11,
+            cvae_enabled = ?12
          WHERE id = 1",
         params![
             name,
@@ -665,6 +694,8 @@ pub fn update_organization(
             email,
             iban.as_ref().map(|s| s.to_uppercase()),
             bic.as_ref().map(|s| s.to_uppercase()),
+            if input.cfe_enabled { 1i64 } else { 0i64 },
+            if input.cvae_enabled { 1i64 } else { 0i64 },
         ],
     )?;
 
@@ -813,10 +844,14 @@ mod tests {
                 fiscal_year_label: "2026".into(),
                 start_date: "2026-01-01".into(),
                 end_date: "2026-12-31".into(),
+                cfe_enabled: true,
+                cvae_enabled: false,
             },
         )
         .unwrap();
         assert_eq!(updated.organization.name, "Atelier Lumière SAS");
+        assert!(updated.organization.cfe_enabled);
+        assert!(!updated.organization.cvae_enabled);
         assert_eq!(
             updated.organization.siret.as_deref(),
             Some("12345678200002")
@@ -864,9 +899,13 @@ mod tests {
                 fiscal_year_label: "2026".into(),
                 start_date: "2026-01-01".into(),
                 end_date: "2026-12-31".into(),
+                cfe_enabled: true,
+                cvae_enabled: true,
             },
         )
         .unwrap();
+        assert!(kept.organization.cfe_enabled);
+        assert!(kept.organization.cvae_enabled);
         assert_eq!(
             kept.organization.invoice_billing_notes.as_deref(),
             Some("Paiement à 45 jours fin de mois.")
@@ -898,6 +937,8 @@ mod tests {
                 fiscal_year_label: "2026".into(),
                 start_date: "2026-01-01".into(),
                 end_date: "2026-12-31".into(),
+                cfe_enabled: false,
+                cvae_enabled: false,
             },
         );
         assert!(bad.is_err());

@@ -7,6 +7,8 @@ import {
   deadlinePrepareNav,
   einvoicePeriodForDue,
   formatDueLabel,
+  cfePeriodForDue,
+  cvaePeriodForDue,
   isAcomptePeriodForDue,
   liassePeriodForFy,
   socialPeriodForDue,
@@ -82,6 +84,8 @@ export function DeadlineReminders({
           api.ensureEinvoiceDossiers().catch(() => []),
           api.ensureIsDossiers().catch(() => []),
           api.ensureLiasseDossiers().catch(() => []),
+          api.ensureCfeDossiers().catch(() => []),
+          api.ensureCvaeDossiers().catch(() => []),
         ]);
         const list = await api.listDeclarationDossiers();
         if (!cancelled) setDossiers(list);
@@ -100,8 +104,16 @@ export function DeadlineReminders({
         today,
         fiscalYearEnd: workspace.fiscalYear.endDate,
         vatRegime: workspace.organization.vatRegime,
+        cfeEnabled: !!workspace.organization.cfeEnabled,
+        cvaeEnabled: !!workspace.organization.cvaeEnabled,
       }),
-    [today, workspace.fiscalYear.endDate, workspace.organization.vatRegime],
+    [
+      today,
+      workspace.fiscalYear.endDate,
+      workspace.organization.vatRegime,
+      workspace.organization.cfeEnabled,
+      workspace.organization.cvaeEnabled,
+    ],
   );
 
   const visible = all.filter(
@@ -287,6 +299,50 @@ export function DeadlineReminders({
         savePrepareContext({
           id: 0,
           kind: "liasse",
+          periodKey: period.periodKey,
+          periodFrom: period.periodFrom,
+          periodTo: period.periodTo,
+          dueDate: period.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
+      } else if (item.kind === "cfe" && !PREVIEW && isTauriRuntime()) {
+        const dossier = await api.prepareCfeDossier({
+          dueDate: item.dueDate,
+        });
+        savePrepareContext(dossier);
+        setFlash(`Dossier CFE ${dossier.periodKey} prêt.`);
+      } else if (item.kind === "cfe" && (PREVIEW || !isTauriRuntime())) {
+        const period = cfePeriodForDue(item.dueDate);
+        savePrepareContext({
+          id: 0,
+          kind: "cfe",
+          periodKey: period.periodKey,
+          periodFrom: period.periodFrom,
+          periodTo: period.periodTo,
+          dueDate: period.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
+      } else if (item.kind === "cvae" && !PREVIEW && isTauriRuntime()) {
+        const dossier = await api.prepareCvaeDossier({
+          dueDate: item.dueDate,
+        });
+        savePrepareContext(dossier);
+        setFlash(`Dossier CVAE ${dossier.periodKey} prêt.`);
+      } else if (item.kind === "cvae" && (PREVIEW || !isTauriRuntime())) {
+        const period = cvaePeriodForDue(item.dueDate);
+        savePrepareContext({
+          id: 0,
+          kind: "cvae",
           periodKey: period.periodKey,
           periodFrom: period.periodFrom,
           periodTo: period.periodTo,
@@ -557,6 +613,10 @@ function labelKind(kind: DeadlineItem["kind"]): string {
       return "IS";
     case "liasse":
       return "Liasse";
+    case "cfe":
+      return "CFE";
+    case "cvae":
+      return "CVAE";
   }
 }
 

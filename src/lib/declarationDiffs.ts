@@ -14,7 +14,9 @@ export type DossierKind =
   | "closing"
   | "einvoice"
   | "is"
-  | "liasse";
+  | "liasse"
+  | "cfe"
+  | "cvae";
 
 export function dossierKindLabel(kind: string): string {
   switch (kind) {
@@ -30,6 +32,10 @@ export function dossierKindLabel(kind: string): string {
       return "Acompte IS";
     case "liasse":
       return "Liasse / solde IS";
+    case "cfe":
+      return "CFE";
+    case "cvae":
+      return "CVAE";
     default:
       return kind;
   }
@@ -40,6 +46,8 @@ export function dossierKindNav(kind: string): NavId {
     case "ca3":
     case "is":
     case "liasse":
+    case "cfe":
+    case "cvae":
       return "tva";
     case "social":
       return "paie";
@@ -71,6 +79,10 @@ export function dossierKindForDeadline(
       return "is";
     case "liasse":
       return "liasse";
+    case "cfe":
+      return "cfe";
+    case "cvae":
+      return "cvae";
     default:
       return null;
   }

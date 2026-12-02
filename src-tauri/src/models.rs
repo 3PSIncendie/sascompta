@@ -23,6 +23,12 @@ pub struct Organization {
     /// Note permanente « conditions de facturation » (préremplit les nouvelles factures).
     #[serde(default)]
     pub invoice_billing_notes: Option<String>,
+    /// CFE paramétrée → calendrier + dossier (Phase E3). Défaut off.
+    #[serde(default)]
+    pub cfe_enabled: bool,
+    /// CVAE paramétrée → calendrier + dossier (Phase E3). Défaut off.
+    #[serde(default)]
+    pub cvae_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +51,12 @@ pub struct UpdateOrganizationInput {
     pub fiscal_year_label: String,
     pub start_date: String,
     pub end_date: String,
+    /// Active le calendrier / dossiers CFE.
+    #[serde(default)]
+    pub cfe_enabled: bool,
+    /// Active le calendrier / dossiers CVAE.
+    #[serde(default)]
+    pub cvae_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -8,7 +8,9 @@ export type DeadlineKind =
   | "ag"
   | "einvoice"
   | "is"
-  | "liasse";
+  | "liasse"
+  | "cfe"
+  | "cvae";
 
 export type DeadlineItem = {
   id: string;
@@ -97,7 +99,75 @@ export type DeadlineInput = {
   today: string; // YYYY-MM-DD
   fiscalYearEnd: string;
   vatRegime: string; // mensuel | trimestriel | franchise | …
+  /** Si false / omis : pas d’échéance CFE (param Ma SAS). */
+  cfeEnabled?: boolean;
+  /** Si false / omis : pas d’échéance CVAE (param Ma SAS). */
+  cvaeEnabled?: boolean;
 };
+
+/** CFE : 15 décembre (indicatif). */
+export function nextCfeDue(today: string): string {
+  const t = parseYmd(today);
+  const y = t.getFullYear();
+  const candidate = new Date(y, 11, 15);
+  if (t.getTime() <= candidate.getTime()) return formatYmd(candidate);
+  return formatYmd(new Date(y + 1, 11, 15));
+}
+
+export function cfePeriodForDue(dueDate: string): Ca3PeriodInfo {
+  const y = Number(dueDate.slice(0, 4));
+  return {
+    periodKey: `cfe-${y}`,
+    periodFrom: `${y}-01-01`,
+    periodTo: `${y}-12-31`,
+    dueDate,
+  };
+}
+
+/** CVAE : prochaine parmi 15/05 solde, 15/06 et 15/09 acomptes. */
+export function nextCvaeDue(today: string): string {
+  const t = parseYmd(today);
+  const y = t.getFullYear();
+  const candidates = [
+    new Date(y, 4, 15),
+    new Date(y, 5, 15),
+    new Date(y, 8, 15),
+    new Date(y + 1, 4, 15),
+    new Date(y + 1, 5, 15),
+  ];
+  for (const c of candidates) {
+    if (t.getTime() <= c.getTime()) return formatYmd(c);
+  }
+  return formatYmd(new Date(y + 1, 4, 15));
+}
+
+export function cvaePeriodForDue(dueDate: string): Ca3PeriodInfo {
+  const y = Number(dueDate.slice(0, 4));
+  const m = Number(dueDate.slice(5, 7));
+  if (m === 5) {
+    const py = y - 1;
+    return {
+      periodKey: `cvae-${py}-solde`,
+      periodFrom: `${py}-01-01`,
+      periodTo: `${py}-12-31`,
+      dueDate,
+    };
+  }
+  if (m === 6) {
+    return {
+      periodKey: `cvae-${y}-A1`,
+      periodFrom: `${y}-01-01`,
+      periodTo: `${y}-06-30`,
+      dueDate,
+    };
+  }
+  return {
+    periodKey: `cvae-${y}-A2`,
+    periodFrom: `${y}-07-01`,
+    periodTo: `${y}-12-31`,
+    dueDate,
+  };
+}
 
 function parseYmd(ymd: string): Date {
   const [y, m, d] = ymd.split("-").map(Number);
@@ -168,6 +238,8 @@ export function deadlinePrepareNav(kind: DeadlineKind): DeadlinePrepareNav {
     case "tva":
     case "is":
     case "liasse":
+    case "cfe":
+    case "cvae":
       return "tva";
     case "dsn":
       return "paie";
@@ -193,6 +265,10 @@ export function deadlinePrepareLabel(kind: DeadlineKind): string {
       return "Préparer IS";
     case "liasse":
       return "Préparer liasse";
+    case "cfe":
+      return "Préparer CFE";
+    case "cvae":
+      return "Préparer CVAE";
     case "cloture":
       return "Checklist clôture";
     case "ag":
@@ -309,7 +385,7 @@ export function ca3PeriodForDue(
  * Les dates sont indicatives (pas de calendrier fiscal officiel ni jours fériés).
  */
 export function buildDeadlines(input: DeadlineInput): DeadlineItem[] {
-  const { today, fiscalYearEnd, vatRegime } = input;
+  const { today, fiscalYearEnd, vatRegime, cfeEnabled, cvaeEnabled } = input;
   const items: DeadlineItem[] = [];
   const regime = vatRegime.toLowerCase();
 
@@ -426,6 +502,32 @@ export function buildDeadlines(input: DeadlineInput): DeadlineItem[] {
       "Synthèse annuelle locale (CR + IS estimé). Pas une liasse 2065 certifiée — dépôt = HITL / EC.",
     severity: severityFor(today, liasseDue),
   });
+
+  if (cfeEnabled) {
+    const cfeDue = nextCfeDue(today);
+    items.push({
+      id: `cfe-${cfeDue}`,
+      kind: "cfe",
+      title: "CFE (avis / paiement)",
+      dueDate: cfeDue,
+      detail:
+        "Dossier local — reportez le montant de l’avis. Paiement = HITL hors app.",
+      severity: severityFor(today, cfeDue),
+    });
+  }
+
+  if (cvaeEnabled) {
+    const cvaeDue = nextCvaeDue(today);
+    items.push({
+      id: `cvae-${cvaeDue}`,
+      kind: "cvae",
+      title: "CVAE (acompte / solde)",
+      dueDate: cvaeDue,
+      detail:
+        "Dossier local si CVAE activée (Ma SAS). Pas de calcul auto — paiement HITL.",
+      severity: severityFor(today, cvaeDue),
+    });
+  }
 
   return items.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }

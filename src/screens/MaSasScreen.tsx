@@ -123,6 +123,8 @@ function buildPayload(form: {
   label: string;
   startDate: string;
   endDate: string;
+  cfeEnabled: boolean;
+  cvaeEnabled: boolean;
 }): UpdateOrganizationInput {
   return {
     name: form.name.trim(),
@@ -139,6 +141,8 @@ function buildPayload(form: {
     fiscalYearLabel: form.label.trim(),
     startDate: form.startDate,
     endDate: form.endDate,
+    cfeEnabled: form.cfeEnabled,
+    cvaeEnabled: form.cvaeEnabled,
   };
 }
 
@@ -168,6 +172,8 @@ export function MaSasScreen({
   const [label, setLabel] = useState(fy.label);
   const [startDate, setStartDate] = useState(fy.startDate);
   const [endDate, setEndDate] = useState(fy.endDate);
+  const [cfeEnabled, setCfeEnabled] = useState(!!org.cfeEnabled);
+  const [cvaeEnabled, setCvaeEnabled] = useState(!!org.cvaeEnabled);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -247,6 +253,8 @@ export function MaSasScreen({
     setLabel(fy.label);
     setStartDate(fy.startDate);
     setEndDate(fy.endDate);
+    setCfeEnabled(!!org.cfeEnabled);
+    setCvaeEnabled(!!org.cvaeEnabled);
     setBillingNotes(org.invoiceBillingNotes ?? "");
   }, [org, fy, profile, editing]);
 
@@ -692,6 +700,8 @@ export function MaSasScreen({
       label,
       startDate,
       endDate,
+      cfeEnabled,
+      cvaeEnabled,
     });
     // Toujours persister la note permanente avec la fiche société :
     // le panneau « conditions de facturation » est hors du formulaire
@@ -714,6 +724,8 @@ export function MaSasScreen({
             iban: payload.iban ?? null,
             bic: payload.bic ?? null,
             capitalCents: payload.capitalCents,
+            cfeEnabled: !!payload.cfeEnabled,
+            cvaeEnabled: !!payload.cvaeEnabled,
           },
           billingNotes,
         );
@@ -837,6 +849,14 @@ export function MaSasScreen({
             <div className="meta-item">
               <span>BIC</span>
               <strong>{org.bic || "—"}</strong>
+            </div>
+            <div className="meta-item">
+              <span>CFE</span>
+              <strong>{org.cfeEnabled ? "Activée" : "Off"}</strong>
+            </div>
+            <div className="meta-item">
+              <span>CVAE</span>
+              <strong>{org.cvaeEnabled ? "Activée" : "Off"}</strong>
             </div>
             <div className="meta-item">
               <span>
@@ -986,6 +1006,30 @@ export function MaSasScreen({
                     autoComplete="off"
                   />
                 </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={cfeEnabled}
+                    onChange={(e) => setCfeEnabled(e.target.checked)}
+                  />
+                  <span>
+                    Suivre la <strong>CFE</strong> (calendrier + dossier local)
+                  </span>
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={cvaeEnabled}
+                    onChange={(e) => setCvaeEnabled(e.target.checked)}
+                  />
+                  <span>
+                    Suivre la <strong>CVAE</strong> (calendrier + dossier local)
+                  </span>
+                </label>
+                <p className="hint" style={{ gridColumn: "1 / -1" }}>
+                  CFE / CVAE : pas de calcul automatique — dossiers prêts pour
+                  reporter l’avis et payer hors app (HITL).
+                </p>
               </div>
             </section>
 
