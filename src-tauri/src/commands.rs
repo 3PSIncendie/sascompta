@@ -1414,7 +1414,12 @@ pub fn dismiss_proposal(
         .map_err(map_err)
 }
 
-// —— Cerveau comptable (chat + réglages LLM) ——————————————————————————————
+// —— Hector (ex-cerveau : chat + réglages LLM + recontrôle imports) ————————
+
+#[tauri::command]
+pub fn hector_recheck_imports(state: State<'_, AppState>) -> Result<ProposalInbox, String> {
+    db::with_conn(&state, db::proposals::hector_recheck_imports).map_err(map_err)
+}
 
 #[tauri::command]
 pub fn get_brain_settings(state: State<'_, AppState>) -> Result<BrainSettings, String> {

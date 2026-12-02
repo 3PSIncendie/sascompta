@@ -1,4 +1,4 @@
-/** Helpers UI cerveau comptable — chat, contexte, speech. */
+/** Helpers UI Hector (comptable privé) — chat, contexte, speech. */
 
 import type { LedgerHealth, Proposal } from "./proposals";
 
@@ -59,7 +59,7 @@ export function previewBrainMessages(): BrainMessage[] {
       id: 1,
       role: "assistant",
       content:
-        "Bonjour — je suis votre comptable privé local. Posez une question sur la TVA, les factures, l’inbox ou la clôture. Sans clé API (Ma SAS → Cerveau), je reste en mode orientation sans inventer de soldes.",
+        "Bonjour — je suis Hector, votre comptable privé local. Posez une question sur la TVA, les factures, l’inbox ou la clôture. Je peux aussi recontrôler les imports récents. Sans clé API (Ma SAS → Hector), je reste en mode orientation sans inventer de soldes.",
       mode: "text",
       meta: { degraded: true },
       createdAt: now,

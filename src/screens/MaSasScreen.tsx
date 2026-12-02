@@ -296,7 +296,7 @@ export function MaSasScreen({
         setBrainStatus(
           opts?.clearKey
             ? "Aperçu : clé API effacée (non persistée)."
-            : "Aperçu : réglages cerveau enregistrés (non persistés).",
+            : "Aperçu : réglages Hector enregistrés (non persistés).",
         );
         return;
       }
@@ -310,8 +310,8 @@ export function MaSasScreen({
         opts?.clearKey
           ? "Clé API effacée. Mode local actif."
           : saved.hasApiKey
-            ? "Cerveau enregistré — clé chiffrée dans le workspace (jamais renvoyée à l’UI)."
-            : "Cerveau enregistré — pas de clé : mode orientation locale.",
+            ? "Hector enregistré — clé chiffrée dans le workspace (jamais renvoyée à l’UI)."
+            : "Hector enregistré — pas de clé : mode orientation locale.",
       );
     } catch (e) {
       setBrainError(String(e));
@@ -1254,10 +1254,10 @@ export function MaSasScreen({
         </fieldset>
       </div>
 
-      <div className="panel" aria-label="Cerveau comptable — LLM">
+      <div className="panel" aria-label="Hector — LLM">
         <header className="page-head">
           <div>
-            <h2>Cerveau (chat + vocal)</h2>
+            <h2>Hector (chat + vocal)</h2>
             <p className="muted">
               Fournisseur OpenAI-compatible (base URL + modèle + clé). La clé
               est chiffrée dans le workspace (dérivée du mot de passe local) et
@@ -1312,7 +1312,7 @@ export function MaSasScreen({
               disabled={brainBusy}
               onChange={(e) => setBrainTts(e.target.checked)}
             />
-            Lecture vocale des réponses (TTS) par défaut dans Cerveau
+            Lecture vocale des réponses (TTS) par défaut dans Hector
           </label>
         </div>
         <div className="btn-row" style={{ marginTop: "0.75rem" }}>
@@ -1322,7 +1322,7 @@ export function MaSasScreen({
             disabled={brainBusy}
             onClick={() => void saveBrainSettings()}
           >
-            Enregistrer cerveau
+            Enregistrer Hector
           </button>
           {brainSettings.hasApiKey && (
             <button

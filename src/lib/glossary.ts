@@ -246,7 +246,7 @@ export const HELP: Record<string, HelpTopic> = {
   dossierSurveille: {
     term: "Dossiers surveillés",
     plain:
-      "Un ou plusieurs dossiers de votre PC (par défaut Documents/SasCompta-import) surveillés en profondeur. Seuls les PDF/images de type reconnu (facture fournisseur ACH, facture client VTE, frais, relevé…) avec confiance suffisante sont enfilés pour revue — pas tous les PDF. Une pièce déjà importée (même contenu) ou déjà supprimée en Import n’est pas réenfilée. La liste des dossiers est mémorisée.",
+      "Un ou plusieurs dossiers de votre PC (par défaut Documents/SasCompta-import) surveillés en profondeur. Seuls les PDF/images de type reconnu (facture fournisseur ACH, facture client VTE, frais, relevé, ticket, devis/commande…) avec confiance suffisante sont enfilés pour revue — pas tous les PDF. Une pièce déjà importée (même contenu), filtrée, ou déjà supprimée / purgée par Hector n’est pas réenfilée. Hector peut recontrôler la file et proposer une purge non-comptable (HITL).",
     example: "Scans/2024/mars → seulement les factures reconnues en « En revue »",
   },
 };

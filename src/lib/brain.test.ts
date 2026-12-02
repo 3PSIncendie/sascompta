@@ -12,6 +12,7 @@ describe("brain helpers", () => {
     const msgs = previewBrainMessages();
     expect(msgs.length).toBeGreaterThan(0);
     expect(msgs[0].role).toBe("assistant");
+    expect(msgs[0].content.toLowerCase()).toContain("hector");
     expect(msgs[0].content.toLowerCase()).toContain("comptable");
     expect(msgs[0].content.toLowerCase()).not.toMatch(/\d+,\d{2}\s*€/);
   });

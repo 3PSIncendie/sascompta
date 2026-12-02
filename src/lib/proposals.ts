@@ -131,6 +131,9 @@ export function domainLabelFr(domain: string): string {
  * Import comptable : Accepter = poster (HITL), pas « brouillon ».
  */
 export function acceptActionLabelFr(p: Proposal): string {
+  if (p.type === "purge_non_comptable") {
+    return "Purger non-comptable";
+  }
   if (p.domain === "import") {
     const docType =
       (typeof p.impact.docType === "string" && p.impact.docType) ||

@@ -111,7 +111,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           id: Date.now() + 1,
           role: "assistant",
           content:
-            "Aperçu navigateur — configurez une clé API dans Ma SAS → Cerveau pour des réponses LLM. En local, le mode dégradé oriente vers l’inbox Accueil sans inventer de soldes. Accepter une proposition reste toujours humain ; pour un import, Accepter poste l’écriture (HITL).",
+            "Aperçu navigateur — configurez une clé API dans Ma SAS → Hector pour des réponses LLM. En local, le mode dégradé oriente vers l’inbox Accueil sans inventer de soldes. Accepter une proposition reste toujours humain ; pour un import, Accepter poste l’écriture (HITL). La purge non-comptable propose d’abord, puis supprime si vous confirmez.",
           mode,
           meta: { degraded: true },
           createdAt: now,
@@ -207,6 +207,38 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     }
   }
 
+  async function recheckImports() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      if (PREVIEW || !isTauriRuntime()) {
+        setStatus(
+          "Aperçu : Hector proposerait une purge non-comptable dans l’inbox Accueil (HITL) — aucune écriture ledger.",
+        );
+        return;
+      }
+      const inbox = await api.hectorRecheckImports();
+      const purge = inbox.proposals.find((p) => p.type === "purge_non_comptable");
+      const ctxFresh = await api.getBrainContext();
+      setCtx(ctxFresh);
+      if (purge) {
+        setStatus(
+          `Hector a trouvé du bruit : « ${purge.title} » — confirmez « Purger non-comptable » dans l’inbox Accueil (HITL, anti-réimport).`,
+        );
+      } else {
+        setStatus(
+          "Recontrôle Hector : aucun import non comptable en revue. Les pièces validées et les devis/commandes restent.",
+        );
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const org = workspace.organization.name;
 
   return (
@@ -215,8 +247,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
       header={
         <header className="page-head brain-head">
           <div>
-            <p className="eyebrow">Cerveau comptable</p>
-            <h1>Parler à SasCompta</h1>
+            <p className="eyebrow">Hector</p>
+            <h1>Parler à Hector</h1>
             <p className="muted">
               {org} · exercice {workspace.fiscalYear.label} · explique et
               propose — ne poste jamais seul
@@ -226,6 +258,15 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             </p>
           </div>
           <div className="brain-head-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => void recheckImports()}
+              title="Recontrôler les imports récents et proposer une purge non-comptable"
+            >
+              Recontrôler les imports
+            </button>
             <button
               type="button"
               className="ghost"
@@ -261,8 +302,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             <div>
               <h2>Contexte workspace (résumé)</h2>
               <p className="muted">
-                Jamais le fichier .sascompta brut — aperçu déterministe pour le
-                cerveau.
+                Jamais le fichier .sascompta brut — aperçu déterministe pour
+                Hector.
               </p>
             </div>
             <span className="home-pill">
@@ -284,7 +325,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
               }`}
             >
               <p className="brain-bubble-meta">
-                {m.role === "user" ? "Vous" : "Cerveau"}
+                {m.role === "user" ? "Vous" : "Hector"}
                 {m.mode === "voice" ? " · vocal" : ""}
                 {m.meta?.degraded ? " · local" : ""}
               </p>
@@ -299,7 +340,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           )}
           {busy && (
             <li className="brain-bubble brain-bubble--assistant is-typing">
-              <p className="brain-bubble-meta">Cerveau</p>
+              <p className="brain-bubble-meta">Hector</p>
               <p className="brain-bubble-text">Réflexion…</p>
             </li>
           )}

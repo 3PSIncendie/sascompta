@@ -52,6 +52,30 @@ pub fn posting_supported(doc_type: &str) -> bool {
     )
 }
 
+/// Élément comptable (Hector) : facture ACH/VTE, ticket, relevé, frais/reçu.
+/// Devis / commande = commercial (hors purge « non-comptable »).
+pub const ACCOUNTING_ELEMENT_TYPES: &[&str] = &[
+    "supplier_invoice",
+    "customer_invoice",
+    "expense_receipt",
+    "bank_statement",
+    "ticket",
+];
+
+pub fn is_accounting_element_type(doc_type: &str) -> bool {
+    ACCOUNTING_ELEMENT_TYPES.contains(&doc_type)
+}
+
+pub fn is_commercial_document(doc_type: &str) -> bool {
+    matches!(doc_type, "customer_quote" | "customer_order")
+}
+
+/// Pièce en revue à purger : bruit / PDF non comptable (≠ facture, ticket, relevé, frais).
+/// Les devis/commandes commerciaux restent ; les pièces `confirmed` ne sont jamais candidates.
+pub fn is_non_comptable_noise(doc_type: &str) -> bool {
+    !is_accounting_element_type(doc_type) && !is_commercial_document(doc_type)
+}
+
 /// Types confirmables : écriture journal **ou** fiche commerciale (devis / commande).
 pub fn confirm_supported(doc_type: &str) -> bool {
     posting_supported(doc_type)
@@ -120,9 +144,11 @@ pub enum DocumentIngestPolicy {
 }
 
 /// Types reconnus (≠ unknown) avec confiance suffisante pour l’auto-ingest.
+/// Watch / compagnon : éléments comptables + documents commerciaux (devis/commande).
 pub fn is_auto_ingestible(doc_type: &str, confidence: f64) -> bool {
     doc_type != "unknown"
         && DOC_TYPES.contains(&doc_type)
+        && !is_non_comptable_noise(doc_type)
         && confidence >= AUTO_INGEST_MIN_CONFIDENCE
 }
 
@@ -2266,6 +2292,13 @@ pub fn analyze_document_idempotent(
                 if policy == DocumentIngestPolicy::Auto
                     && !is_auto_ingestible(&refreshed.doc_type, refreshed.confidence)
                 {
+                    remember_exclusion(
+                        conn,
+                        refreshed.source_fingerprint.as_deref(),
+                        refreshed.source_origin_path.as_deref(),
+                        "auto_filter",
+                        Some(refreshed.source_file_name.as_str()),
+                    )?;
                     hard_delete_import_row(conn, &refreshed)?;
                     return Err(format!(
                         "PDF ignoré : {} — confiance {:.0}% (seuil auto {:.0} %). Types reconnus uniquement.",
@@ -2302,6 +2335,13 @@ pub fn analyze_document_idempotent(
 
     if policy == DocumentIngestPolicy::Auto && !is_auto_ingestible(&doc_type, confidence) {
         let _ = fs::remove_file(&dest);
+        remember_exclusion(
+            conn,
+            Some(&fingerprint),
+            Some(&origin),
+            "auto_filter",
+            Some(file_name.as_str()),
+        )?;
         return Err(format!(
             "PDF ignoré : {} — confiance {:.0}% (seuil auto {:.0} %). Types reconnus uniquement.",
             doc_type_fr_label(&doc_type),
@@ -2339,19 +2379,104 @@ pub fn analyze_document_idempotent(
 /// Supprime définitivement un import en revue (fichier + ligne) — pas de passage en « Traité ».
 /// Mémorise l’empreinte / chemin pour bloquer le réimport depuis watch / compagnon.
 pub fn discard_document_import(conn: &Connection, id: i64) -> DbResult<()> {
+    discard_document_import_with_reason(conn, id, "user_discard")
+}
+
+/// Variante avec motif d’exclusion (`user_discard` | `auto_filter`).
+pub fn discard_document_import_with_reason(
+    conn: &Connection,
+    id: i64,
+    reason: &str,
+) -> DbResult<()> {
     let doc = get_document_import(conn, id)?;
     if doc.status == "confirmed" {
         return Err("Import déjà confirmé — ne peut pas être supprimé".into());
     }
+    let reason = match reason {
+        "auto_filter" => "auto_filter",
+        _ => "user_discard",
+    };
     remember_exclusion(
         conn,
         doc.source_fingerprint.as_deref(),
         doc.source_origin_path.as_deref(),
-        "user_discard",
+        reason,
         Some(doc.source_file_name.as_str()),
     )?;
     hard_delete_import_row(conn, &doc)?;
     Ok(())
+}
+
+/// Recontrôle Hector : candidats « non élément comptable » parmi les imports récents en revue.
+/// Optionnellement reclasse depuis `rawTextPreview` pour rattraper un bruit mal typé.
+pub fn scan_non_comptable_imports(
+    conn: &Connection,
+    reclassify: bool,
+) -> DbResult<Vec<DocumentImport>> {
+    let pending = list_document_imports(conn, Some("pending_review"))?;
+    let mut out = Vec::new();
+    for mut doc in pending {
+        if reclassify {
+            if let Some(preview) = doc
+                .extraction
+                .get("rawTextPreview")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let org = super::load_organization(conn).ok();
+                let org_hint = org.as_ref().map(|o| OrgClassifyHint {
+                    name: o.name.as_str(),
+                    siret: o.siret.as_deref(),
+                });
+                let (new_type, new_conf) = classify_document_with_org(preview, org_hint);
+                if new_type != doc.doc_type || (new_conf - doc.confidence).abs() > 0.01 {
+                    let mut payload = doc.extraction.clone();
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("docType".into(), json!(new_type));
+                        obj.insert("confidence".into(), json!(new_conf));
+                        obj.insert("hectorRechecked".into(), json!(true));
+                    }
+                    conn.execute(
+                        "UPDATE document_import SET
+                            doc_type = ?1,
+                            confidence = ?2,
+                            extraction_json = ?3
+                         WHERE id = ?4 AND status = 'pending_review'",
+                        params![new_type, new_conf, payload.to_string(), doc.id],
+                    )?;
+                    doc.doc_type = new_type;
+                    doc.confidence = new_conf;
+                    doc.extraction = payload;
+                }
+            }
+        }
+        if is_non_comptable_noise(&doc.doc_type) {
+            out.push(doc);
+        }
+    }
+    Ok(out)
+}
+
+/// Purge confirmée (HITL) : supprime les imports non comptables + exclusion anti-réimport.
+/// Ne touche jamais aux pièces `confirmed` ni aux types comptables / commerciaux.
+pub fn purge_non_comptable_imports(conn: &Connection, ids: &[i64]) -> DbResult<usize> {
+    let mut n = 0usize;
+    for &id in ids {
+        let doc = match get_document_import(conn, id) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        if doc.status == "confirmed" {
+            continue;
+        }
+        if !is_non_comptable_noise(&doc.doc_type) {
+            continue;
+        }
+        discard_document_import_with_reason(conn, id, "auto_filter")?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 fn ensure_party_for_confirm(
@@ -3822,6 +3947,14 @@ Total TTC                 120,00
         assert!(!is_auto_ingestible("supplier_invoice", 0.2));
         assert!(is_auto_ingestible("supplier_invoice", 0.45));
         assert!(is_auto_ingestible("customer_invoice", 0.8));
+        assert!(is_auto_ingestible("customer_quote", 0.5));
+        assert!(!is_auto_ingestible("unknown", 0.99));
+        assert!(is_accounting_element_type("supplier_invoice"));
+        assert!(is_accounting_element_type("ticket"));
+        assert!(!is_accounting_element_type("customer_quote"));
+        assert!(is_non_comptable_noise("unknown"));
+        assert!(!is_non_comptable_noise("expense_receipt"));
+        assert!(!is_non_comptable_noise("customer_order"));
         assert_eq!(
             doc_type_fr_label("supplier_invoice"),
             "facture fournisseur (ACH)"
@@ -3830,6 +3963,42 @@ Total TTC                 120,00
             doc_type_fr_label("customer_invoice"),
             "facture client (VTE)"
         );
+    }
+
+    #[test]
+    fn hector_purge_non_comptable_excludes_and_keeps_accounting() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) =
+            db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let noise = dir.path().join("bruit-cgv.pdf");
+        write_simple_pdf(&noise, "Conditions générales de vente\nPage 1/12\nConfidential");
+        let noise_doc = analyze_document(&conn, Path::new(&info.path), &noise).unwrap();
+        // Forcer unknown si le classifieur hésite.
+        conn.execute(
+            "UPDATE document_import SET doc_type = 'unknown', confidence = 0.1 WHERE id = ?1",
+            params![noise_doc.id],
+        )
+        .unwrap();
+
+        let ok = dir.path().join("fa-ok.pdf");
+        write_simple_pdf(&ok, sample_invoice_text());
+        let ok_doc = analyze_document(&conn, Path::new(&info.path), &ok).unwrap();
+
+        let scanned = scan_non_comptable_imports(&conn, false).unwrap();
+        assert!(scanned.iter().any(|d| d.id == noise_doc.id));
+        assert!(!scanned.iter().any(|d| d.id == ok_doc.id));
+
+        let n = purge_non_comptable_imports(&conn, &[noise_doc.id, ok_doc.id]).unwrap();
+        assert_eq!(n, 1);
+        assert!(get_document_import(&conn, ok_doc.id).is_ok());
+        assert!(get_document_import(&conn, noise_doc.id).is_err());
+        let fp = noise_doc.source_fingerprint.clone().unwrap();
+        assert!(is_excluded(&conn, Some(&fp), None).unwrap());
+        let err = analyze_document_auto(&conn, Path::new(&info.path), &noise, None).unwrap_err();
+        assert!(err.to_string().contains("exclu"));
     }
 
     #[test]

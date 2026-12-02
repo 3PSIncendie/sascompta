@@ -289,10 +289,9 @@ fn resolve_stale_open(conn: &Connection, active_keys: &[String]) -> DbResult<()>
         if active_keys.iter().any(|k| k == &p.provenance_key) {
             continue;
         }
-        // Conseils cerveau : pas issus d’un capteur — restent jusqu’à HITL
-        if p.proposal_type == "brain_advice"
-            || p.provenance_key.starts_with("brain:")
-        {
+        // Conseils Hector : pas issus d’un capteur — restent jusqu’à HITL.
+        // La purge `hector:purge-non-comptable` suit active_keys (disparaît si plus de bruit).
+        if p.proposal_type == "brain_advice" || p.provenance_key.starts_with("brain:") {
             continue;
         }
         // Source disparue (import confirmé, VTE postée, etc.) → clôturer sans bruit
@@ -310,6 +309,7 @@ pub fn sync_proposals(conn: &Connection) -> DbResult<ProposalInbox> {
     let mut active_keys: Vec<String> = Vec::new();
 
     sync_import_proposals(conn, &mut active_keys)?;
+    sync_hector_purge_proposal(conn, &mut active_keys)?;
     sync_invoice_post_proposals(conn, &mut active_keys)?;
     sync_reminder_proposals(conn, &mut active_keys)?;
     sync_payroll_od_proposals(conn, &mut active_keys)?;
@@ -362,9 +362,91 @@ fn list_open_actionable(conn: &Connection) -> DbResult<Vec<Proposal>> {
     Ok(out)
 }
 
+/// Hector : une proposition groupée « purge non-comptable » si bruit en file Import.
+fn sync_hector_purge_proposal(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
+    let noise = documents::scan_non_comptable_imports(conn, false)?;
+    if noise.is_empty() {
+        return Ok(());
+    }
+    let mut ids: Vec<i64> = noise.iter().map(|d| d.id).collect();
+    ids.sort_unstable();
+    // Clé liée aux ids : une purge acceptée n’empêche pas une nouvelle vague de bruit.
+    let key = format!(
+        "hector:purge-non-comptable:{}",
+        ids.iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("-")
+    );
+    active.push(key.clone());
+    let names: Vec<String> = noise
+        .iter()
+        .take(8)
+        .map(|d| {
+            format!(
+                "{} ({})",
+                d.source_file_name,
+                documents::doc_type_fr_label(&d.doc_type)
+            )
+        })
+        .collect();
+    let more = if noise.len() > 8 {
+        format!("… +{} autre(s)", noise.len() - 8)
+    } else {
+        String::new()
+    };
+    let list = if more.is_empty() {
+        names.join(" · ")
+    } else {
+        format!("{} · {}", names.join(" · "), more)
+    };
+    upsert_open_proposal(
+        conn,
+        &ProposalSeed {
+            proposal_type: "purge_non_comptable".into(),
+            title: format!(
+                "Hector — purger {} import(s) non comptable(s)",
+                noise.len()
+            ),
+            rationale: format!(
+                "Recontrôle Hector : {} pièce(s) en revue ne sont pas des éléments comptables \
+                 (facture ACH/VTE, ticket, relevé, frais). Accepter = purge non-comptable + \
+                 exclusion anti-réimport (watch/compagnon). Aucune écriture ledger. \
+                 Les pièces validées et les devis/commandes restent.",
+                noise.len()
+            ),
+            rationale_detail: Some(list),
+            impact: json!({
+                "documentImportIds": ids,
+                "count": noise.len(),
+                "action": "purge_non_comptable",
+                "hitl": true,
+            }),
+            confidence: "high".into(),
+            provenance: "Hector — recontrôle imports".into(),
+            provenance_key: key,
+            domain: "import".into(),
+            payload: json!({
+                "documentImportIds": ids,
+                "action": "purge_non_comptable",
+            }),
+            nav_target: Some("import-docs".into()),
+            risk_if_ignored: Some(
+                "Bruit de dossier / PDF hors compta restent dans Import et polluent la revue."
+                    .into(),
+            ),
+        },
+    )?;
+    Ok(())
+}
+
 fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
     let docs = documents::list_document_imports(conn, Some("pending_review"))?;
     for doc in docs {
+        // Bruit non comptable : couvert par la proposition Hector groupée, pas un post ledger.
+        if documents::is_non_comptable_noise(&doc.doc_type) {
+            continue;
+        }
         let key = format!("import:{}", doc.id);
         active.push(key.clone());
         let conf = ocr_confidence_label(doc.confidence);
@@ -1081,7 +1163,7 @@ fn sync_integrity_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRe
     Ok(())
 }
 
-/// Santé ledger exposée au cerveau (résumé contexte, pas de mutation).
+/// Santé ledger exposée à Hector (résumé contexte, pas de mutation).
 pub fn ledger_health_public(conn: &Connection) -> DbResult<LedgerHealth> {
     ledger_health(conn)
 }
@@ -1097,7 +1179,7 @@ pub struct AdvisoryProposalInput {
     pub impact: Value,
 }
 
-/// Proposition de conseil (cerveau) — Accepter = ack HITL, zéro écriture.
+/// Proposition de conseil (Hector) — Accepter = ack HITL, zéro écriture.
 pub fn upsert_advisory_proposal(
     conn: &Connection,
     input: AdvisoryProposalInput,
@@ -1119,10 +1201,10 @@ pub fn upsert_advisory_proposal(
         rationale_detail: input.rationale_detail,
         impact: input.impact,
         confidence,
-        provenance: "Cerveau comptable".into(),
+        provenance: "Hector".into(),
         provenance_key: input.provenance_key,
         domain,
-        payload: json!({ "source": "brain", "hitlOnly": true }),
+        payload: json!({ "source": "hector", "hitlOnly": true }),
         nav_target: input.nav_target,
         risk_if_ignored: Some(
             "Conseil non traité — aucune écriture automatique, mais l’action métier peut rester en retard."
@@ -1422,14 +1504,41 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             Ok(())
         }
         "brain_advice" => {
-            // Conseil cerveau : ack seulement — jamais de mutation ledger / envoi
+            // Conseil Hector : ack seulement — jamais de mutation ledger / envoi
             if auto {
-                return Err("Conseil cerveau : pas d’auto".into());
+                return Err("Conseil Hector : pas d’auto".into());
             }
+            Ok(())
+        }
+        "purge_non_comptable" => {
+            // HITL explicite : purge imports non comptables + exclusion — zéro ledger.
+            if auto {
+                return Err("Purge non-comptable : pas d’auto".into());
+            }
+            let ids: Vec<i64> = p
+                .payload
+                .get("documentImportIds")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_i64())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() {
+                return Err("Purge non-comptable : aucune pièce listée".into());
+            }
+            let _ = documents::purge_non_comptable_imports(conn, &ids)?;
             Ok(())
         }
         other => Err(format!("Type de proposition non géré : {other}").into()),
     }
+}
+
+/// Hector — recontrôle + (re)création de la proposition de purge. Pas de mutation ledger.
+pub fn hector_recheck_imports(conn: &Connection) -> DbResult<ProposalInbox> {
+    let _ = documents::scan_non_comptable_imports(conn, true)?;
+    sync_proposals(conn)
 }
 
 fn confirm_import_from_extraction(conn: &Connection, import_id: i64) -> DbResult<()> {
@@ -1717,6 +1826,46 @@ mod tests {
         let inbox = sync_proposals(&conn).unwrap();
         assert_eq!(inbox.autonomy_level, "L1");
         assert!(inbox.health.ok || inbox.health.bilan_ecart_cents == 0);
+    }
+
+    #[test]
+    fn hector_purge_proposal_hitl_no_ledger() {
+        use crate::db::documents;
+
+        let (_dir, conn) = open_ws();
+        let now = now_iso();
+        conn.execute(
+            "INSERT INTO document_import(
+                doc_type, source_file_name, stored_path, mime_type,
+                extraction_method, extraction_json, confidence, status,
+                created_at, source_fingerprint, source_origin_path
+             ) VALUES (
+                'unknown', 'bruit-cgv.pdf', '', 'application/pdf',
+                'none', '{}', 0.05, 'pending_review',
+                ?1, 'fp-hector-noise', '/tmp/bruit-cgv.pdf'
+             )",
+            params![now],
+        )
+        .unwrap();
+        let doc_id = conn.last_insert_rowid();
+
+        let inbox = hector_recheck_imports(&conn).unwrap();
+        let purge = inbox
+            .proposals
+            .iter()
+            .find(|p| p.proposal_type == "purge_non_comptable")
+            .expect("purge proposal");
+        assert!(purge.title.contains("Hector"));
+        let before_entries: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entry", [], |r| r.get(0))
+            .unwrap();
+        accept_proposal(&conn, purge.id).unwrap();
+        assert!(documents::get_document_import(&conn, doc_id).is_err());
+        let after_entries: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entry", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(before_entries, after_entries);
+        assert!(documents::is_excluded(&conn, Some("fp-hector-noise"), None).unwrap());
     }
 
     #[test]
