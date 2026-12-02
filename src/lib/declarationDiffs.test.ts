@@ -95,10 +95,15 @@ describe("collectMissingPieces / match", () => {
     expect(dossierKindForDeadline("dsn")).toBe("social");
     expect(dossierKindForDeadline("depot")).toBe("closing");
     expect(dossierKindForDeadline("einvoice")).toBe("einvoice");
+    expect(dossierKindForDeadline("is")).toBe("is");
+    expect(dossierKindForDeadline("liasse")).toBe("liasse");
 
     const dossiers = previewDeclarationDossiers();
     const hit = matchDossierForDeadline(dossiers, "tva", "2026-12-19");
     expect(hit?.kind).toBe("ca3");
-    expect(activeDeclarationDossiers(dossiers)).toHaveLength(2);
+    expect(activeDeclarationDossiers(dossiers)).toHaveLength(3);
+    expect(matchDossierForDeadline(dossiers, "is", "2026-12-15")?.kind).toBe(
+      "is",
+    );
   });
 });

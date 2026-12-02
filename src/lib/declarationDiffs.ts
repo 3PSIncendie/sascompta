@@ -8,7 +8,13 @@ import type {
 } from "./types";
 import type { DeadlineKind } from "./deadlines";
 
-export type DossierKind = "ca3" | "social" | "closing" | "einvoice";
+export type DossierKind =
+  | "ca3"
+  | "social"
+  | "closing"
+  | "einvoice"
+  | "is"
+  | "liasse";
 
 export function dossierKindLabel(kind: string): string {
   switch (kind) {
@@ -20,6 +26,10 @@ export function dossierKindLabel(kind: string): string {
       return "Clôture / greffe";
     case "einvoice":
       return "E-facture / PDP";
+    case "is":
+      return "Acompte IS";
+    case "liasse":
+      return "Liasse / solde IS";
     default:
       return kind;
   }
@@ -28,6 +38,8 @@ export function dossierKindLabel(kind: string): string {
 export function dossierKindNav(kind: string): NavId {
   switch (kind) {
     case "ca3":
+    case "is":
+    case "liasse":
       return "tva";
     case "social":
       return "paie";
@@ -55,6 +67,10 @@ export function dossierKindForDeadline(
       return "closing";
     case "einvoice":
       return "einvoice";
+    case "is":
+      return "is";
+    case "liasse":
+      return "liasse";
     default:
       return null;
   }
@@ -146,6 +162,21 @@ export function formatDeclarationDiff(
     if (deltaReady !== null) parts.push(`Δ file prête ${deltaReady}`);
     if (deltaDrafts !== null) parts.push(`Δ brouillons e-reporting ${deltaDrafts}`);
     return `Diff e-facture${vs} : ${parts.join(" · ")}`;
+  }
+
+  if (dossier.kind === "is") {
+    const delta = num(diff, "deltaSuggestedAcompteCents");
+    if (delta === null) return null;
+    return `Diff acompte IS${vs} : Δ acompte proposé ${formatEuros(delta)}`;
+  }
+
+  if (dossier.kind === "liasse") {
+    const delta = num(diff, "deltaEstimatedIsCents");
+    if (delta === null) return null;
+    const deltaRes = num(diff, "deltaResultatCents");
+    const resPart =
+      deltaRes !== null ? ` · Δ résultat ${formatEuros(deltaRes)}` : "";
+    return `Diff liasse${vs} : Δ IS estimé ${formatEuros(delta)}${resPart}`;
   }
 
   return null;
@@ -282,6 +313,33 @@ export function previewDeclarationDossiers(): DeclarationDossier[] {
       preparedAt: "2026-12-01T10:05:00Z",
       createdAt: "2026-12-01T09:05:00Z",
       updatedAt: "2026-12-01T10:05:00Z",
+    },
+    {
+      id: 3,
+      kind: "is",
+      periodKey: "2026-A4",
+      periodFrom: "2026-10-01",
+      periodTo: "2026-12-31",
+      dueDate: "2026-12-15",
+      status: "open",
+      checklist: [
+        {
+          code: "IS_ESTIMATE",
+          label: "Estimation IS PME simplifiée",
+          ok: true,
+          detail: "acompte proposé",
+        },
+      ],
+      summary: {
+        resultatCents: 567_500,
+        estimatedIsCents: 85_125,
+        suggestedAcompteCents: 21_281,
+      },
+      missing: [],
+      diff: null,
+      preparedAt: null,
+      createdAt: "2026-12-01T09:10:00Z",
+      updatedAt: "2026-12-01T09:10:00Z",
     },
   ];
 }

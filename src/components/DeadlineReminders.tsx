@@ -7,6 +7,8 @@ import {
   deadlinePrepareNav,
   einvoicePeriodForDue,
   formatDueLabel,
+  isAcomptePeriodForDue,
+  liassePeriodForFy,
   socialPeriodForDue,
   urgentDeadlines,
   type DeadlineItem,
@@ -78,6 +80,8 @@ export function DeadlineReminders({
           api.ensureSocialDossiers().catch(() => []),
           api.ensureClosingDossiers().catch(() => []),
           api.ensureEinvoiceDossiers().catch(() => []),
+          api.ensureIsDossiers().catch(() => []),
+          api.ensureLiasseDossiers().catch(() => []),
         ]);
         const list = await api.listDeclarationDossiers();
         if (!cancelled) setDossiers(list);
@@ -223,6 +227,66 @@ export function DeadlineReminders({
         savePrepareContext({
           id: 0,
           kind: "einvoice",
+          periodKey: period.periodKey,
+          periodFrom: period.periodFrom,
+          periodTo: period.periodTo,
+          dueDate: period.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
+      } else if (item.kind === "is" && !PREVIEW && isTauriRuntime()) {
+        const dossier = await api.prepareIsDossier({
+          dueDate: item.dueDate,
+        });
+        savePrepareContext(dossier);
+        const missing = dossier.missing.length;
+        setFlash(
+          missing > 0
+            ? `Dossier IS ${dossier.periodKey} prêt — ${missing} point(s) à traiter.`
+            : `Dossier IS ${dossier.periodKey} prêt (estimation simplifiée).`,
+        );
+      } else if (item.kind === "is" && (PREVIEW || !isTauriRuntime())) {
+        const period = isAcomptePeriodForDue(item.dueDate);
+        savePrepareContext({
+          id: 0,
+          kind: "is",
+          periodKey: period.periodKey,
+          periodFrom: period.periodFrom,
+          periodTo: period.periodTo,
+          dueDate: period.dueDate,
+          status: "prepared",
+          checklist: [],
+          summary: {},
+          missing: [],
+          createdAt: "",
+          updatedAt: "",
+        });
+      } else if (item.kind === "liasse" && !PREVIEW && isTauriRuntime()) {
+        const dossier = await api.prepareLiasseDossier({
+          dueDate: item.dueDate,
+        });
+        savePrepareContext(dossier);
+        const missing = dossier.missing.length;
+        setFlash(
+          missing > 0
+            ? `Dossier liasse ${dossier.periodKey} prêt — ${missing} point(s) à traiter.`
+            : `Dossier liasse ${dossier.periodKey} prêt (brouillon local).`,
+        );
+      } else if (item.kind === "liasse" && (PREVIEW || !isTauriRuntime())) {
+        const fy = workspace.fiscalYear;
+        const period = liassePeriodForFy({
+          label: fy.label,
+          startDate: fy.startDate,
+          endDate: fy.endDate,
+          dueDate: item.dueDate,
+        });
+        savePrepareContext({
+          id: 0,
+          kind: "liasse",
           periodKey: period.periodKey,
           periodFrom: period.periodFrom,
           periodTo: period.periodTo,
@@ -489,6 +553,10 @@ function labelKind(kind: DeadlineItem["kind"]): string {
       return "Dépôt";
     case "einvoice":
       return "E-facture";
+    case "is":
+      return "IS";
+    case "liasse":
+      return "Liasse";
   }
 }
 

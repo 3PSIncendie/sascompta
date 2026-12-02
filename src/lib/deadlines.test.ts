@@ -7,6 +7,9 @@ import {
   deadlinePrepareNav,
   einvoicePeriodForDue,
   formatDueLabel,
+  isAcomptePeriodForDue,
+  liasseDueForFyEnd,
+  nextIsAcompteDue,
   nextMonthlyDsnDue,
   nextMonthlyVatDue,
   nextQuarterlyVatDue,
@@ -45,18 +48,29 @@ describe("nextQuarterlyVatDue", () => {
   });
 });
 
+describe("nextIsAcompteDue / liasse", () => {
+  it("pointe le 15 du trimestre IS", () => {
+    expect(nextIsAcompteDue("2026-03-10")).toBe("2026-03-15");
+    expect(nextIsAcompteDue("2026-03-16")).toBe("2026-06-15");
+    expect(isAcomptePeriodForDue("2026-03-15").periodKey).toBe("2026-A1");
+    expect(liasseDueForFyEnd("2026-12-31")).toBe("2027-05-15");
+  });
+});
+
 describe("buildDeadlines", () => {
-  it("inclut TVA, DSN, clôture, AG, dépôt et e-facture", () => {
+  it("inclut TVA, DSN, clôture, AG, dépôt, e-facture, IS et liasse", () => {
     const items = buildDeadlines({
       today: "2026-05-01",
       fiscalYearEnd: "2026-12-31",
       vatRegime: "reel_mensuel",
     });
     expect(items.map((i) => i.kind).sort()).toEqual(
-      ["ag", "cloture", "depot", "dsn", "einvoice", "tva"].sort(),
+      ["ag", "cloture", "depot", "dsn", "einvoice", "is", "liasse", "tva"].sort(),
     );
     expect(items.find((i) => i.kind === "tva")?.dueDate).toBe("2026-05-19");
     expect(items.find((i) => i.kind === "dsn")?.dueDate).toBe("2026-05-05");
+    expect(items.find((i) => i.kind === "is")?.dueDate).toBe("2026-06-15");
+    expect(items.find((i) => i.kind === "liasse")?.dueDate).toBe("2027-05-15");
   });
 
   it("signale les urgences", () => {
@@ -78,6 +92,10 @@ describe("deadlinePrepareNav / label", () => {
     expect(deadlinePrepareNav("ag")).toBe("cloture");
     expect(deadlinePrepareNav("depot")).toBe("cloture");
     expect(deadlinePrepareNav("einvoice")).toBe("einvoice");
+    expect(deadlinePrepareNav("is")).toBe("tva");
+    expect(deadlinePrepareNav("liasse")).toBe("tva");
+    expect(deadlinePrepareLabel("is")).toBe("Préparer IS");
+    expect(deadlinePrepareLabel("liasse")).toBe("Préparer liasse");
   });
 
   it("libellés CTA métier", () => {
