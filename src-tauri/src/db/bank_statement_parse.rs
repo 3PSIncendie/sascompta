@@ -41,6 +41,12 @@ pub struct ParsedBankStatement {
     pub account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    /// Solde de clôture relevé (OFX LEDGERBAL / CSV Solde) — convention banque :
+    /// positif = avoir (équivalent solde débit 512).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing_balance_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing_balance_date: Option<String>,
 }
 
 pub fn looks_like_ofx(text: &str) -> bool {
@@ -135,6 +141,12 @@ pub fn enrich_extraction_with_movements(payload: &mut Value, parsed: &ParsedBank
     if let Some(ref cur) = parsed.currency {
         obj.insert("bankCurrency".into(), json!(cur));
     }
+    if let Some(cents) = parsed.closing_balance_cents {
+        obj.insert("bankClosingBalanceCents".into(), json!(cents));
+    }
+    if let Some(ref d) = parsed.closing_balance_date {
+        obj.insert("bankClosingBalanceDate".into(), json!(d));
+    }
     // Compat mono-ligne : premier mouvement pending comme montant / sens par défaut.
     if let Some(first) = parsed.movements.first() {
         obj.insert("htCents".into(), json!(first.amount_cents));
@@ -188,11 +200,48 @@ pub fn write_movements_to_extraction(
     }
 }
 
+/// Solde de clôture extrait (OFX/CSV) depuis `extraction_json`.
+pub fn closing_balance_from_extraction(extraction: &Value) -> (Option<i64>, Option<String>) {
+    let cents = extraction
+        .get("bankClosingBalanceCents")
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_f64().map(|f| f as i64))
+                .or_else(|| v.as_str().and_then(|s| parse_signed_amount_to_cents(s)))
+        });
+    let date = extraction
+        .get("bankClosingBalanceDate")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    (cents, date)
+}
+
+/// Compte banque configuré sur le relevé (défaut 512).
+pub fn bank_account_from_extraction(extraction: &Value) -> String {
+    for key in ["bankAccount", "counterpartAccount", "confirmedCounterpartAccount"] {
+        if let Some(acc) = extraction
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            // Contrepartie 471 n’est pas le compte banque — ne garder que 512*.
+            if acc.starts_with("512") {
+                return acc.to_string();
+            }
+        }
+    }
+    "512".into()
+}
+
 // —— OFX ————————————————————————————————————————————————————————————————
 
 fn parse_ofx(text: &str) -> Result<ParsedBankStatement, String> {
     let account_id = ofx_tag_value(text, "ACCTID");
     let currency = ofx_tag_value(text, "CURDEF").or_else(|| ofx_tag_value(text, "CURRENCY"));
+    let (closing_balance_cents, closing_balance_date) = parse_ofx_ledger_balance(text);
 
     let mut movements = Vec::new();
     let upper = text.to_ascii_uppercase();
@@ -242,7 +291,45 @@ fn parse_ofx(text: &str) -> Result<ParsedBankStatement, String> {
         movements,
         account_id,
         currency,
+        closing_balance_cents,
+        closing_balance_date,
     })
+}
+
+/// OFX `<LEDGERBAL>` (prioritaire) ou `<AVAILBAL>` → solde + date.
+fn parse_ofx_ledger_balance(text: &str) -> (Option<i64>, Option<String>) {
+    let upper = text.to_ascii_uppercase();
+    for tag in ["LEDGERBAL", "AVAILBAL"] {
+        let needle = format!("<{tag}");
+        let Some(pos) = upper.find(&needle) else {
+            continue;
+        };
+        let end = upper[pos..]
+            .find(&format!("</{tag}"))
+            .map(|i| pos + i)
+            .or_else(|| {
+                // SGML : prochaine balise de même niveau
+                let after = pos + needle.len();
+                upper[after..]
+                    .find("<LEDGERBAL")
+                    .or_else(|| upper[after..].find("<AVAILBAL"))
+                    .or_else(|| upper[after..].find("<BANKTRANLIST"))
+                    .or_else(|| upper[after..].find("</STMTRS"))
+                    .map(|i| after + i)
+            })
+            .unwrap_or(text.len().min(pos + 400));
+        let block = &text[pos..end.min(text.len())];
+        let amount = ofx_tag_value(block, "BALAMT")
+            .and_then(|s| parse_signed_amount_to_cents(&s));
+        let date = ofx_tag_value(block, "DTASOF").and_then(|d| normalize_ofx_date(&d));
+        if amount.is_some() {
+            return (amount, date);
+        }
+    }
+    // Fallback : BALAMT hors bloc (certains exports)
+    let amount = ofx_tag_value(text, "BALAMT").and_then(|s| parse_signed_amount_to_cents(&s));
+    let date = ofx_tag_value(text, "DTASOF").and_then(|d| normalize_ofx_date(&d));
+    (amount, date)
 }
 
 fn parse_ofx_stmttrn(block: &str, index: i64) -> Option<BankStatementMovement> {
@@ -343,6 +430,8 @@ struct CsvCols {
     debit: Option<usize>,
     credit: Option<usize>,
     direction: Option<usize>,
+    /// Colonne solde courant — dernière valeur non vide = clôture.
+    solde: Option<usize>,
 }
 
 fn parse_csv(text: &str) -> Result<ParsedBankStatement, String> {
@@ -363,6 +452,8 @@ fn parse_csv(text: &str) -> Result<ParsedBankStatement, String> {
 
     let mut movements = Vec::new();
     let mut index: i64 = 0;
+    let mut last_solde: Option<i64> = None;
+    let mut last_date: Option<String> = None;
     for line in lines {
         let cells = split_csv_line(line, delim);
         if cells.is_empty() {
@@ -375,6 +466,17 @@ fn parse_csv(text: &str) -> Result<ParsedBankStatement, String> {
             .and_then(|i| cells.get(i))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+
+        if let Some(s_i) = cols.solde {
+            if let Some(raw) = cells.get(s_i).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                if let Some(v) = parse_signed_amount_to_cents(raw) {
+                    last_solde = Some(v);
+                    if date.is_some() {
+                        last_date = date.clone();
+                    }
+                }
+            }
+        }
 
         let (amount_cents, direction) = if let (Some(d_i), Some(c_i)) = (cols.debit, cols.credit) {
             let deb = cells
@@ -435,6 +537,10 @@ fn parse_csv(text: &str) -> Result<ParsedBankStatement, String> {
             continue;
         };
 
+        if date.is_some() {
+            last_date = date.clone().or(last_date);
+        }
+
         movements.push(BankStatementMovement {
             index,
             fitid: None,
@@ -453,11 +559,19 @@ fn parse_csv(text: &str) -> Result<ParsedBankStatement, String> {
     if movements.is_empty() {
         return Err("Aucun mouvement exploitable dans le CSV".into());
     }
+    let closing_balance_date = last_date.or_else(|| {
+        movements
+            .iter()
+            .rev()
+            .find_map(|m| m.date.clone())
+    });
     Ok(ParsedBankStatement {
         format: "csv".into(),
         movements,
         account_id: None,
         currency: None,
+        closing_balance_cents: last_solde,
+        closing_balance_date,
     })
 }
 
@@ -528,6 +642,8 @@ fn map_csv_headers(headers: &[String]) -> Option<CsvCols> {
     let credit = find(&["credit", "entree", "deposit"]);
     let amount = find(&["montant", "amount", "trnamt", "somme", "valeur"]);
     let direction = find(&["sens", "direction", "type", "flux"]);
+    // « solde » / balance — pas « solde initial » seul si autre colonne solde ; simple contains ok.
+    let solde = find(&["solde", "balance", "balamt", "closing"]);
     if amount.is_none() && debit.is_none() && credit.is_none() {
         return None;
     }
@@ -538,6 +654,7 @@ fn map_csv_headers(headers: &[String]) -> Option<CsvCols> {
         debit,
         credit,
         direction,
+        solde,
     })
 }
 
@@ -669,6 +786,47 @@ DATA:OFXSGML
         assert_eq!(parsed.movements[1].direction, "debit");
         assert_eq!(parsed.movements[2].amount_cents, 8_999);
         assert_eq!(parsed.account_id.as_deref(), Some("FR761234"));
+        assert!(parsed.closing_balance_cents.is_none());
+    }
+
+    #[test]
+    fn parse_ofx_with_ledgerbal_closing() {
+        let ofx = r#"OFXHEADER:100
+<OFX>
+<BANKMSGSRSV1>
+<STMTTRNRS>
+<STMTRS>
+<CURDEF>EUR
+<BANKACCTFROM>
+<ACCTID>FR761234
+</BANKACCTFROM>
+<BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>CREDIT
+<DTPOSTED>20260415120000
+<TRNAMT>100.00
+<FITID>A1
+<NAME>In
+</STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL>
+<BALAMT>1500.50
+<DTASOF>20260430120000
+</LEDGERBAL>
+</STMTRS>
+</STMTTRNRS>
+</BANKMSGSRSV1>
+</OFX>"#;
+        let parsed = parse_ofx(ofx).unwrap();
+        assert_eq!(parsed.closing_balance_cents, Some(150_050));
+        assert_eq!(
+            parsed.closing_balance_date.as_deref(),
+            Some("2026-04-30")
+        );
+        let mut payload = json!({});
+        enrich_extraction_with_movements(&mut payload, &parsed);
+        assert_eq!(payload["bankClosingBalanceCents"], 150_050);
+        assert_eq!(payload["bankClosingBalanceDate"], "2026-04-30");
     }
 
     #[test]
@@ -684,6 +842,20 @@ DATA:OFXSGML
         assert_eq!(parsed.movements[0].date.as_deref(), Some("2026-04-15"));
         assert_eq!(parsed.movements[1].direction, "debit");
         assert_eq!(parsed.movements[1].amount_cents, 4_550);
+    }
+
+    #[test]
+    fn parse_csv_solde_column_as_closing() {
+        let csv = "Date;Libellé;Débit;Crédit;Solde\n\
+15/04/2026;Virement;;1200,00;2500,00\n\
+16/04/2026;URSSAF;45,50;;2454,50\n";
+        let parsed = parse_csv(csv).unwrap();
+        assert_eq!(parsed.movements.len(), 2);
+        assert_eq!(parsed.closing_balance_cents, Some(245_450));
+        assert_eq!(
+            parsed.closing_balance_date.as_deref(),
+            Some("2026-04-16")
+        );
     }
 
     #[test]

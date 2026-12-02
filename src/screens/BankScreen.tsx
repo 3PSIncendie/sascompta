@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
 import type {
+  BankBalanceEcart,
   BankMatchCandidate,
   BankReconciliationSnapshot,
   Organization,
@@ -25,8 +26,27 @@ function previewSnapshot(): BankReconciliationSnapshot {
     openMatchCandidates: 2,
     sepaRunsCount: 0,
     pendingBankMovements: 3,
-    notes: "Aperçu — instantané 512 vs file relevés OFX/CSV multi-mouvements.",
+    openBalanceEcarts: 1,
+    primaryBalanceEcartCents: 12_34,
+    primaryStatementBalanceCents: 33_012_34,
+    notes: "Aperçu — instantané 512 vs file relevés OFX/CSV + écart solde HITL.",
   };
+}
+
+function previewEcarts(): BankBalanceEcart[] {
+  return [
+    {
+      documentImportId: 42,
+      sourceFileName: "releve-avril.ofx",
+      importStatus: "pending_review",
+      bankAccount: "512",
+      statementBalanceCents: 33_012_34,
+      statementBalanceDate: "2026-04-30",
+      ledgerBalanceCents: 33_000_00,
+      ecartCents: 12_34,
+      pendingMovements: 2,
+    },
+  ];
 }
 
 function previewCandidates(): BankMatchCandidate[] {
@@ -75,6 +95,7 @@ interface Props {
 export function BankScreen({ organization }: Props) {
   const [snap, setSnap] = useState<BankReconciliationSnapshot | null>(null);
   const [candidates, setCandidates] = useState<BankMatchCandidate[]>([]);
+  const [ecarts, setEcarts] = useState<BankBalanceEcart[]>([]);
   const [runs, setRuns] = useState<SepaOutboundRun[]>([]);
   const [hints, setHints] = useState<Record<string, unknown>[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -96,19 +117,22 @@ export function BankScreen({ organization }: Props) {
     if (PREVIEW || !isTauriRuntime()) {
       setSnap(previewSnapshot());
       setCandidates(previewCandidates());
+      setEcarts(previewEcarts());
       setRuns([]);
       setHints([]);
       return;
     }
     try {
-      const [s, c, r, h] = await Promise.all([
+      const [s, c, e, r, h] = await Promise.all([
         api.bankReconciliationSnapshot(),
         api.listBankMatchCandidates(),
+        api.listBankBalanceEcarts(),
         api.listSepaRuns(),
         api.listSepaPayablesHint(),
       ]);
       setSnap(s);
       setCandidates(c);
+      setEcarts(e);
       setRuns(r);
       setHints(h);
     } catch (e) {
@@ -213,8 +237,9 @@ export function BankScreen({ organization }: Props) {
           <div>
             <h1>Banque</h1>
             <p className="muted">
-              Lettrage relevés OFX/CSV multi-mouvements ↔ factures (HITL) et export
-              SEPA pain.001 — jamais auto. Debiteur : {organization.name}
+              Lettrage relevés OFX/CSV ↔ factures, rapprochement solde 512, export
+              SEPA pain.001 — toujours HITL, jamais auto. Debiteur :{" "}
+              {organization.name}
               {organization.iban ? ` · ${organization.iban}` : " · IBAN Ma SAS manquant"}.
             </p>
           </div>
@@ -243,10 +268,63 @@ export function BankScreen({ organization }: Props) {
               Mouvements pending : {snap.pendingBankMovements ?? "—"}
             </li>
             <li>Candidats de lettrage : {snap.openMatchCandidates}</li>
+            <li>
+              Écarts solde relevé : {snap.openBalanceEcarts ?? 0}
+              {snap.primaryBalanceEcartCents != null
+                ? ` · principal ${formatEuros(snap.primaryBalanceEcartCents)}`
+                : ""}
+            </li>
             <li>Exports SEPA : {snap.sepaRunsCount}</li>
           </ul>
         </section>
       )}
+
+      <section className="stack gap">
+        <h2>Rapprochement solde (HITL)</h2>
+        <p className="muted">
+          Solde de clôture OFX/CSV vs ledger 512 (ou compte configuré sur le
+          relevé) — détection seule, aucun auto-post.
+        </p>
+        {ecarts.length === 0 ? (
+          <p className="muted">Aucun écart solde détecté.</p>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Relevé</th>
+                <th>Compte</th>
+                <th>Solde relevé</th>
+                <th>Solde ledger</th>
+                <th>Écart</th>
+                <th>As-of</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ecarts.map((e) => (
+                <tr key={e.documentImportId}>
+                  <td>
+                    {e.sourceFileName}
+                    <br />
+                    <span className="muted">
+                      #{e.documentImportId} · {e.importStatus}
+                      {e.pendingMovements > 0
+                        ? ` · ${e.pendingMovements} mvt pending`
+                        : ""}
+                    </span>
+                  </td>
+                  <td>{e.bankAccount}</td>
+                  <td>{formatEuros(e.statementBalanceCents)}</td>
+                  <td>{formatEuros(e.ledgerBalanceCents)}</td>
+                  <td>
+                    <strong>{formatEuros(e.ecartCents)}</strong>
+                  </td>
+                  <td>{e.statementBalanceDate ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
 
       <section className="stack gap">
         <h2>Propositions de lettrage</h2>

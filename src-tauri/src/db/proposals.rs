@@ -313,6 +313,7 @@ pub fn sync_proposals(conn: &Connection) -> DbResult<ProposalInbox> {
     sync_import_proposals(conn, &mut active_keys)?;
     sync_hector_purge_proposal(conn, &mut active_keys)?;
     sync_bank_match_proposals(conn, &mut active_keys)?;
+    sync_bank_balance_ecart_proposals(conn, &mut active_keys)?;
     sync_invoice_post_proposals(conn, &mut active_keys)?;
     sync_reminder_proposals(conn, &mut active_keys)?;
     sync_payroll_od_proposals(conn, &mut active_keys)?;
@@ -547,6 +548,84 @@ fn sync_import_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResul
                 payload: json!({ "documentImportId": doc.id }),
                 nav_target: Some("import-docs".into()),
                 risk_if_ignored: Some(risk.into()),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// SC-184 — écart solde relevé ↔ ledger 512 (HITL ack, jamais auto-post).
+fn sync_bank_balance_ecart_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
+    let ecarts = bank::list_bank_balance_ecarts(conn)?;
+    for e in ecarts {
+        // Clé inclut l’écart : un montant différent → nouvelle alerte après ack.
+        let key = format!(
+            "bank_balance_ecart:{}:{}",
+            e.document_import_id, e.ecart_cents
+        );
+        active.push(key.clone());
+        let euros_stmt = format!("{:.2}", e.statement_balance_cents as f64 / 100.0);
+        let euros_led = format!("{:.2}", e.ledger_balance_cents as f64 / 100.0);
+        let euros_ecart = format!("{:.2}", e.ecart_cents as f64 / 100.0);
+        let as_of = e
+            .statement_balance_date
+            .clone()
+            .unwrap_or_else(|| "aujourd’hui".into());
+        let pending_bit = if e.pending_movements > 0 {
+            format!(
+                " · {} mouvement(s) encore pending (lettrage incomplet)",
+                e.pending_movements
+            )
+        } else {
+            String::new()
+        };
+        upsert_open_proposal(
+            conn,
+            &ProposalSeed {
+                proposal_type: "bank_balance_ecart".into(),
+                title: format!(
+                    "Écart solde banque {} : {euros_ecart} € (relevé « {} »)",
+                    e.bank_account, e.source_file_name
+                ),
+                rationale: format!(
+                    "Solde clôture relevé {euros_stmt} € au {as_of} ≠ solde ledger {} \
+                     ({euros_led} €). Écart {euros_ecart} € — à investiguer (mouvements non \
+                     lettrés, OD manquante, date as-of). Accepter = prise en compte HITL, \
+                     **aucun** auto-post.",
+                    e.bank_account
+                ),
+                rationale_detail: Some(format!(
+                    "Import #{} ({}){pending_bit} · compte {} · statement − ledger",
+                    e.document_import_id, e.import_status, e.bank_account
+                )),
+                impact: json!({
+                    "documentImportId": e.document_import_id,
+                    "bankAccount": e.bank_account,
+                    "statementBalanceCents": e.statement_balance_cents,
+                    "ledgerBalanceCents": e.ledger_balance_cents,
+                    "ecartCents": e.ecart_cents,
+                    "asOf": e.statement_balance_date,
+                    "hitl": true,
+                    "noAutoPost": true,
+                }),
+                confidence: if e.pending_movements > 0 {
+                    "medium".into()
+                } else {
+                    "high".into()
+                },
+                provenance: "Banque — rapprochement solde relevé / ledger".into(),
+                provenance_key: key,
+                domain: "bank".into(),
+                payload: json!({
+                    "documentImportId": e.document_import_id,
+                    "action": "bank_balance_ecart",
+                    "ecartCents": e.ecart_cents,
+                }),
+                nav_target: Some("banque".into()),
+                risk_if_ignored: Some(
+                    "Solde banque non rapproché : risque d’écritures manquantes avant clôture."
+                        .into(),
+                ),
             },
         )?;
     }
@@ -1900,6 +1979,13 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
                 .ok_or_else(|| "Proposition match_bank sans invoiceId".to_string())?;
             let movement_index = p.payload.get("movementIndex").and_then(|v| v.as_i64());
             let _ = bank::apply_bank_match(conn, import_id, invoice_id, movement_index)?;
+            Ok(())
+        }
+        "bank_balance_ecart" => {
+            // SC-184 : écart solde relevé ↔ 512 — prise en compte HITL, zéro mutation ledger.
+            if auto {
+                return Err("Écart solde banque : pas d’auto (HITL)".into());
+            }
             Ok(())
         }
         "purge_non_comptable" => {

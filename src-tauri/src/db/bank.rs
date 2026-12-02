@@ -1,13 +1,16 @@
-//! Phase E4 / SC-181 — banque avancée : match relevé ↔ facture + export SEPA pain.001 HITL.
+//! Phase E4 / SC-181 / SC-184 — banque avancée : match, SEPA HITL, solde relevé ↔ 512.
 //!
 //! - `match_bank` : relevé `bank_statement` pending + facture ouverte, montant exact ;
 //!   acceptation = BQ 512/411 postée + paiement lié (**sans** 2ᵉ écriture BQ).
 //! - SC-181 : OFX/CSV multi-mouvements → un candidat / proposition par mouvement pending.
+//! - SC-184 : solde de clôture relevé vs ledger 512 (ou compte configuré) → proposition
+//!   `bank_balance_ecart` (HITL ack, **jamais** auto-post).
 //! - SEPA sortant : fichier local pain.001.001.03, **jamais** sans `hitl_confirmed`.
-//! - Jamais d’auto L2 sur match ou SEPA.
+//! - Jamais d’auto L2 sur match, écart solde ou SEPA.
 
 use super::bank_statement_parse::{
-    movements_from_extraction, write_movements_to_extraction,
+    bank_account_from_extraction, closing_balance_from_extraction, movements_from_extraction,
+    write_movements_to_extraction,
 };
 use super::{billing, documents, ledger, tax, DbResult};
 use crate::models::*;
@@ -487,17 +490,94 @@ pub fn apply_bank_match(
     })
 }
 
-fn account_512_totals(conn: &Connection) -> DbResult<(i64, i64)> {
-    let row: Result<(i64, i64), _> = conn.query_row(
-        "SELECT COALESCE(SUM(el.debit_cents), 0), COALESCE(SUM(el.credit_cents), 0)
-         FROM entry_line el
-         JOIN entry e ON e.id = el.entry_id
-         JOIN account a ON a.id = el.account_id
-         WHERE e.status = 'posted' AND a.number LIKE '512%'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    );
+fn account_bank_totals(
+    conn: &Connection,
+    account_prefix: &str,
+    as_of: Option<&str>,
+) -> DbResult<(i64, i64)> {
+    let like = format!("{}%", account_prefix.trim());
+    let row: Result<(i64, i64), _> = if let Some(as_of) = as_of.filter(|s| !s.is_empty()) {
+        conn.query_row(
+            "SELECT COALESCE(SUM(el.debit_cents), 0), COALESCE(SUM(el.credit_cents), 0)
+             FROM entry_line el
+             JOIN entry e ON e.id = el.entry_id
+             JOIN account a ON a.id = el.account_id
+             WHERE e.status = 'posted' AND a.number LIKE ?1 AND e.entry_date <= ?2",
+            params![like, as_of],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(SUM(el.debit_cents), 0), COALESCE(SUM(el.credit_cents), 0)
+             FROM entry_line el
+             JOIN entry e ON e.id = el.entry_id
+             JOIN account a ON a.id = el.account_id
+             WHERE e.status = 'posted' AND a.number LIKE ?1",
+            params![like],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    };
     Ok(row.unwrap_or((0, 0)))
+}
+
+fn account_512_totals(conn: &Connection) -> DbResult<(i64, i64)> {
+    account_bank_totals(conn, "512", None)
+}
+
+/// Liste les écarts solde de clôture relevé ↔ ledger (HITL, jamais auto).
+/// Sources : relevés `pending_review` / `confirmed` avec `bankClosingBalanceCents`.
+pub fn list_bank_balance_ecarts(conn: &Connection) -> DbResult<Vec<BankBalanceEcart>> {
+    let mut docs = documents::list_document_imports(conn, Some("pending_review"))?;
+    docs.extend(documents::list_document_imports(conn, Some("confirmed"))?);
+    let mut out = Vec::new();
+
+    for doc in docs {
+        if doc.doc_type != "bank_statement" {
+            continue;
+        }
+        let (Some(statement_cents), statement_date) =
+            closing_balance_from_extraction(&doc.extraction)
+        else {
+            continue;
+        };
+        let bank_account = bank_account_from_extraction(&doc.extraction);
+        let (debit, credit) =
+            account_bank_totals(conn, &bank_account, statement_date.as_deref())?;
+        let ledger_cents = debit - credit;
+        let ecart = statement_cents - ledger_cents;
+        if ecart == 0 {
+            continue;
+        }
+        let movs = movements_from_extraction(&doc.extraction);
+        let pending_movements = if movs.is_empty() {
+            if doc.status == "pending_review" {
+                1
+            } else {
+                0
+            }
+        } else {
+            movs.iter().filter(|m| m.status == "pending").count() as i64
+        };
+        out.push(BankBalanceEcart {
+            document_import_id: doc.id,
+            source_file_name: doc.source_file_name.clone(),
+            import_status: doc.status.clone(),
+            bank_account,
+            statement_balance_cents: statement_cents,
+            statement_balance_date: statement_date,
+            ledger_balance_cents: ledger_cents,
+            ecart_cents: ecart,
+            pending_movements,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        b.ecart_cents
+            .abs()
+            .cmp(&a.ecart_cents.abs())
+            .then(a.document_import_id.cmp(&b.document_import_id))
+    });
+    Ok(out)
 }
 
 pub fn bank_reconciliation_snapshot(conn: &Connection) -> DbResult<BankReconciliationSnapshot> {
@@ -517,6 +597,9 @@ pub fn bank_reconciliation_snapshot(conn: &Connection) -> DbResult<BankReconcili
         }
     }
     let matches = list_bank_match_candidates(conn)?.len() as i64;
+    let ecarts = list_bank_balance_ecarts(conn)?;
+    let open_balance_ecarts = ecarts.len() as i64;
+    let primary = ecarts.first();
     let sepa_n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sepa_outbound_run WHERE status = 'exported'",
@@ -524,6 +607,14 @@ pub fn bank_reconciliation_snapshot(conn: &Connection) -> DbResult<BankReconcili
             |r| r.get(0),
         )
         .unwrap_or(0);
+    let notes = if open_balance_ecarts > 0 {
+        format!(
+            "Instantané 512 posté vs file relevés — {open_balance_ecarts} écart(s) solde relevé ↔ ledger (HITL, jamais auto)."
+        )
+    } else {
+        "Instantané 512 posté vs file relevés — OFX/CSV multi-mouvements lettrables unitairement (HITL)."
+            .into()
+    };
     Ok(BankReconciliationSnapshot {
         bank_account: "512".into(),
         ledger_debit_cents: debit,
@@ -533,8 +624,10 @@ pub fn bank_reconciliation_snapshot(conn: &Connection) -> DbResult<BankReconcili
         open_match_candidates: matches,
         sepa_runs_count: sepa_n,
         pending_bank_movements: pending_movements,
-        notes: "Instantané 512 posté vs file relevés — OFX/CSV multi-mouvements lettrables unitairement (HITL)."
-            .into(),
+        open_balance_ecarts,
+        primary_balance_ecart_cents: primary.map(|e| e.ecart_cents),
+        primary_statement_balance_cents: primary.map(|e| e.statement_balance_cents),
+        notes,
     })
 }
 
@@ -1133,5 +1226,111 @@ mod tests {
         let snap = bank_reconciliation_snapshot(&conn).unwrap();
         assert_eq!(snap.sepa_runs_count, 1);
         assert_eq!(snap.bank_account, "512");
+    }
+
+    #[test]
+    fn ofx_closing_balance_ecart_vs_512_no_auto() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("e4-bal.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = billing::list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .expect("demo draft invoice");
+        let issued = billing::issue_invoice(&conn, draft.id).unwrap();
+        ledger::post_entry(&conn, issued.entry_id.unwrap()).unwrap();
+        let remaining = issued.ttc_cents;
+
+        // Placeholder closing — will set relative to ledger after match.
+        let ofx = format!(
+            r#"OFXHEADER:100
+<OFX>
+<BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>CREDIT
+<DTPOSTED>20260415120000
+<TRNAMT>{euros:.2}
+<FITID>M0
+<NAME>{name}
+</STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL>
+<BALAMT>0.00
+<DTASOF>20260430120000
+</LEDGERBAL>
+</OFX>"#,
+            euros = remaining as f64 / 100.0,
+            name = issued.third_party_name,
+        );
+        let parsed = bank_statement_parse::parse_bank_statement_text(
+            &ofx,
+            Path::new("releve-bal.ofx"),
+        )
+        .unwrap();
+        let mut ext = json!({
+            "docType": "bank_statement",
+            "vatMode": "sans",
+            "journalCode": "BQ",
+            "bankStatementFormat": "ofx",
+            "counterpartAccount": "512",
+        });
+        bank_statement_parse::enrich_extraction_with_movements(&mut ext, &parsed);
+        let import_path = dir.path().join("releve-bal.ofx");
+        fs::write(&import_path, &ofx).unwrap();
+        conn.execute(
+            "INSERT INTO document_import(
+                doc_type, source_file_name, stored_path, mime_type,
+                extraction_method, extraction_json, confidence, status,
+                entry_id, created_at, confirmed_at, source_fingerprint, source_origin_path
+             ) VALUES ('bank_statement', 'releve-bal.ofx', ?1, 'application/x-ofx',
+                       'manual', ?2, 0.95, 'pending_review', NULL, ?3, NULL, NULL, NULL)",
+            params![
+                import_path.display().to_string(),
+                ext.to_string(),
+                now_iso()
+            ],
+        )
+        .unwrap();
+        let import_id = conn.last_insert_rowid();
+
+        let match_result =
+            apply_bank_match(&conn, import_id, issued.id, Some(0)).unwrap();
+        assert!(!match_result.import_still_pending);
+
+        let (d, c) = account_512_totals(&conn).unwrap();
+        let ledger_cents = d - c;
+        let statement_cents = ledger_cents + 1_234;
+        // Force closing balance = ledger + 12,34 € (écart volontaire).
+        let doc = documents::get_document_import(&conn, import_id).unwrap();
+        let mut extraction = doc.extraction.clone();
+        if let Some(obj) = extraction.as_object_mut() {
+            obj.insert("bankClosingBalanceCents".into(), json!(statement_cents));
+            obj.insert("bankClosingBalanceDate".into(), json!("2026-04-30"));
+        }
+        conn.execute(
+            "UPDATE document_import SET extraction_json = ?1 WHERE id = ?2",
+            params![extraction.to_string(), import_id],
+        )
+        .unwrap();
+
+        let ecarts = list_bank_balance_ecarts(&conn).unwrap();
+        let hit = ecarts
+            .iter()
+            .find(|e| e.document_import_id == import_id)
+            .expect("expected closing-balance écart");
+        assert_eq!(hit.ecart_cents, 1_234);
+        assert_eq!(hit.bank_account, "512");
+        assert_eq!(hit.statement_balance_date.as_deref(), Some("2026-04-30"));
+
+        let snap = bank_reconciliation_snapshot(&conn).unwrap();
+        assert!(snap.open_balance_ecarts >= 1);
+        assert_eq!(snap.primary_balance_ecart_cents, Some(hit.ecart_cents));
+        assert_eq!(
+            snap.primary_statement_balance_cents,
+            Some(statement_cents)
+        );
     }
 }

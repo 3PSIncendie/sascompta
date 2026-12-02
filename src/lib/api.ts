@@ -5,6 +5,7 @@ import type {
   Attachment,
   AuxBalanceReport,
   BalanceReport,
+  BankBalanceEcart,
   BankMatchCandidate,
   BankMatchResult,
   BankReconciliationSnapshot,
@@ -613,6 +614,8 @@ export const api = {
     }),
   bankReconciliationSnapshot: () =>
     invoke<BankReconciliationSnapshot>("bank_reconciliation_snapshot"),
+  listBankBalanceEcarts: () =>
+    invoke<BankBalanceEcart[]>("list_bank_balance_ecarts"),
   listSepaRuns: () => invoke<SepaOutboundRun[]>("list_sepa_runs"),
   listSepaPayablesHint: () =>
     invoke<Record<string, unknown>[]>("list_sepa_payables_hint"),

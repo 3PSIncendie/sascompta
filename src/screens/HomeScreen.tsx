@@ -540,13 +540,14 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
       {bankSnap &&
         (bankSnap.pendingBankImports > 0 ||
           bankSnap.openMatchCandidates > 0 ||
+          (bankSnap.openBalanceEcarts ?? 0) > 0 ||
           bankSnap.sepaRunsCount > 0) && (
           <section className="panel" aria-label="Banque — file à traiter">
             <header className="page-head">
               <div>
                 <h2>Banque</h2>
                 <p className="muted">
-                  Instantané 512 et lettrage relevés — SEPA toujours HITL.
+                  Instantané 512, lettrage et écarts solde — SEPA toujours HITL.
                 </p>
               </div>
               <button type="button" onClick={() => onNavigate("banque")}>
@@ -560,6 +561,13 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
               <li>
                 Candidats de lettrage :{" "}
                 <strong>{bankSnap.openMatchCandidates}</strong>
+              </li>
+              <li>
+                Écarts solde relevé :{" "}
+                <strong>{bankSnap.openBalanceEcarts ?? 0}</strong>
+                {bankSnap.primaryBalanceEcartCents != null
+                  ? ` (${formatEuros(bankSnap.primaryBalanceEcartCents)})`
+                  : ""}
               </li>
               <li>
                 Exports SEPA : <strong>{bankSnap.sepaRunsCount}</strong>
