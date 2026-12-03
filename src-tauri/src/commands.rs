@@ -1996,6 +1996,11 @@ pub fn detect_anthropic_cli_credentials() -> Result<AnthropicCliDetectResult, St
 }
 
 #[tauri::command]
+pub fn start_anthropic_cli_login() -> Result<AnthropicCliLoginLaunchResult, String> {
+    Ok(crate::anthropic_cli::start_anthropic_cli_login())
+}
+
+#[tauri::command]
 pub fn import_anthropic_cli_credentials(
     state: State<'_, AppState>,
     confirmed: bool,

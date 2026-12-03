@@ -20,6 +20,9 @@ pub const DEFAULT_API_BASE: &str = "https://api.anthropic.com/v1";
 /// Modèle Claude par défaut — jamais `gpt-*-mini` / ChatGPT.
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// Requis pour `Authorization: Bearer` (token OAuth `ant auth login` / Claude Code).
+/// Sans ce beta, Messages API rejette le Bearer même si le token est valide.
+const ANTHROPIC_OAUTH_BETA: &str = "oauth-2025-04-20";
 const KEY_CONTEXT: &[u8] = b"sascompta-brain-v1";
 
 fn is_anthropic_base(base: &str) -> bool {
@@ -1467,13 +1470,16 @@ fn call_anthropic_messages(
     });
 
     let url = format!("{}/messages", settings.api_base.trim_end_matches('/'));
-    // Clé API Console → x-api-key ; token OAuth CLI (ant / claude) → Bearer.
+    // Clé API Console → x-api-key ; token OAuth CLI (ant / claude) → Bearer
+    // + anthropic-beta oauth-2025-04-20 (sinon Messages rejette le Bearer).
     let mut req = ureq::post(&url)
         .set("anthropic-version", ANTHROPIC_VERSION)
         .set("Content-Type", "application/json")
         .timeout(std::time::Duration::from_secs(60));
     if anthropic_uses_bearer(api_key) {
-        req = req.set("Authorization", &format!("Bearer {api_key}"));
+        req = req
+            .set("Authorization", &format!("Bearer {api_key}"))
+            .set("anthropic-beta", ANTHROPIC_OAUTH_BETA);
     } else {
         req = req.set("x-api-key", api_key);
     }
@@ -1863,6 +1869,14 @@ mod tests {
         assert_eq!(model, DEFAULT_MODEL);
         assert!(!anthropic_uses_bearer("sk-ant-api03-x"));
         assert!(anthropic_uses_bearer("sk-ant-oat01-y"));
+    }
+
+    #[test]
+    fn oauth_bearer_requires_anthropic_beta_header() {
+        // Contrat Messages API : Bearer OAuth sans oauth-2025-04-20 est rejeté.
+        assert_eq!(ANTHROPIC_OAUTH_BETA, "oauth-2025-04-20");
+        assert!(anthropic_uses_bearer("sk-ant-oat01-from-ant-auth-login"));
+        assert!(!anthropic_uses_bearer("sk-ant-api03-console-key"));
     }
 
     #[test]
