@@ -190,6 +190,7 @@ pub fn run() {
             commands::validate_payslip,
             commands::delete_payslip,
             commands::build_payslip_entry_draft,
+            commands::preview_dsn_export,
             commands::export_dsn_oriented,
             commands::get_autonomy_level,
             commands::set_autonomy_level,

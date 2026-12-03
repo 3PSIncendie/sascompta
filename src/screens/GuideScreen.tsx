@@ -293,7 +293,7 @@ export function GuideScreen({ workspace, onNavigate }: Props) {
             Factur-X local + file PDP stub (SasCompta n’est pas une PDP)
           </li>
           <li>
-            Bulletins + OD paie + export DSN-oriented (dépôt = hors app)
+            Bulletins + OD paie + export DSN enrichi assisté (dépôt = HITL)
           </li>
         </ul>
       </section>

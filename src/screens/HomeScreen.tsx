@@ -184,7 +184,7 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
           savePrepareContext(dossier);
           const labels: Record<string, string> = {
             prepare_ca3: `Dossier CA3 ${dossier.periodKey} préparé — ouvrez TVA pour relire.`,
-            prepare_dsn: `Dossier social ${dossier.periodKey} préparé — ouvrez Paie pour relire.`,
+            prepare_dsn: `Dossier social ${dossier.periodKey} préparé — ouvrez Paie pour checklist / export DSN enrichi.`,
             einvoice_queue: `Dossier e-facture ${dossier.periodKey} préparé — file local_ready + e-reporting brouillon.`,
             prepare_is: `Dossier IS ${dossier.periodKey} préparé — estimation simplifiée (HITL).`,
             prepare_liasse: `Dossier liasse ${dossier.periodKey} préparé — brouillon local.`,

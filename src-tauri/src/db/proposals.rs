@@ -1109,7 +1109,7 @@ fn build_deadline_seeds(
         proposal_type: "prepare_dsn".into(),
         title: "Préparer la DSN mensuelle".into(),
         due_date: dsn_due.clone(),
-        detail: "Export DSN-oriented depuis Paie (bulletins validés). Dépôt = hors app."
+        detail: "Export DSN enrichi assisté depuis Paie (bulletins validés). Dépôt = HITL / hors app."
             .into(),
         severity: severity_for(today, &dsn_due),
         nav: "paie".into(),
@@ -1732,7 +1732,7 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
         }
         "prepare_dsn" => {
             // Phase C2 : accepter = préparer le dossier social / DSN (snapshot).
-            // Aucun export fichier ni dépôt — HITL pour l’export DSN-oriented.
+            // Aucun export fichier ni dépôt — HITL pour l’export DSN enrichi (M10).
             if auto {
                 return Err("Deadline : pas d’auto".into());
             }

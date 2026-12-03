@@ -195,8 +195,23 @@ fn write_partner_packet(
     fs::create_dir_all(&dir)?;
     let stem = format!("dsn-{}", dossier.period_key.replace('/', "-"));
     let json_path = dir.join(format!("{stem}.json"));
+    let export_path = export.path.clone().unwrap_or_default();
+    let assisted_json = if export_path.ends_with(".json") {
+        Some(export_path.clone())
+    } else if !export_path.is_empty() {
+        let p = std::path::Path::new(&export_path);
+        p.parent().map(|parent| {
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("dsn-oriented");
+            parent.join(format!("{stem}.json")).display().to_string()
+        })
+    } else {
+        None
+    };
     let packet = serde_json::json!({
-        "schema": "sascompta.dsn.partner_outbox.v1",
+        "schema": "sascompta.dsn.partner_outbox.v2",
         "kind": "dsn",
         "dossierId": dossier.id,
         "periodKey": dossier.period_key,
@@ -212,9 +227,11 @@ fn write_partner_packet(
             "siret": org.siret,
         },
         "exportRunId": export.id,
-        "csvPath": export.path,
+        "exportPath": export.path,
+        "assistedJsonPath": assisted_json,
+        "assistedSchema": hr::DSN_ASSISTED_SCHEMA,
         "checklistJson": export.checklist_json,
-        "note": "Paquet local pour partenaire dépôt DSN — SasCompta n’appelle aucun endpoint réseau.",
+        "note": "Paquet local pour partenaire dépôt DSN (export M10 enrichi) — SasCompta n’appelle aucun endpoint réseau.",
         "submittedAt": now,
     });
     fs::write(
@@ -273,7 +290,7 @@ pub fn dsn_deposit_submit(
     let now = now_iso();
     let provider = profile.provider.clone();
 
-    // Génère / réutilise un export CSV DSN-oriented (artefact local).
+    // Génère un export DSN enrichi assisté M10 (JSON + CSV locaux).
     let export_dir = if mode == "partner_outbox" {
         PathBuf::from(
             profile
@@ -286,11 +303,12 @@ pub fn dsn_deposit_submit(
         std::env::temp_dir().join("sascompta-dsn-stub")
     };
     fs::create_dir_all(&export_dir)?;
-    let csv_path = export_dir.join(format!(
-        "dsn-oriented-{}.csv",
+    let export_path = export_dir.join(format!(
+        "dsn-assisted-{}",
         dossier.period_key.replace('/', "-")
     ));
-    let export = hr::export_dsn_oriented(conn, &dossier.period_key, &csv_path)?;
+    // Stem sans extension → export écrit .json + .csv enrichis (M10).
+    let export = hr::export_dsn_oriented(conn, &dossier.period_key, &export_path)?;
 
     let (status, summary, payload_path) = if mode == "partner_outbox" {
         let path = write_partner_packet(&profile, &dossier, &export, &org, &now)?;
@@ -311,7 +329,7 @@ pub fn dsn_deposit_submit(
                 provider.as_deref().unwrap_or("?"),
                 dossier.period_key
             ),
-            Some(csv_path.display().to_string()),
+            export.path.clone(),
         )
     };
 

@@ -431,7 +431,7 @@ export function buildDeadlines(input: DeadlineInput): DeadlineItem[] {
     title: "DSN mensuelle (export assisté)",
     dueDate: dsnDue,
     detail:
-      "Préparez l’export DSN-oriented depuis Paie (bulletins validés). Dépôt net-entreprises = hors app.",
+      "Préparez l’export DSN enrichi assisté depuis Paie (bulletins validés). Dépôt = HITL / hors app.",
     severity: severityFor(today, dsnDue),
   });
 

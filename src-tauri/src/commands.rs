@@ -990,6 +990,14 @@ pub fn build_payslip_entry_draft(
 }
 
 #[tauri::command]
+pub fn preview_dsn_export(
+    state: State<'_, AppState>,
+    period_ym: String,
+) -> Result<DsnExportPreview, String> {
+    db::with_conn(&state, |c| db::hr::preview_dsn_export(c, &period_ym)).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn export_dsn_oriented(
     state: State<'_, AppState>,
     period_ym: String,
