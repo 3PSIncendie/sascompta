@@ -1838,6 +1838,13 @@ pub fn bank_reconciliation_snapshot(
 }
 
 #[tauri::command]
+pub fn list_bank_balance_ecarts(
+    state: State<'_, AppState>,
+) -> Result<Vec<BankBalanceEcart>, String> {
+    db::with_conn(&state, db::bank::list_bank_balance_ecarts).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn list_sepa_runs(state: State<'_, AppState>) -> Result<Vec<SepaOutboundRun>, String> {
     db::with_conn(&state, db::bank::list_sepa_runs).map_err(map_err)
 }

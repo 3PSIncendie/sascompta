@@ -106,7 +106,7 @@ describe("proposals helpers", () => {
       acceptActionLabelFr(
         stub({ id: 4, domain: "deadline", confidence: "high", type: "prepare_ca3" }),
       ),
-    ).toBe("Accepter");
+    ).toBe("Préparer CA3");
     expect(
       acceptActionLabelFr(
         stub({
@@ -117,6 +117,16 @@ describe("proposals helpers", () => {
         }),
       ),
     ).toBe("Purger non-comptable");
+    expect(
+      acceptActionLabelFr(
+        stub({
+          id: 6,
+          domain: "bank",
+          confidence: "high",
+          type: "bank_balance_ecart",
+        }),
+      ),
+    ).toBe("Prendre en compte (HITL)");
   });
 
   it("preview inbox is ready for browser mode", () => {

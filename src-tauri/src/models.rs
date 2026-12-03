@@ -1666,7 +1666,32 @@ pub struct BankReconciliationSnapshot {
     /// Mouvements OFX/CSV encore `pending` (tous relevés en revue).
     #[serde(default)]
     pub pending_bank_movements: i64,
+    /// Nombre d’écarts solde relevé ↔ ledger (propositions HITL).
+    #[serde(default)]
+    pub open_balance_ecarts: i64,
+    /// Premier écart significatif (statement − ledger), si présent.
+    #[serde(default)]
+    pub primary_balance_ecart_cents: Option<i64>,
+    #[serde(default)]
+    pub primary_statement_balance_cents: Option<i64>,
     pub notes: String,
+}
+
+/// Écart solde de clôture relevé vs ledger banque (512 ou compte configuré).
+/// HITL only — jamais d’auto-post OD.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankBalanceEcart {
+    pub document_import_id: i64,
+    pub source_file_name: String,
+    pub import_status: String,
+    pub bank_account: String,
+    pub statement_balance_cents: i64,
+    pub statement_balance_date: Option<String>,
+    pub ledger_balance_cents: i64,
+    /// `statement − ledger` (positif = relevé > ledger).
+    pub ecart_cents: i64,
+    pub pending_movements: i64,
 }
 
 /// Export SEPA credit transfer — **toujours** HITL (`hitl_confirmed` obligatoire).

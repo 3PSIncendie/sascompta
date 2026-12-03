@@ -1191,7 +1191,23 @@ export interface BankReconciliationSnapshot {
   openMatchCandidates: number;
   sepaRunsCount: number;
   pendingBankMovements?: number;
+  openBalanceEcarts?: number;
+  primaryBalanceEcartCents?: number | null;
+  primaryStatementBalanceCents?: number | null;
   notes: string;
+}
+
+/** SC-184 — écart solde clôture relevé vs ledger 512 (HITL). */
+export interface BankBalanceEcart {
+  documentImportId: number;
+  sourceFileName: string;
+  importStatus: string;
+  bankAccount: string;
+  statementBalanceCents: number;
+  statementBalanceDate?: string | null;
+  ledgerBalanceCents: number;
+  ecartCents: number;
+  pendingMovements: number;
 }
 
 export interface SepaExportInput {

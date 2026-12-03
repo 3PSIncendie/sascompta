@@ -228,6 +228,7 @@ pub fn run() {
             commands::list_bank_match_candidates,
             commands::apply_bank_match,
             commands::bank_reconciliation_snapshot,
+            commands::list_bank_balance_ecarts,
             commands::list_sepa_runs,
             commands::list_sepa_payables_hint,
             commands::export_sepa_credit_transfer,

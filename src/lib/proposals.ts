@@ -139,6 +139,9 @@ export function acceptActionLabelFr(p: Proposal): string {
   if (p.type === "match_bank") {
     return "Lettrer banque (HITL)";
   }
+  if (p.type === "bank_balance_ecart") {
+    return "Prendre en compte (HITL)";
+  }
   if (p.type === "einvoice_queue") {
     return "Préparer e-facture";
   }
