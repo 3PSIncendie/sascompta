@@ -7,6 +7,8 @@ import {
   CONTRACT_STATUS_LABELS,
   formatHoursBp,
   parseHoursToBp,
+  parseRateToBp,
+  rateBpToInput,
 } from "../modules/hr/format";
 import { previewContracts, previewEmployees } from "../modules/hr/preview";
 import type {
@@ -23,7 +25,11 @@ const PREVIEW =
 
 type Tab = "salaries" | "contrats";
 
-const emptyEmployee = (): CreateEmployeeInput => ({
+type EmployeeForm = Omit<CreateEmployeeInput, "defaultPasRateBp"> & {
+  defaultPasRate: string;
+};
+
+const emptyEmployee = (): EmployeeForm => ({
   code: "",
   firstName: "",
   lastName: "",
@@ -31,6 +37,7 @@ const emptyEmployee = (): CreateEmployeeInput => ({
   address: "",
   email: "",
   ibanRef: "",
+  defaultPasRate: "",
   active: true,
 });
 
@@ -108,6 +115,7 @@ export function EmployeesScreen() {
       address: emp.address ?? "",
       email: emp.email ?? "",
       ibanRef: emp.ibanRef ?? "",
+      defaultPasRate: rateBpToInput(emp.defaultPasRateBp),
       active: emp.active,
     });
     setContractForm((f) => ({ ...f, employeeId: emp.id }));
@@ -128,12 +136,17 @@ export function EmployeesScreen() {
         setStatus("Aperçu : enregistrement simulé.");
         return;
       }
+      const pasBp = parseRateToBp(form.defaultPasRate);
       const input: CreateEmployeeInput = {
-        ...form,
+        code: form.code,
+        firstName: form.firstName,
+        lastName: form.lastName,
         birthDate: form.birthDate || null,
         address: form.address || null,
         email: form.email || null,
         ibanRef: form.ibanRef || null,
+        defaultPasRateBp: pasBp > 0 ? pasBp : null,
+        active: form.active,
       };
       const saved = editingId
         ? await api.updateEmployee(editingId, input)
@@ -165,6 +178,7 @@ export function EmployeesScreen() {
         address: emp.address,
         email: emp.email,
         ibanRef: emp.ibanRef,
+        defaultPasRateBp: emp.defaultPasRateBp ?? null,
         active: !emp.active,
       });
       setStatus(emp.active ? `${emp.code} désactivé` : `${emp.code} réactivé`);
@@ -363,6 +377,21 @@ export function EmployeesScreen() {
                     setForm({ ...form, ibanRef: e.target.value })
                   }
                 />
+              </label>
+              <label className="field">
+                Taux PAS par défaut (%)
+                <input
+                  inputMode="decimal"
+                  placeholder="ex. 3,5"
+                  value={form.defaultPasRate}
+                  onChange={(e) =>
+                    setForm({ ...form, defaultPasRate: e.target.value })
+                  }
+                />
+                <small className="muted">
+                  Saisie L1 — préremplit les bulletins ; modifiable à la paie
+                  (HITL). Pas d’API DGFiP.
+                </small>
               </label>
               {editingId != null && (
                 <label className="field checkbox">
