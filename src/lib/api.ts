@@ -6,8 +6,10 @@ import type {
   AuxBalanceReport,
   BalanceReport,
   BankBalanceEcart,
+  BankIgnoreResult,
   BankMatchCandidate,
   BankMatchResult,
+  BankPendingMovement,
   BankReconciliationSnapshot,
   CloseYearResult,
   ClosingChecklist,
@@ -615,6 +617,23 @@ export const api = {
       documentImportId,
       invoiceId,
       movementIndex: movementIndex ?? null,
+    }),
+  listPendingBankMovements: () =>
+    invoke<BankPendingMovement[]>("list_pending_bank_movements"),
+  ignoreBankMovement: (
+    documentImportId: number,
+    movementIndex: number,
+    reason?: string | null,
+  ) =>
+    invoke<BankIgnoreResult>("ignore_bank_movement", {
+      documentImportId,
+      movementIndex,
+      reason: reason ?? null,
+    }),
+  restoreBankMovement: (documentImportId: number, movementIndex: number) =>
+    invoke<BankIgnoreResult>("restore_bank_movement", {
+      documentImportId,
+      movementIndex,
     }),
   bankReconciliationSnapshot: () =>
     invoke<BankReconciliationSnapshot>("bank_reconciliation_snapshot"),

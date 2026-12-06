@@ -1652,6 +1652,40 @@ pub struct BankMatchResult {
     pub import_still_pending: bool,
 }
 
+/// Mouvement OFX/CSV encore `pending` (ou récemment `ignored`) pour revue HITL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankPendingMovement {
+    pub document_import_id: i64,
+    pub source_file_name: String,
+    pub movement_index: i64,
+    pub amount_cents: i64,
+    pub bank_direction: String,
+    #[serde(default)]
+    pub movement_date: Option<String>,
+    #[serde(default)]
+    pub movement_label: Option<String>,
+    /// `pending` | `ignored` (liste UI ; matched exclus).
+    pub status: String,
+    #[serde(default)]
+    pub ignore_reason: Option<String>,
+    /// `true` s’il existe déjà un candidat `match_bank` pour ce mouvement.
+    pub has_match_candidate: bool,
+}
+
+/// Résultat ignore / restore mouvement — **aucun** post ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankIgnoreResult {
+    pub document_import_id: i64,
+    pub movement_index: i64,
+    pub status: String,
+    /// `true` si le relevé reste en revue (autres mouvements pending).
+    pub import_still_pending: bool,
+    #[serde(default)]
+    pub import_status: String,
+}
+
 /// Instantané léger rapprochement 512 (+ file multi-mouvements OFX/CSV).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1182,6 +1182,28 @@ export interface BankMatchResult {
   importStillPending?: boolean;
 }
 
+/** Mouvement OFX/CSV pending ou ignored (HITL, pas de post). */
+export interface BankPendingMovement {
+  documentImportId: number;
+  sourceFileName: string;
+  movementIndex: number;
+  amountCents: number;
+  bankDirection: string;
+  movementDate?: string | null;
+  movementLabel?: string | null;
+  status: string;
+  ignoreReason?: string | null;
+  hasMatchCandidate: boolean;
+}
+
+export interface BankIgnoreResult {
+  documentImportId: number;
+  movementIndex: number;
+  status: string;
+  importStillPending: boolean;
+  importStatus: string;
+}
+
 export interface BankReconciliationSnapshot {
   bankAccount: string;
   ledgerDebitCents: number;

@@ -1831,6 +1831,43 @@ pub fn apply_bank_match(
 }
 
 #[tauri::command]
+pub fn list_pending_bank_movements(
+    state: State<'_, AppState>,
+) -> Result<Vec<BankPendingMovement>, String> {
+    db::with_conn(&state, db::bank::list_pending_bank_movements).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ignore_bank_movement(
+    state: State<'_, AppState>,
+    document_import_id: i64,
+    movement_index: i64,
+    reason: Option<String>,
+) -> Result<BankIgnoreResult, String> {
+    db::with_conn(&state, |c| {
+        db::bank::ignore_bank_movement(
+            c,
+            document_import_id,
+            movement_index,
+            reason.as_deref(),
+        )
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn restore_bank_movement(
+    state: State<'_, AppState>,
+    document_import_id: i64,
+    movement_index: i64,
+) -> Result<BankIgnoreResult, String> {
+    db::with_conn(&state, |c| {
+        db::bank::restore_bank_movement(c, document_import_id, movement_index)
+    })
+    .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn bank_reconciliation_snapshot(
     state: State<'_, AppState>,
 ) -> Result<BankReconciliationSnapshot, String> {

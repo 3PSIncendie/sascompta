@@ -5,8 +5,10 @@
 //! - SC-181 : OFX/CSV multi-mouvements → un candidat / proposition par mouvement pending.
 //! - SC-184 : solde de clôture relevé vs ledger 512 (ou compte configuré) → proposition
 //!   `bank_balance_ecart` (HITL ack, **jamais** auto-post).
+//! - Ignore mouvement : marque `ignored` (HITL) — **aucun** post ledger ; confirme le relevé
+//!   quand plus aucun `pending` (entry_id = dernier match ou NULL si tout ignoré).
 //! - SEPA sortant : fichier local pain.001.001.03, **jamais** sans `hitl_confirmed`.
-//! - Jamais d’auto L2 sur match, écart solde ou SEPA.
+//! - Jamais d’auto L2 sur match, ignore, écart solde ou SEPA.
 
 use super::bank_statement_parse::{
     bank_account_from_extraction, closing_balance_from_extraction, movements_from_extraction,
@@ -487,6 +489,219 @@ pub fn apply_bank_match(
         payment,
         movement_index: resolved_index,
         import_still_pending: still_pending,
+    })
+}
+
+/// Liste les mouvements `pending` / `ignored` des relevés encore en revue (HITL).
+pub fn list_pending_bank_movements(conn: &Connection) -> DbResult<Vec<BankPendingMovement>> {
+    let docs = documents::list_document_imports(conn, Some("pending_review"))?;
+    let candidates = list_bank_match_candidates(conn)?;
+    let mut out = Vec::new();
+    for doc in docs {
+        if doc.doc_type != "bank_statement" {
+            continue;
+        }
+        let movements = movements_from_extraction(&doc.extraction);
+        for m in movements {
+            if m.status != "pending" && m.status != "ignored" {
+                continue;
+            }
+            let has_match = candidates.iter().any(|c| {
+                c.document_import_id == doc.id && c.movement_index == Some(m.index)
+            });
+            out.push(BankPendingMovement {
+                document_import_id: doc.id,
+                source_file_name: doc.source_file_name.clone(),
+                movement_index: m.index,
+                amount_cents: m.amount_cents,
+                bank_direction: m.direction.clone(),
+                movement_date: m.date.clone(),
+                movement_label: m.label.clone().or_else(|| m.name.clone()),
+                status: m.status.clone(),
+                ignore_reason: m.ignore_reason.clone(),
+                has_match_candidate: has_match,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.document_import_id
+            .cmp(&b.document_import_id)
+            .then(a.movement_index.cmp(&b.movement_index))
+    });
+    Ok(out)
+}
+
+fn last_matched_entry_id(
+    movements: &[super::bank_statement_parse::BankStatementMovement],
+) -> Option<i64> {
+    movements
+        .iter()
+        .rev()
+        .find(|m| m.status == "matched")
+        .and_then(|m| m.entry_id)
+}
+
+/// Ignore un mouvement OFX/CSV — **aucun** post ledger (HITL forever).
+pub fn ignore_bank_movement(
+    conn: &Connection,
+    import_id: i64,
+    movement_index: i64,
+    reason: Option<&str>,
+) -> DbResult<BankIgnoreResult> {
+    let doc = documents::get_document_import(conn, import_id)?;
+    if doc.doc_type != "bank_statement" {
+        return Err("Ignore mouvement réservé aux relevés (bank_statement)".into());
+    }
+    if doc.status != "pending_review" {
+        return Err("Relevé déjà confirmé ou non en revue — ignore impossible".into());
+    }
+    let mut movements = movements_from_extraction(&doc.extraction);
+    if movements.is_empty() {
+        return Err(
+            "Relevé mono-ligne legacy : ignore multi-mouvements uniquement (OFX/CSV)".into(),
+        );
+    }
+    let mov = movements
+        .iter_mut()
+        .find(|m| m.index == movement_index)
+        .ok_or_else(|| format!("Mouvement #{movement_index} introuvable sur le relevé"))?;
+    if mov.status == "matched" {
+        return Err(format!(
+            "Mouvement #{movement_index} déjà lettré — ignore interdit (contrepassation séparée)"
+        )
+        .into());
+    }
+    if mov.status == "ignored" {
+        return Err(format!("Mouvement #{movement_index} déjà ignoré").into());
+    }
+    if mov.status != "pending" {
+        return Err(format!(
+            "Mouvement #{movement_index} non ignoreable (status {})",
+            mov.status
+        )
+        .into());
+    }
+    let reason_trim = reason.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    mov.status = "ignored".into();
+    mov.matched_invoice_id = None;
+    mov.entry_id = None;
+    mov.ignore_reason = reason_trim;
+
+    let mut extraction = doc.extraction.clone();
+    write_movements_to_extraction(&mut extraction, &movements);
+    if let Some(obj) = extraction.as_object_mut() {
+        obj.insert("lastIgnoredMovementIndex".into(), json!(movement_index));
+        obj.insert("lastIgnoredAt".into(), json!(now_iso()));
+        obj.insert("lastIgnoredHitl".into(), json!(true));
+    }
+
+    let still_pending = movements.iter().any(|m| m.status == "pending");
+    let now = now_iso();
+    let (import_status, entry_id) = if still_pending {
+        let updated = conn.execute(
+            "UPDATE document_import SET extraction_json = ?1
+             WHERE id = ?2 AND status = 'pending_review'",
+            params![extraction.to_string(), import_id],
+        )?;
+        if updated != 1 {
+            return Err("Mise à jour concurrente — ignore non appliqué".into());
+        }
+        ("pending_review".into(), None)
+    } else {
+        let entry_id = last_matched_entry_id(&movements);
+        if let Some(obj) = extraction.as_object_mut() {
+            obj.insert("confirmedDocType".into(), json!("bank_statement"));
+            obj.insert("confirmedJournal".into(), json!("BQ"));
+            obj.insert("confirmedVatMode".into(), json!("sans"));
+            obj.insert("confirmedViaIgnore".into(), json!(true));
+            if let Some(eid) = entry_id {
+                obj.insert("confirmedEntryId".into(), json!(eid));
+            }
+        }
+        let updated = match entry_id {
+            Some(eid) => conn.execute(
+                "UPDATE document_import SET
+                    extraction_json = ?1,
+                    status = 'confirmed',
+                    entry_id = ?2,
+                    confirmed_at = ?3
+                 WHERE id = ?4 AND status = 'pending_review'",
+                params![extraction.to_string(), eid, now, import_id],
+            )?,
+            None => conn.execute(
+                "UPDATE document_import SET
+                    extraction_json = ?1,
+                    status = 'confirmed',
+                    entry_id = NULL,
+                    confirmed_at = ?2
+                 WHERE id = ?3 AND status = 'pending_review'",
+                params![extraction.to_string(), now, import_id],
+            )?,
+        };
+        if updated != 1 {
+            return Err("Mise à jour concurrente — ignore non appliqué".into());
+        }
+        ("confirmed".into(), entry_id)
+    };
+    let _ = entry_id;
+
+    Ok(BankIgnoreResult {
+        document_import_id: import_id,
+        movement_index,
+        status: "ignored".into(),
+        import_still_pending: still_pending,
+        import_status,
+    })
+}
+
+/// Restaure un mouvement `ignored` → `pending` tant que le relevé est en revue.
+pub fn restore_bank_movement(
+    conn: &Connection,
+    import_id: i64,
+    movement_index: i64,
+) -> DbResult<BankIgnoreResult> {
+    let doc = documents::get_document_import(conn, import_id)?;
+    if doc.doc_type != "bank_statement" {
+        return Err("Restore mouvement réservé aux relevés (bank_statement)".into());
+    }
+    if doc.status != "pending_review" {
+        return Err(
+            "Relevé déjà confirmé — restore impossible (réouvrir la revue non supporté)".into(),
+        );
+    }
+    let mut movements = movements_from_extraction(&doc.extraction);
+    let mov = movements
+        .iter_mut()
+        .find(|m| m.index == movement_index)
+        .ok_or_else(|| format!("Mouvement #{movement_index} introuvable sur le relevé"))?;
+    if mov.status != "ignored" {
+        return Err(format!(
+            "Mouvement #{movement_index} n’est pas ignoré (status {})",
+            mov.status
+        )
+        .into());
+    }
+    mov.status = "pending".into();
+    mov.ignore_reason = None;
+
+    let mut extraction = doc.extraction.clone();
+    write_movements_to_extraction(&mut extraction, &movements);
+
+    let updated = conn.execute(
+        "UPDATE document_import SET extraction_json = ?1
+         WHERE id = ?2 AND status = 'pending_review'",
+        params![extraction.to_string(), import_id],
+    )?;
+    if updated != 1 {
+        return Err("Mise à jour concurrente — restore non appliqué".into());
+    }
+
+    Ok(BankIgnoreResult {
+        document_import_id: import_id,
+        movement_index,
+        status: "pending".into(),
+        import_still_pending: true,
+        import_status: "pending_review".into(),
     })
 }
 
@@ -1160,6 +1375,126 @@ mod tests {
                 || err.contains("payé"),
             "unexpected rematch error: {err}"
         );
+    }
+
+    #[test]
+    fn ignore_bank_movement_no_ledger_post_and_confirms() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ignore-mvt.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let ofx = r#"OFXHEADER:100
+<OFX>
+<BANKTRANLIST>
+<STMTTRN>
+<TRNTYPE>DEBIT
+<DTPOSTED>20260416120000
+<TRNAMT>-12.34
+<FITID>M0
+<NAME>URSSAF
+<MEMO>Cotisations
+</STMTTRN>
+<STMTTRN>
+<TRNTYPE>DEBIT
+<DTPOSTED>20260417120000
+<TRNAMT>-5.00
+<FITID>M1
+<NAME>FRAIS
+</STMTTRN>
+</BANKTRANLIST>
+</OFX>"#;
+        let parsed = bank_statement_parse::parse_bank_statement_text(
+            ofx,
+            Path::new("releve-ignore.ofx"),
+        )
+        .unwrap();
+        assert_eq!(parsed.movements.len(), 2);
+        let mut ext = json!({
+            "docType": "bank_statement",
+            "vatMode": "sans",
+            "journalCode": "BQ",
+            "bankStatementFormat": "ofx",
+        });
+        bank_statement_parse::enrich_extraction_with_movements(&mut ext, &parsed);
+        let import_path = dir.path().join("releve-ignore.ofx");
+        fs::write(&import_path, ofx).unwrap();
+        conn.execute(
+            "INSERT INTO document_import(
+                doc_type, source_file_name, stored_path, mime_type,
+                extraction_method, extraction_json, confidence, status,
+                entry_id, created_at, confirmed_at, source_fingerprint, source_origin_path
+             ) VALUES ('bank_statement', 'releve-ignore.ofx', ?1, 'application/x-ofx',
+                       'manual', ?2, 0.95, 'pending_review', NULL, ?3, NULL, NULL, NULL)",
+            params![
+                import_path.display().to_string(),
+                ext.to_string(),
+                now_iso()
+            ],
+        )
+        .unwrap();
+        let import_id = conn.last_insert_rowid();
+
+        let posted_before: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE status = 'posted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let pending = list_pending_bank_movements(&conn).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert!(!pending[0].has_match_candidate);
+
+        let ign = ignore_bank_movement(&conn, import_id, 0, Some("Cotisations hors facture VTE"))
+            .unwrap();
+        assert_eq!(ign.status, "ignored");
+        assert!(ign.import_still_pending);
+        assert_eq!(ign.import_status, "pending_review");
+
+        let posted_mid: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE status = 'posted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(posted_mid, posted_before, "ignore must never post ledger");
+
+        let restored = restore_bank_movement(&conn, import_id, 0).unwrap();
+        assert_eq!(restored.status, "pending");
+        let _ = ignore_bank_movement(&conn, import_id, 0, Some("Cotisations hors facture VTE"))
+            .unwrap();
+
+        let ign2 = ignore_bank_movement(&conn, import_id, 1, None).unwrap();
+        assert!(!ign2.import_still_pending);
+        assert_eq!(ign2.import_status, "confirmed");
+
+        let doc = documents::get_document_import(&conn, import_id).unwrap();
+        assert_eq!(doc.status, "confirmed");
+        assert!(doc.entry_id.is_none());
+        let movs = bank_statement_parse::movements_from_extraction(&doc.extraction);
+        assert!(movs.iter().all(|m| m.status == "ignored"));
+        assert_eq!(
+            movs[0].ignore_reason.as_deref(),
+            Some("Cotisations hors facture VTE")
+        );
+
+        let posted_after: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE status = 'posted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(posted_after, posted_before);
+
+        // Restore impossible une fois confirmé
+        let err = restore_bank_movement(&conn, import_id, 0)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("confirmé"), "unexpected: {err}");
     }
 
     #[test]

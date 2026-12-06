@@ -7,6 +7,7 @@ import { isTauriRuntime } from "../lib/updater";
 import type {
   BankBalanceEcart,
   BankMatchCandidate,
+  BankPendingMovement,
   BankReconciliationSnapshot,
   Organization,
   SepaOutboundRun,
@@ -88,6 +89,34 @@ function previewCandidates(): BankMatchCandidate[] {
   ];
 }
 
+function previewPendingMovements(): BankPendingMovement[] {
+  return [
+    {
+      documentImportId: 42,
+      sourceFileName: "releve-avril.ofx",
+      movementIndex: 1,
+      amountCents: 12_34,
+      bankDirection: "debit",
+      movementDate: "2026-04-16",
+      movementLabel: "URSSAF cotisations",
+      status: "pending",
+      hasMatchCandidate: false,
+    },
+    {
+      documentImportId: 42,
+      sourceFileName: "releve-avril.ofx",
+      movementIndex: 3,
+      amountCents: 5_00,
+      bankDirection: "debit",
+      movementDate: "2026-04-18",
+      movementLabel: "Frais carte",
+      status: "ignored",
+      ignoreReason: "Frais hors facture client",
+      hasMatchCandidate: false,
+    },
+  ];
+}
+
 interface Props {
   organization: Organization;
 }
@@ -95,6 +124,7 @@ interface Props {
 export function BankScreen({ organization }: Props) {
   const [snap, setSnap] = useState<BankReconciliationSnapshot | null>(null);
   const [candidates, setCandidates] = useState<BankMatchCandidate[]>([]);
+  const [pendingMvts, setPendingMvts] = useState<BankPendingMovement[]>([]);
   const [ecarts, setEcarts] = useState<BankBalanceEcart[]>([]);
   const [runs, setRuns] = useState<SepaOutboundRun[]>([]);
   const [hints, setHints] = useState<Record<string, unknown>[]>([]);
@@ -117,21 +147,24 @@ export function BankScreen({ organization }: Props) {
     if (PREVIEW || !isTauriRuntime()) {
       setSnap(previewSnapshot());
       setCandidates(previewCandidates());
+      setPendingMvts(previewPendingMovements());
       setEcarts(previewEcarts());
       setRuns([]);
       setHints([]);
       return;
     }
     try {
-      const [s, c, e, r, h] = await Promise.all([
+      const [s, c, m, e, r, h] = await Promise.all([
         api.bankReconciliationSnapshot(),
         api.listBankMatchCandidates(),
+        api.listPendingBankMovements(),
         api.listBankBalanceEcarts(),
         api.listSepaRuns(),
         api.listSepaPayablesHint(),
       ]);
       setSnap(s);
       setCandidates(c);
+      setPendingMvts(m);
       setEcarts(e);
       setRuns(r);
       setHints(h);
@@ -143,6 +176,77 @@ export function BankScreen({ organization }: Props) {
   useEffect(() => {
     void refresh();
   }, []);
+
+  async function onIgnoreMovement(m: BankPendingMovement) {
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(
+        `Ignore aperçu : relevé #${m.documentImportId} mvt #${m.movementIndex}`,
+      );
+      setPendingMvts((prev) =>
+        prev.map((x) =>
+          x.documentImportId === m.documentImportId &&
+          x.movementIndex === m.movementIndex
+            ? { ...x, status: "ignored", ignoreReason: "Aperçu HITL" }
+            : x,
+        ),
+      );
+      return;
+    }
+    const reason = window.prompt(
+      "Motif d’ignore (optionnel) — aucun post ledger :",
+      m.movementLabel ?? "",
+    );
+    if (reason === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.ignoreBankMovement(
+        m.documentImportId,
+        m.movementIndex,
+        reason.trim() || null,
+      );
+      const pendingBit = res.importStillPending
+        ? " Relevé encore en revue."
+        : " Relevé confirmé (plus de mouvements pending).";
+      setStatus(
+        `Mouvement #${res.movementIndex} ignoré (HITL, 0 écriture).${pendingBit}`,
+      );
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRestoreMovement(m: BankPendingMovement) {
+    if (PREVIEW || !isTauriRuntime()) {
+      setStatus(`Restore aperçu : mvt #${m.movementIndex}`);
+      setPendingMvts((prev) =>
+        prev.map((x) =>
+          x.documentImportId === m.documentImportId &&
+          x.movementIndex === m.movementIndex
+            ? { ...x, status: "pending", ignoreReason: null }
+            : x,
+        ),
+      );
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.restoreBankMovement(
+        m.documentImportId,
+        m.movementIndex,
+      );
+      setStatus(`Mouvement #${res.movementIndex} remis en pending.`);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function onAcceptMatch(c: BankMatchCandidate) {
     if (PREVIEW || !isTauriRuntime()) {
@@ -237,9 +341,9 @@ export function BankScreen({ organization }: Props) {
           <div>
             <h1>Banque</h1>
             <p className="muted">
-              Lettrage relevés OFX/CSV ↔ factures, rapprochement solde 512, export
-              SEPA pain.001 — toujours HITL, jamais auto. Debiteur :{" "}
-              {organization.name}
+              Lettrage relevés OFX/CSV ↔ factures, ignore HITL des mouvements hors
+              facture, rapprochement solde 512, export SEPA pain.001 — toujours
+              HITL, jamais auto. Debiteur : {organization.name}
               {organization.iban ? ` · ${organization.iban}` : " · IBAN Ma SAS manquant"}.
             </p>
           </div>
@@ -379,6 +483,80 @@ export function BankScreen({ organization }: Props) {
                     >
                       Lettrer (HITL)
                     </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="stack gap">
+        <h2>Mouvements à traiter (ignore HITL)</h2>
+        <p className="muted">
+          Frais, prélèvements, virements sans facture client : ignorer retire le
+          mouvement de la file — <strong>aucun</strong> post ledger. Quand plus
+          aucun pending, le relevé se confirme.
+        </p>
+        {pendingMvts.length === 0 ? (
+          <p className="muted">Aucun mouvement pending / ignoré en revue.</p>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Relevé / mouvement</th>
+                <th>Sens</th>
+                <th>Montant</th>
+                <th>Statut</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {pendingMvts.map((m) => (
+                <tr key={`${m.documentImportId}-${m.movementIndex}`}>
+                  <td>
+                    {m.sourceFileName}
+                    <br />
+                    <span className="muted">
+                      mvt #{m.movementIndex}
+                      {m.movementDate ? ` · ${m.movementDate}` : ""}
+                      {m.movementLabel ? ` — ${m.movementLabel}` : ""}
+                    </span>
+                  </td>
+                  <td>
+                    {m.bankDirection === "credit" ? "entrée" : "sortie"}
+                  </td>
+                  <td>{formatEuros(m.amountCents)}</td>
+                  <td>
+                    {m.status}
+                    {m.hasMatchCandidate ? " · candidat lettrage" : ""}
+                    {m.ignoreReason ? (
+                      <>
+                        <br />
+                        <span className="muted">{m.ignoreReason}</span>
+                      </>
+                    ) : null}
+                  </td>
+                  <td>
+                    {m.status === "pending" ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() => void onIgnoreMovement(m)}
+                      >
+                        Ignorer (HITL)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() => void onRestoreMovement(m)}
+                      >
+                        Remettre pending
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
