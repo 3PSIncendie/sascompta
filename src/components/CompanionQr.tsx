@@ -28,7 +28,7 @@ export function CompanionQr({ payload, backendSvg = null }: Props) {
       errorCorrectionLevel: "M",
       margin: 2,
       width: 220,
-      color: { dark: "#0a6e3c", light: "#ffffff" },
+      color: { dark: "#0d4f8a", light: "#ffffff" },
     })
       .then((url) => {
         if (!cancelled) setDataUrl(url);

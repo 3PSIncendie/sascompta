@@ -1,22 +1,22 @@
 :root {
-  /* Vert + orange vifs — frais / jeune, plus saturés (pas purple, pas crème+terracotta) */
-  --bg: #d7f6e5;
-  --bg-deep: #b6e9cb;
-  --ink: #10261a;
-  --ink-muted: #3a5a48;
-  --brand: #0f9f56;
-  --brand-soft: #1fc970;
-  --brand-deep: #0a6e3c;
+  /* Bleu 2026 + orange CTA — frais / jeune (pas purple, pas crème+terracotta) */
+  --bg: #d8eefc;
+  --bg-deep: #b5daf5;
+  --ink: #0f1e2e;
+  --ink-muted: #3a5268;
+  --brand: #1a7fd4;
+  --brand-soft: #3d9eef;
+  --brand-deep: #0d4f8a;
   --accent: #ff7a2e;
   --accent-soft: #ffc48a;
   --accent-ink: #c4470a;
   --accent-line: #ffa35c;
-  --line: #9dceb0;
-  --surface: #f4fcf8;
-  --surface-tint: #dff7ea;
+  --line: #9bbfd9;
+  --surface: #f5fafd;
+  --surface-tint: #e3f1fb;
   --ok: #0e8f4d;
   --danger: #c23434;
-  --shadow: 0 14px 42px rgba(16, 38, 26, 0.1);
+  --shadow: 0 14px 42px rgba(15, 30, 46, 0.1);
   --font: "Sora", "Trebuchet MS", sans-serif;
   --display: "Syne", "Trebuchet MS", sans-serif;
   --radius: 12px;
@@ -42,8 +42,8 @@ body {
   font-family: var(--font);
   color: var(--ink);
   background:
-    radial-gradient(1100px 640px at 8% -12%, rgba(31, 201, 112, 0.28) 0%, transparent 55%),
-    radial-gradient(900px 520px at 100% 0%, rgba(255, 122, 46, 0.24) 0%, transparent 50%),
+    radial-gradient(1100px 640px at 8% -12%, rgba(61, 158, 239, 0.3) 0%, transparent 55%),
+    radial-gradient(900px 520px at 100% 0%, rgba(255, 122, 46, 0.14) 0%, transparent 50%),
     linear-gradient(165deg, var(--bg) 0%, var(--bg-deep) 100%);
   background-attachment: fixed;
 }
@@ -90,9 +90,9 @@ p {
 
 .sidebar {
   background:
-    radial-gradient(420px 280px at 0% 0%, rgba(255, 122, 46, 0.36), transparent 65%),
+    radial-gradient(420px 280px at 0% 0%, rgba(255, 122, 46, 0.22), transparent 65%),
     linear-gradient(180deg, var(--brand) 0%, var(--brand-deep) 100%);
-  color: #eef8f1;
+  color: #eef6fc;
   padding: 1.35rem 0.85rem 1.25rem;
   display: flex;
   flex-direction: column;
@@ -170,7 +170,7 @@ p {
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: rgba(238, 248, 241, 0.55);
+  color: rgba(238, 246, 252, 0.55);
 }
 
 .nav-group.has-active .nav-group-label {
@@ -180,7 +180,7 @@ p {
 .nav-group-chevron {
   font-size: 0.7rem;
   line-height: 1;
-  color: rgba(238, 248, 241, 0.45);
+  color: rgba(238, 246, 252, 0.45);
   transition: transform 0.2s var(--motion-ease);
 }
 
@@ -397,10 +397,10 @@ p {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 70% 50% at 78% 18%, rgba(255, 122, 46, 0.52), transparent 58%),
-    radial-gradient(ellipse 55% 45% at 12% 82%, rgba(10, 110, 60, 0.55), transparent 55%),
-    radial-gradient(ellipse 40% 35% at 40% 40%, rgba(31, 201, 112, 0.34), transparent 70%),
-    linear-gradient(155deg, #0a6e3c 0%, #0f9f56 36%, #3fd48a 72%, #ff7a2e 100%),
+    radial-gradient(ellipse 70% 50% at 78% 18%, rgba(255, 122, 46, 0.28), transparent 58%),
+    radial-gradient(ellipse 55% 45% at 12% 82%, rgba(13, 79, 138, 0.58), transparent 55%),
+    radial-gradient(ellipse 40% 35% at 40% 40%, rgba(61, 158, 239, 0.38), transparent 70%),
+    linear-gradient(155deg, #0d4f8a 0%, #1a7fd4 38%, #5bb4f5 72%, #ff9a4a 100%),
     url("data:image/svg+xml,%3Csvg width='72' height='72' viewBox='0 0 72 72' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.08' stroke-width='1'%3E%3Cpath d='M0 36h72M36 0v72'/%3E%3C/g%3E%3C/svg%3E");
   background-size: auto, auto, auto, auto, 72px 72px;
   animation: atmosphere-drift 18s var(--motion-ease) alternate infinite;
@@ -418,7 +418,7 @@ p {
 
 .welcome-brand-block {
   max-width: 34rem;
-  color: #f4fbf6;
+  color: #f4f9fc;
   animation: brand-in 0.75s var(--motion-ease) both;
 }
 
@@ -430,7 +430,7 @@ p {
   line-height: 0.95;
   color: #fff;
   margin: 0 0 0.85rem;
-  text-shadow: 0 10px 40px rgba(10, 110, 60, 0.28);
+  text-shadow: 0 10px 40px rgba(13, 79, 138, 0.32);
 }
 
 .welcome-headline {
@@ -445,7 +445,7 @@ p {
 
 .welcome-support {
   margin: 0 0 1.25rem;
-  color: rgba(244, 251, 246, 0.85);
+  color: rgba(244, 249, 252, 0.85);
   font-size: clamp(0.95rem, 1.5vw, 1.05rem);
   max-width: 34ch;
   line-height: 1.45;
@@ -460,7 +460,7 @@ p {
 .welcome-cta .primary {
   background: #fff;
   color: var(--brand-deep);
-  box-shadow: 0 8px 24px rgba(10, 110, 60, 0.24);
+  box-shadow: 0 8px 24px rgba(13, 79, 138, 0.28);
 }
 
 .welcome-cta .primary:hover {
@@ -469,13 +469,13 @@ p {
 }
 
 .welcome-cta .secondary {
-  background: rgba(255, 122, 46, 0.34);
+  background: rgba(255, 122, 46, 0.28);
   color: #fff;
   border-color: rgba(255, 255, 255, 0.45);
 }
 
 .welcome-cta .secondary:hover {
-  background: rgba(255, 122, 46, 0.5);
+  background: rgba(255, 122, 46, 0.42);
 }
 
 .welcome-demo {
@@ -1378,7 +1378,7 @@ label {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background:
-    radial-gradient(500px 180px at 0% 0%, rgba(31, 201, 112, 0.18), transparent 65%),
+    radial-gradient(500px 180px at 0% 0%, rgba(61, 158, 239, 0.18), transparent 65%),
     var(--surface);
 }
 
@@ -1769,7 +1769,7 @@ label {
   display: grid;
   place-items: center;
   padding: 1rem;
-  background: rgba(10, 110, 60, 0.5);
+  background: rgba(13, 79, 138, 0.5);
   animation: modal-fade 0.18s var(--motion-ease);
 }
 
@@ -2123,7 +2123,7 @@ label {
   border: 1.5px dashed var(--line);
   border-radius: var(--radius);
   background:
-    linear-gradient(135deg, rgba(31, 201, 112, 0.12), transparent 55%),
+    linear-gradient(135deg, rgba(61, 158, 239, 0.12), transparent 55%),
     var(--surface);
   transition: border-color 0.2s var(--motion-ease), background 0.2s var(--motion-ease);
 }
@@ -2178,7 +2178,7 @@ label {
 
 .document-import-list {
   background:
-    linear-gradient(165deg, rgba(31, 201, 112, 0.14), transparent 42%),
+    linear-gradient(165deg, rgba(61, 158, 239, 0.14), transparent 42%),
     linear-gradient(210deg, rgba(255, 122, 46, 0.08), transparent 55%),
     var(--surface);
   padding: 0.85rem 0.75rem 0.75rem;
@@ -2266,7 +2266,7 @@ label {
 .document-import-review {
   background:
     linear-gradient(150deg, rgba(255, 122, 46, 0.1), transparent 40%),
-    linear-gradient(320deg, rgba(31, 201, 112, 0.1), transparent 48%),
+    linear-gradient(320deg, rgba(61, 158, 239, 0.1), transparent 48%),
     var(--surface);
   padding: 0;
 }
@@ -2366,7 +2366,7 @@ label {
   border: 1px solid var(--line);
   border-radius: 10px;
   background:
-    linear-gradient(160deg, rgba(31, 201, 112, 0.1), transparent 45%),
+    linear-gradient(160deg, rgba(61, 158, 239, 0.1), transparent 45%),
     var(--surface-tint);
   overflow: hidden;
 }
@@ -2733,7 +2733,7 @@ button.linkish {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background:
-    linear-gradient(155deg, rgba(31, 201, 112, 0.16), transparent 48%),
+    linear-gradient(155deg, rgba(61, 158, 239, 0.16), transparent 48%),
     linear-gradient(210deg, rgba(242, 156, 90, 0.08), transparent 55%),
     var(--surface);
 }
@@ -2803,7 +2803,7 @@ button.linkish {
   border-radius: var(--radius);
   background:
     linear-gradient(160deg, rgba(242, 156, 90, 0.1), transparent 45%),
-    linear-gradient(200deg, rgba(31, 201, 112, 0.14), transparent 50%),
+    linear-gradient(200deg, rgba(61, 158, 239, 0.14), transparent 50%),
     var(--surface);
 }
 
@@ -2945,7 +2945,7 @@ button.linkish {
   border-radius: var(--radius);
   border: 1px solid var(--line);
   background:
-    linear-gradient(160deg, rgba(31, 201, 112, 0.14), transparent 40%),
+    linear-gradient(160deg, rgba(61, 158, 239, 0.14), transparent 40%),
     linear-gradient(340deg, rgba(255, 122, 46, 0.16), transparent 45%),
     var(--surface-tint);
   box-shadow: var(--shadow);
@@ -3345,7 +3345,7 @@ button.linkish {
   justify-content: space-between;
   gap: 1.5rem;
   background:
-    radial-gradient(520px 220px at 0% 0%, rgba(31, 201, 112, 0.22), transparent 60%),
+    radial-gradient(520px 220px at 0% 0%, rgba(61, 158, 239, 0.22), transparent 60%),
     radial-gradient(420px 200px at 100% 10%, rgba(255, 122, 46, 0.18), transparent 55%),
     var(--surface);
   animation: home-hero-in 0.55s var(--motion-ease) both;
@@ -3365,7 +3365,7 @@ button.linkish {
   border-radius: 18px;
   background: #fff;
   padding: 0.55rem;
-  box-shadow: 0 10px 28px rgba(16, 38, 26, 0.12);
+  box-shadow: 0 10px 28px rgba(15, 30, 46, 0.12);
   animation: home-logo-pop 0.7s var(--motion-ease) 0.08s both;
 }
 
