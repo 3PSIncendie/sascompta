@@ -222,6 +222,166 @@ export function coerceClaudeSettings(input: {
   });
 }
 
+/** Extrait le message brut d’une erreur Tauri / Error / string. */
+export function rawErrorText(err: unknown): string {
+  if (err == null) return "";
+  if (typeof err === "string") return err.trim();
+  if (err instanceof Error) return (err.message || String(err)).trim();
+  if (typeof err === "object" && "message" in err) {
+    const m = (err as { message?: unknown }).message;
+    if (typeof m === "string" && m.trim()) return m.trim();
+  }
+  return String(err).trim();
+}
+
+/**
+ * Mappe les erreurs Claude / détection / chat vers un message FR actionnable.
+ * (Même esprit que `formatUpdaterCheckError`.)
+ */
+export function formatClaudeUxError(err: unknown): string {
+  const raw = rawErrorText(err)
+    .replace(/^Error:\s*/i, "")
+    .replace(/^invoke\s+[^:]+:\s*/i, "")
+    .trim();
+  if (!raw) {
+    return "Erreur Claude inconnue. Ouvrez Ma SAS → Hector pour vérifier la connexion.";
+  }
+  // Déjà formaté (ré-entrant).
+  if (
+    raw.startsWith("Claude a refusé") ||
+    raw.startsWith("Authentification Claude") ||
+    raw.startsWith("Accès Claude refusé") ||
+    raw.startsWith("Claude : trop de requêtes") ||
+    raw.startsWith("Réseau indisponible pour joindre api.anthropic.com") ||
+    raw.startsWith("Connexion Claude :")
+  ) {
+    return raw;
+  }
+
+  const nested = raw.match(
+    /Le fournisseur LLM a échoué\s*:\s*([\s\S]+)$/i,
+  );
+  const focus = (nested?.[1] ?? raw).trim();
+  const lower = focus.toLowerCase();
+
+  if (
+    /status code 400/.test(lower) ||
+    /claude http 400/.test(lower) ||
+    /\bhttp 400\b/.test(lower)
+  ) {
+    return (
+      "Claude a refusé la requête (HTTP 400). Souvent : modèle / paramètres incompatibles, " +
+      "ou token OAuth incomplet. Ma SAS → Hector : Connecter Claude → Détecter → Importer " +
+      "(ou collez une clé sk-ant-api… puis Enregistrer Hector), puis réessayez le chat."
+    );
+  }
+  if (
+    /status code 401/.test(lower) ||
+    /claude http 401/.test(lower) ||
+    /\bhttp 401\b/.test(lower) ||
+    /unauthorized/.test(lower) ||
+    /invalid.?api.?key/.test(lower) ||
+    /authentication/.test(lower)
+  ) {
+    return (
+      "Authentification Claude refusée (401). Token expiré ou clé invalide. " +
+      "Ma SAS → Hector : Connecter Claude (ou nouvelle clé sk-ant-api…) → Détecter → Importer / Enregistrer."
+    );
+  }
+  if (
+    /status code 403/.test(lower) ||
+    /claude http 403/.test(lower) ||
+    /\bhttp 403\b/.test(lower) ||
+    /forbidden/.test(lower)
+  ) {
+    return (
+      "Accès Claude refusé (403). Vérifiez les droits de la clé sur Messages API, " +
+      "ou reconnectez via Ma SAS → Hector."
+    );
+  }
+  if (
+    /status code 429/.test(lower) ||
+    /claude http 429/.test(lower) ||
+    /\bhttp 429\b/.test(lower) ||
+    /rate.?limit/.test(lower)
+  ) {
+    return "Claude : trop de requêtes (429). Attendez quelques secondes puis réessayez.";
+  }
+  if (
+    /error sending request/.test(lower) ||
+    /error trying to connect/.test(lower) ||
+    /timed out/.test(lower) ||
+    /timeout/.test(lower) ||
+    /\bdns\b/.test(lower) ||
+    /network/.test(lower) ||
+    /connection/.test(lower) ||
+    /fetch failed/.test(lower)
+  ) {
+    return (
+      "Réseau indisponible pour joindre api.anthropic.com. " +
+      "Vérifiez Internet / pare-feu, puis réessayez."
+    );
+  }
+  if (/appel claude échoué/.test(lower) || /claude http \d+/.test(lower)) {
+    return `Connexion Claude : ${focus}. Si besoin : Ma SAS → Hector pour reconnecter.`;
+  }
+  return focus;
+}
+
+/** Détection LLM échoué embarquée dans une réponse dégradée Hector. */
+export function extractLlmFailureFromReply(
+  content: string | null | undefined,
+): string | null {
+  const m = (content ?? "").match(
+    /\(Le fournisseur LLM a échoué\s*:\s*([\s\S]+?)\)\s*$/i,
+  );
+  return m?.[1]?.trim() || null;
+}
+
+/** Retire le suffixe « (Le fournisseur LLM a échoué : …) » pour l’affichage. */
+export function stripLlmFailureSuffix(
+  content: string | null | undefined,
+): string {
+  return (content ?? "")
+    .replace(/\n*\(Le fournisseur LLM a échoué\s*:\s*[\s\S]+?\)\s*$/i, "")
+    .trim();
+}
+
+/**
+ * Message court FR pour un résultat « Détecter » sans credential.
+ * Les détails techniques restent dans `result.message` (zone secondaire).
+ */
+export function formatClaudeDetectGuidance(
+  result: Pick<
+    AnthropicCliDetectResult,
+    "found" | "cliAntPresent" | "cliClaudePresent" | "message"
+  >,
+): string {
+  if (result.found) {
+    return result.message;
+  }
+  if (result.cliAntPresent) {
+    return (
+      "CLI `ant` trouvée, mais aucun credential à importer. " +
+      "Étape suivante : Connecter Claude (fenêtre OAuth), terminer dans le navigateur, " +
+      "puis Détecter → Importer — ou collez une clé sk-ant-api… ci-dessous."
+    );
+  }
+  if (result.cliClaudePresent) {
+    return (
+      "Claude Code trouvé, mais aucun credential à importer. " +
+      "Connectez-vous (`claude` → /login) ou collez une clé sk-ant-api… ci-dessous, " +
+      "puis Enregistrer Hector."
+    );
+  }
+  return (
+    "Aucune CLI / credential Claude détecté pour ce process. " +
+    "Chemin le plus simple : créez une clé sur console.anthropic.com, " +
+    "collez sk-ant-api… ci-dessous, Fournisseur = Claude, Enregistrer Hector. " +
+    "Sinon installez `ant`, Connecter Claude, puis Détecter → Importer."
+  );
+}
+
 /** Silence après la dernière activité vocale avant d’envoyer (anti barge-in). */
 export const VOICE_END_SILENCE_MS = 1600;
 

@@ -16,6 +16,8 @@ import {
   coerceClaudeSettings,
   consumeHectorSettingsFocus,
   DEFAULT_BRAIN_SETTINGS,
+  formatClaudeDetectGuidance,
+  formatClaudeUxError,
   looksLikeAnthropicKey,
   OPENAI_COMPAT_DEFAULTS,
   type AnthropicCliDetectResult,
@@ -265,6 +267,7 @@ export function MaSasScreen({
   const brainProvider: BrainLlmProvider = brainProviderFromBase(brainApiBase);
 
   function applyProviderToForm(provider: BrainLlmProvider) {
+    setBrainError(null);
     if (provider === "claude") {
       const next = applyClaudeProviderDefaults({
         apiBase: brainApiBase,
@@ -414,7 +417,7 @@ export function MaSasScreen({
       if (isPreview || !isTauriRuntime()) {
         await openExternalUrl(ANTHROPIC_CONSOLE_KEYS_URL);
         setBrainStatus(
-          "Aperçu navigateur : ouverture de la console Anthropic (clés API). En desktop, le bouton lance aussi `ant auth login` (fenêtre OAuth).",
+          "Aperçu navigateur : console Anthropic ouverte. En desktop, Connecter Claude lance aussi `ant auth login` (fenêtre OAuth).",
         );
         return;
       }
@@ -423,21 +426,23 @@ export function MaSasScreen({
         await openExternalUrl(result.openUrl);
       }
       if (result.launched) {
+        setBrainError(null);
         setBrainStatus(
-          `${result.message} Quand le navigateur a terminé, cliquez Détecter puis Importer.`,
+          "Fenêtre de connexion Anthropic lancée. Terminez l’OAuth dans le navigateur, puis cliquez Détecter → Importer.",
         );
       } else if (result.openUrl) {
+        setBrainError(null);
         setBrainStatus(
-          `${result.message} Créez une clé sk-ant-api…, collez-la ci-dessous, Fournisseur = Claude, puis Enregistrer Hector.`,
+          "CLI introuvable — console clés ouverte. Créez une clé sk-ant-api…, collez-la ci-dessous, Fournisseur = Claude, puis Enregistrer Hector.",
         );
         window.setTimeout(() => {
           document.getElementById("hector-claude-api-key")?.focus();
         }, 50);
       } else {
-        setBrainError(result.message);
+        setBrainError(formatClaudeUxError(result.message));
       }
     } catch (e) {
-      setBrainError(String(e));
+      setBrainError(formatClaudeUxError(e));
     } finally {
       setCliBusy(false);
     }
@@ -461,7 +466,7 @@ export function MaSasScreen({
             "Aperçu navigateur : détection CLI Anthropic indisponible. En desktop, SasCompta lit ant / claude / ANTHROPIC_API_KEY.",
         };
         setCliDetect(preview);
-        setBrainStatus(preview.message);
+        setBrainError(formatClaudeDetectGuidance(preview));
         return;
       }
       const result = await api.detectAnthropicCliCredentials();
@@ -475,17 +480,18 @@ export function MaSasScreen({
         });
         setBrainApiBase(next.apiBase);
         setBrainApiModel(next.apiModel);
+        setBrainError(null);
         setBrainStatus(
-          `${result.message} — endpoint Claude appliqué (${next.apiBase} · ${next.apiModel}). Importez dans le vault pour activer.`,
+          `Credential trouvé (${result.hint ?? "sk-ant-…"}) — endpoint Claude appliqué (${next.apiModel}). Cliquez Importer pour l’activer dans le vault.`,
         );
       } else {
-        setBrainStatus(result.message);
+        setBrainError(formatClaudeDetectGuidance(result));
         window.setTimeout(() => {
           document.getElementById("hector-claude-api-key")?.focus();
         }, 50);
       }
     } catch (e) {
-      setBrainError(String(e));
+      setBrainError(formatClaudeUxError(e));
     } finally {
       setCliBusy(false);
     }
@@ -531,11 +537,12 @@ export function MaSasScreen({
             }
           : prev,
       );
+      setBrainError(null);
       setBrainStatus(
-        `Hector : credential importé depuis ${imported.sourceLabel} (${imported.hint}) — ${imported.settings.apiBase} · ${imported.settings.apiModel}, chiffré dans le workspace.`,
+        `Connexion Claude OK — importé depuis ${imported.sourceLabel} (${imported.hint}) · ${imported.settings.apiModel}. Vous pouvez revenir au chat Hector.`,
       );
     } catch (e) {
-      setBrainError(String(e));
+      setBrainError(formatClaudeUxError(e));
     } finally {
       setCliBusy(false);
     }
@@ -580,6 +587,7 @@ export function MaSasScreen({
         };
         setBrainSettings(next);
         setBrainApiKey("");
+        setBrainError(null);
         setBrainStatus(
           opts?.clearKey
             ? "Aperçu : clé API effacée (non persistée)."
@@ -593,15 +601,16 @@ export function MaSasScreen({
       setBrainApiModel(saved.apiModel);
       setBrainTts(saved.ttsEnabled);
       setBrainApiKey("");
+      setBrainError(null);
       setBrainStatus(
         opts?.clearKey
           ? "Clé API Claude effacée. Mode local actif."
           : saved.hasApiKey
-            ? "Hector enregistré — clé Claude chiffrée dans le workspace (jamais renvoyée à l’UI)."
+            ? "Connexion Claude enregistrée — clé chiffrée dans le workspace. L’erreur précédente est effacée ; retournez au chat Hector."
             : "Hector enregistré — pas de clé : mode orientation locale.",
       );
     } catch (e) {
-      setBrainError(String(e));
+      setBrainError(formatClaudeUxError(e));
     } finally {
       setBrainBusy(false);
     }
@@ -2118,38 +2127,42 @@ export function MaSasScreen({
           <div>
             <h2>Hector (chat + vocal)</h2>
             <p className="muted">
-              Dialogue ouvert : réponses fines, actions UI (navigation,
-              dossiers, imports), wake word « bonjour Hector », TTS voix
-              homme.{" "}
-              <strong>Connecter Claude</strong> ouvre la fenêtre OAuth (
-              <code>ant auth login</code>) — le navigateur Anthropic doit
-              s’afficher. Ensuite <strong>Détecter</strong> bascule base URL +
-              modèle hors OpenAI / gpt-mini ; <strong>Importer</strong> écrit
-              le credential chiffré (HITL). Clé <code>sk-ant-…</code> (API ou
-              OAuth) → Messages API Anthropic (
-              <code>x-api-key</code> ou Bearer + beta OAuth), jamais
-              chat/completions OpenAI. Sans clé : mode local inbox — jamais
-              d’écriture / paiement / envoi auto.
+              Dialogue ouvert, wake word « bonjour Hector », TTS. Sans clé
+              Claude : mode local (jamais d’écriture ledger seule).
             </p>
           </div>
         </header>
         {brainStatus && <div className="ok-banner">{brainStatus}</div>}
-        {brainError && <div className="error">{brainError}</div>}
+        {brainError && (
+          <div className="error brain-alert" role="alert">
+            <p className="brain-alert-text">{brainError}</p>
+            <button
+              type="button"
+              className="ghost brain-alert-dismiss"
+              onClick={() => setBrainError(null)}
+              aria-label="Fermer l’erreur"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
         <div className="cli-import-box" style={{ marginBottom: "0.85rem" }}>
-          <p className="muted" style={{ marginTop: 0 }}>
-            Connexion Claude —{" "}
-            <strong>Connecter Claude</strong> lance{" "}
-            <code>ant auth login</code> (natif ou WSL, chemins connus + PATH
-            utilisateur) pour ouvrir la fenêtre navigateur OAuth. Puis{" "}
-            <strong>Détecter</strong> / <strong>Importer</strong> lit{" "}
-            <code>%APPDATA%\Anthropic</code>,{" "}
-            <code>%USERPROFILE%\.config\anthropic</code> et WSL (
-            <code>~/.config/anthropic</code>, y compris <code>\\wsl$</code>).
-            Token OAuth → Bearer +{" "}
-            <code>anthropic-beta: oauth-2025-04-20</code>. Sans CLI : console
-            clés → coller <code>sk-ant-api…</code> ci-dessous → Enregistrer
-            Hector.
-          </p>
+          <ol className="hector-connect-steps muted">
+            <li>
+              <strong>Connecter Claude</strong> — ouvre la fenêtre OAuth (
+              <code>ant auth login</code> / WSL) ou la console clés si pas de
+              CLI.
+            </li>
+            <li>
+              <strong>Détecter</strong> — lit le credential local et bascule
+              vers Anthropic (plus OpenAI / gpt-mini).
+            </li>
+            <li>
+              <strong>Importer</strong> — enregistre le credential chiffré
+              (confirmation requise), ou collez <code>sk-ant-api…</code>{" "}
+              ci-dessous puis <strong>Enregistrer Hector</strong>.
+            </li>
+          </ol>
           <div className="btn-row">
             <button
               type="button"
@@ -2191,24 +2204,18 @@ export function MaSasScreen({
                   Trouvé : {cliDetect.sourceLabel} —{" "}
                   <code>{cliDetect.hint}</code>
                   {cliDetect.authKind === "oauth"
-                    ? " (token OAuth → Bearer)"
-                    : " (clé API)"}
+                    ? " (token OAuth)"
+                    : " (clé API)"}{" "}
+                  — prêt à Importer.
                 </>
               ) : (
                 <>
-                  {cliDetect.cliAntPresent || cliDetect.cliClaudePresent ? (
-                    <>
-                      CLI présente, credential manquant — Connecter Claude puis
-                      Détecter, ou clé manuelle ci-dessous.
-                    </>
-                  ) : (
-                    <>
-                      Pas de CLI / credential importable pour ce process GUI —
-                      utilisez le champ <strong>Clé API Claude</strong> ci-dessous
-                      (sk-ant-api…) puis <strong>Enregistrer Hector</strong>.
-                    </>
-                  )}{" "}
-                  <span className="muted">{cliDetect.message}</span>
+                  Rien à importer pour l’instant. Utilisez Connecter Claude, ou
+                  le champ clé ci-dessous.{" "}
+                  <details className="hector-detect-details">
+                    <summary>Détail technique</summary>
+                    <span>{cliDetect.message}</span>
+                  </details>
                 </>
               )}
             </p>
@@ -2252,6 +2259,8 @@ export function MaSasScreen({
               onChange={(e) => {
                 const v = e.target.value;
                 setBrainApiKey(v);
+                // L’utilisateur corrige → efface l’erreur précédente.
+                if (brainError) setBrainError(null);
                 if (looksLikeAnthropicKey(v)) {
                   const next = applyClaudeProviderDefaults({
                     apiBase: brainApiBase,
@@ -2260,6 +2269,9 @@ export function MaSasScreen({
                   setBrainApiBase(next.apiBase);
                   setBrainApiModel(next.apiModel);
                 }
+              }}
+              onFocus={() => {
+                if (brainError) setBrainError(null);
               }}
               placeholder={
                 brainSettings.hasApiKey
