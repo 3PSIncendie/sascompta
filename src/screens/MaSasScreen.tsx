@@ -430,6 +430,9 @@ export function MaSasScreen({
         setBrainStatus(
           `${result.message} Créez une clé sk-ant-api…, collez-la ci-dessous, Fournisseur = Claude, puis Enregistrer Hector.`,
         );
+        window.setTimeout(() => {
+          document.getElementById("hector-claude-api-key")?.focus();
+        }, 50);
       } else {
         setBrainError(result.message);
       }
@@ -477,6 +480,9 @@ export function MaSasScreen({
         );
       } else {
         setBrainStatus(result.message);
+        window.setTimeout(() => {
+          document.getElementById("hector-claude-api-key")?.focus();
+        }, 50);
       }
     } catch (e) {
       setBrainError(String(e));
@@ -2133,13 +2139,16 @@ export function MaSasScreen({
           <p className="muted" style={{ marginTop: 0 }}>
             Connexion Claude —{" "}
             <strong>Connecter Claude</strong> lance{" "}
-            <code>ant auth login</code> (natif ou WSL) pour ouvrir la fenêtre
-            navigateur OAuth ; si la CLI est absente, ouvre la console clés
-            API. Puis Détecter / Importer lit le profil sous{" "}
-            <code>%APPDATA%\Anthropic</code> /{" "}
-            <code>~/.config/anthropic</code> (WSL inclus). Token OAuth →
-            Bearer + <code>anthropic-beta: oauth-2025-04-20</code>.
-            Confirmation HITL avant vault.
+            <code>ant auth login</code> (natif ou WSL, chemins connus + PATH
+            utilisateur) pour ouvrir la fenêtre navigateur OAuth. Puis{" "}
+            <strong>Détecter</strong> / <strong>Importer</strong> lit{" "}
+            <code>%APPDATA%\Anthropic</code>,{" "}
+            <code>%USERPROFILE%\.config\anthropic</code> et WSL (
+            <code>~/.config/anthropic</code>, y compris <code>\\wsl$</code>).
+            Token OAuth → Bearer +{" "}
+            <code>anthropic-beta: oauth-2025-04-20</code>. Sans CLI : console
+            clés → coller <code>sk-ant-api…</code> ci-dessous → Enregistrer
+            Hector.
           </p>
           <div className="btn-row">
             <button
@@ -2187,11 +2196,19 @@ export function MaSasScreen({
                 </>
               ) : (
                 <>
-                  {cliDetect.cliAntPresent || cliDetect.cliClaudePresent
-                    ? "CLI présente, credential manquant. "
-                    : "CLI absente pour ce process GUI. "}
-                  {cliDetect.message} Le champ manuel ci-dessous reste
-                  disponible.
+                  {cliDetect.cliAntPresent || cliDetect.cliClaudePresent ? (
+                    <>
+                      CLI présente, credential manquant — Connecter Claude puis
+                      Détecter, ou clé manuelle ci-dessous.
+                    </>
+                  ) : (
+                    <>
+                      Pas de CLI / credential importable pour ce process GUI —
+                      utilisez le champ <strong>Clé API Claude</strong> ci-dessous
+                      (sk-ant-api…) puis <strong>Enregistrer Hector</strong>.
+                    </>
+                  )}{" "}
+                  <span className="muted">{cliDetect.message}</span>
                 </>
               )}
             </p>
@@ -2223,9 +2240,12 @@ export function MaSasScreen({
             {brainSettings.hasApiKey ? (
               <span className="muted">— configurée (masquée)</span>
             ) : (
-              <span className="muted">(non configurée)</span>
+              <span className="muted">
+                (non configurée — chemin le plus fiable si CLI absente)
+              </span>
             )}
             <input
+              id="hector-claude-api-key"
               type="password"
               autoComplete="off"
               value={brainApiKey}
@@ -2244,7 +2264,7 @@ export function MaSasScreen({
               placeholder={
                 brainSettings.hasApiKey
                   ? "•••••••• (inchangée — laisser vide pour conserver)"
-                  : "sk-ant-… (saisie manuelle si pas de CLI)"
+                  : "sk-ant-api… (console Anthropic si pas de CLI)"
               }
               disabled={brainBusy || cliBusy}
             />
