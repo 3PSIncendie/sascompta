@@ -1183,6 +1183,8 @@ fn ensure_supplier(
             email: None,
             address: None,
             routing_id: None,
+            iban: None,
+            bic: None,
         },
     )?;
     Ok((tp.id, tp.code))

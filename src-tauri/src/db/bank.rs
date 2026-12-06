@@ -905,12 +905,19 @@ pub fn list_sepa_payables_hint(conn: &Connection) -> DbResult<Vec<Value>> {
         if bal <= 0 {
             continue;
         }
+        let has_iban = tp.iban.as_ref().map(|s| !s.is_empty()).unwrap_or(false);
         out.push(json!({
             "thirdPartyId": tp.id,
             "thirdPartyCode": tp.code,
             "thirdPartyName": tp.name,
             "payableCents": bal,
-            "hint": "Saisir IBAN créditeur manuellement — SEPA jamais auto",
+            "creditorIban": tp.iban,
+            "creditorBic": tp.bic,
+            "hint": if has_iban {
+                "IBAN tiers disponible — confirmer HITL avant export (jamais auto)"
+            } else {
+                "Saisir IBAN créditeur manuellement — SEPA jamais auto"
+            },
         }));
     }
     // Factures clients en trop-perçu ? Non — SEPA = sortant.
@@ -1226,6 +1233,81 @@ mod tests {
         let snap = bank_reconciliation_snapshot(&conn).unwrap();
         assert_eq!(snap.sepa_runs_count, 1);
         assert_eq!(snap.bank_account, "512");
+    }
+
+    #[test]
+    fn sepa_payables_hint_prefills_iban_from_supplier() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sepa-hint.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let supplier = tax::create_third_party(
+            &conn,
+            &CreateThirdPartyInput {
+                code: "F777".into(),
+                name: "Fournisseur SEPA".into(),
+                kind: "supplier".into(),
+                siret: None,
+                email: None,
+                address: None,
+                routing_id: None,
+                iban: Some("FR7630006000011234567890189".into()),
+                bic: Some("AGRIFRPP".into()),
+            },
+        )
+        .unwrap();
+
+        let draft = ledger::create_draft(
+            &conn,
+            &CreateEntryInput {
+                journal_code: "ACH".into(),
+                entry_date: "2026-04-01".into(),
+                piece_ref: "ACH-SEPA-1".into(),
+                label: "Achat fournisseur SEPA".into(),
+                lines: vec![
+                    EntryLineInput {
+                        account_number: "607".into(),
+                        label: Some("Marchandises".into()),
+                        debit_cents: 5_000,
+                        credit_cents: 0,
+                        vat_code: None,
+                        third_party_id: None,
+                        comp_aux_type: None,
+                        comp_aux_num: None,
+                    },
+                    EntryLineInput {
+                        account_number: "401".into(),
+                        label: Some("Fournisseur".into()),
+                        debit_cents: 0,
+                        credit_cents: 5_000,
+                        vat_code: None,
+                        third_party_id: Some(supplier.id),
+                        comp_aux_type: Some("F".into()),
+                        comp_aux_num: Some(supplier.code.clone()),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        ledger::post_entry(&conn, draft.id).unwrap();
+
+        let hints = list_sepa_payables_hint(&conn).unwrap();
+        let hit = hints
+            .iter()
+            .find(|h| h.get("thirdPartyId") == Some(&json!(supplier.id)))
+            .expect("supplier payable hint");
+        assert_eq!(
+            hit.get("creditorIban").and_then(|v| v.as_str()),
+            Some("FR7630006000011234567890189")
+        );
+        assert_eq!(
+            hit.get("creditorBic").and_then(|v| v.as_str()),
+            Some("AGRIFRPP")
+        );
+        assert_eq!(hit.get("payableCents").and_then(|v| v.as_i64()), Some(5_000));
+        let hint = hit.get("hint").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(hint.contains("HITL") || hint.contains("jamais auto"), "{hint}");
     }
 
     #[test]

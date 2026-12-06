@@ -368,6 +368,8 @@ fn enrich_third_party(conn: &Connection) -> DbResult<()> {
             "routing_id",
             "ALTER TABLE third_party ADD COLUMN routing_id TEXT",
         ),
+        ("iban", "ALTER TABLE third_party ADD COLUMN iban TEXT"),
+        ("bic", "ALTER TABLE third_party ADD COLUMN bic TEXT"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute(ddl, [])?;
@@ -3143,7 +3145,7 @@ fn stroke_rect(
 
 fn load_party(conn: &Connection, id: i64) -> DbResult<ThirdParty> {
     conn.query_row(
-        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
          FROM third_party WHERE id = ?1",
         params![id],
         |r| {
@@ -3158,6 +3160,8 @@ fn load_party(conn: &Connection, id: i64) -> DbResult<ThirdParty> {
                 email: r.get(7)?,
                 address: r.get(8)?,
                 routing_id: r.get(9)?,
+                iban: r.get(10)?,
+                bic: r.get(11)?,
             })
         },
     )

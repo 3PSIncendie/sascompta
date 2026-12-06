@@ -178,6 +178,8 @@ export interface ThirdParty {
   email?: string | null;
   address?: string | null;
   routingId?: string | null;
+  iban?: string | null;
+  bic?: string | null;
 }
 
 export interface CreateThirdPartyInput {
@@ -188,6 +190,19 @@ export interface CreateThirdPartyInput {
   email?: string | null;
   address?: string | null;
   routingId?: string | null;
+  iban?: string | null;
+  bic?: string | null;
+}
+
+export interface UpdateThirdPartyInput {
+  name: string;
+  active: boolean;
+  siret?: string | null;
+  email?: string | null;
+  address?: string | null;
+  routingId?: string | null;
+  iban?: string | null;
+  bic?: string | null;
 }
 
 export type QuoteStatus =

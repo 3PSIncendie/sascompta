@@ -88,6 +88,7 @@ export function TaxScreen() {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingTier, setEditingTier] = useState<ThirdParty | null>(null);
 
   async function refreshConnector() {
     if (PREVIEW || !isTauriRuntime()) {
@@ -822,12 +823,16 @@ export function TaxScreen() {
             <button
               type="button"
               className="primary"
-              onClick={() => setCreateOpen(true)}
+              onClick={() => {
+                setEditingTier(null);
+                setCreateOpen(true);
+              }}
             >
               Nouveau tiers
             </button>
             <span className="muted small">
-              Même formulaire que sur devis / factures (SIRET, adresse, e-mail).
+              Clients / fournisseurs : SIRET, adresse, e-mail, IBAN/BIC (SEPA
+              HITL).
             </span>
           </div>
           <div className="table-wrap">
@@ -839,7 +844,9 @@ export function TaxScreen() {
                   <th>Type</th>
                   <th>Compte</th>
                   <th>SIRET</th>
-                  <th>E-mail</th>
+                  <th>IBAN</th>
+                  <th>BIC</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
@@ -850,7 +857,20 @@ export function TaxScreen() {
                     <td>{t.kind === "supplier" ? "Fournisseur" : "Client"}</td>
                     <td>{t.accountNumber}</td>
                     <td>{t.siret || "—"}</td>
-                    <td>{t.email || "—"}</td>
+                    <td className="mono">{t.iban || "—"}</td>
+                    <td className="mono">{t.bic || "—"}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => {
+                          setEditingTier(t);
+                          setCreateOpen(true);
+                        }}
+                      >
+                        Modifier
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -858,13 +878,20 @@ export function TaxScreen() {
           </div>
           <NewThirdPartyModal
             open={createOpen}
-            onClose={() => setCreateOpen(false)}
+            onClose={() => {
+              setCreateOpen(false);
+              setEditingTier(null);
+            }}
             onCreated={() => {
+              void refresh();
+            }}
+            onUpdated={() => {
               void refresh();
             }}
             existing={tiers}
             defaultKind="customer"
             allowAnyKind
+            editing={editingTier}
           />
         </>
       )}
