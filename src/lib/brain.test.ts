@@ -13,16 +13,21 @@ import {
   isOpenAiLeftoverBase,
   isOpenAiLeftoverModel,
   looksLikeAnthropicKey,
+  matchHectorEndPhrase,
   matchHectorWakeWord,
   normalizeSpeechText,
   OPENAI_COMPAT_DEFAULTS,
   pickFrenchMaleVoice,
+  prepareSpeechText,
   previewBrainContext,
   previewBrainMessages,
   requestHectorSettingsFocus,
   speechRecognitionAvailable,
   speechSynthesisAvailable,
+  splitSpeechChunks,
   stripLlmFailureSuffix,
+  TTS_CHUNK_MAX_CHARS,
+  TTS_RATE,
   VOICE_END_SILENCE_MS,
 } from "./brain";
 
@@ -120,6 +125,18 @@ describe("brain helpers", () => {
     expect(matchHectorWakeWord("quelle est la TVA").matched).toBe(false);
   });
 
+  it("matchHectorEndPhrase detects terminé variants without false positives", () => {
+    expect(matchHectorEndPhrase("terminé")).toBe(true);
+    expect(matchHectorEndPhrase("c'est terminé")).toBe(true);
+    expect(matchHectorEndPhrase("terminé Hector")).toBe(true);
+    expect(matchHectorEndPhrase("au revoir Hector")).toBe(true);
+    expect(matchHectorEndPhrase("stop")).toBe(true);
+    expect(matchHectorEndPhrase("c'est tout")).toBe(true);
+    expect(matchHectorEndPhrase("j'ai terminé la facture")).toBe(false);
+    expect(matchHectorEndPhrase("facture terminée hier")).toBe(false);
+    expect(matchHectorEndPhrase("ouvre les imports")).toBe(false);
+  });
+
   it("normalizeSpeechText strips accents for matching", () => {
     expect(normalizeSpeechText("Allô Héctor")).toContain("allo");
     expect(normalizeSpeechText("Allô Héctor")).toContain("hector");
@@ -133,6 +150,21 @@ describe("brain helpers", () => {
     ] as SpeechSynthesisVoice[];
     const picked = pickFrenchMaleVoice(voices);
     expect(picked?.name).toContain("Paul");
+  });
+
+  it("prepareSpeechText / splitSpeechChunks smooth TTS delivery", () => {
+    expect(TTS_RATE).toBeGreaterThan(1);
+    expect(TTS_CHUNK_MAX_CHARS).toBeLessThanOrEqual(200);
+    expect(prepareSpeechText("**Bonjour** — voir https://example.com")).toBe(
+      "Bonjour — voir",
+    );
+    const chunks = splitSpeechChunks(
+      "Première phrase assez longue pour le test. Deuxième phrase aussi. Et une troisième.",
+      40,
+    );
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((c) => c.length <= 40 || c.includes(" "))).toBe(true);
+    expect(splitSpeechChunks("")).toEqual([]);
   });
 
   it("formatClaudeUxError maps opaque 400 / auth to actionable FR", () => {
