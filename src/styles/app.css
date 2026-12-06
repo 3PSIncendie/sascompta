@@ -1,7 +1,7 @@
 :root {
-  /* Bleu 2026 + orange CTA — frais / jeune (pas purple, pas crème+terracotta) */
-  --bg: #d8eefc;
-  --bg-deep: #b5daf5;
+  /* Bleu 2026 → blanc/bleu clair ; orange uniquement CTA (pas purple, pas crème+terracotta) */
+  --bg: #e8f4fc;
+  --bg-deep: #cfe6f8;
   --ink: #0f1e2e;
   --ink-muted: #3a5268;
   --brand: #1a7fd4;
@@ -12,13 +12,13 @@
   --accent-ink: #c4470a;
   --accent-line: #ffa35c;
   --line: #9bbfd9;
-  --surface: #f5fafd;
-  --surface-tint: #e3f1fb;
+  --surface: #f7fbfe;
+  --surface-tint: #e8f3fb;
   --ok: #0e8f4d;
   --danger: #c23434;
   --shadow: 0 14px 42px rgba(15, 30, 46, 0.1);
-  --font: "Sora", "Trebuchet MS", sans-serif;
-  --display: "Syne", "Trebuchet MS", sans-serif;
+  --font: "Outfit", "Segoe UI", sans-serif;
+  --display: "Bricolage Grotesque", "Segoe UI", sans-serif;
   --radius: 12px;
   --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -42,9 +42,9 @@ body {
   font-family: var(--font);
   color: var(--ink);
   background:
-    radial-gradient(1100px 640px at 8% -12%, rgba(61, 158, 239, 0.3) 0%, transparent 55%),
-    radial-gradient(900px 520px at 100% 0%, rgba(255, 122, 46, 0.14) 0%, transparent 50%),
-    linear-gradient(165deg, var(--bg) 0%, var(--bg-deep) 100%);
+    radial-gradient(1100px 640px at 8% -12%, rgba(61, 158, 239, 0.28) 0%, transparent 55%),
+    radial-gradient(900px 520px at 100% 0%, rgba(255, 255, 255, 0.85) 0%, transparent 52%),
+    linear-gradient(165deg, #f7fbfe 0%, var(--bg) 42%, var(--bg-deep) 100%);
   background-attachment: fixed;
 }
 
@@ -90,7 +90,7 @@ p {
 
 .sidebar {
   background:
-    radial-gradient(420px 280px at 0% 0%, rgba(255, 122, 46, 0.22), transparent 65%),
+    radial-gradient(420px 280px at 0% 0%, rgba(255, 255, 255, 0.18), transparent 65%),
     linear-gradient(180deg, var(--brand) 0%, var(--brand-deep) 100%);
   color: #eef6fc;
   padding: 1.35rem 0.85rem 1.25rem;
@@ -397,10 +397,10 @@ p {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 70% 50% at 78% 18%, rgba(255, 122, 46, 0.28), transparent 58%),
-    radial-gradient(ellipse 55% 45% at 12% 82%, rgba(13, 79, 138, 0.58), transparent 55%),
-    radial-gradient(ellipse 40% 35% at 40% 40%, rgba(61, 158, 239, 0.38), transparent 70%),
-    linear-gradient(155deg, #0d4f8a 0%, #1a7fd4 38%, #5bb4f5 72%, #ff9a4a 100%),
+    radial-gradient(ellipse 70% 50% at 82% 12%, rgba(255, 255, 255, 0.55), transparent 58%),
+    radial-gradient(ellipse 55% 45% at 12% 82%, rgba(13, 79, 138, 0.55), transparent 55%),
+    radial-gradient(ellipse 40% 35% at 40% 40%, rgba(61, 158, 239, 0.36), transparent 70%),
+    linear-gradient(155deg, #0d4f8a 0%, #1a7fd4 34%, #5bb4f5 68%, #e8f4fc 100%),
     url("data:image/svg+xml,%3Csvg width='72' height='72' viewBox='0 0 72 72' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.08' stroke-width='1'%3E%3Cpath d='M0 36h72M36 0v72'/%3E%3C/g%3E%3C/svg%3E");
   background-size: auto, auto, auto, auto, 72px 72px;
   animation: atmosphere-drift 18s var(--motion-ease) alternate infinite;
@@ -469,13 +469,13 @@ p {
 }
 
 .welcome-cta .secondary {
-  background: rgba(255, 122, 46, 0.28);
+  background: rgba(255, 255, 255, 0.16);
   color: #fff;
-  border-color: rgba(255, 255, 255, 0.45);
+  border-color: rgba(255, 255, 255, 0.5);
 }
 
 .welcome-cta .secondary:hover {
-  background: rgba(255, 122, 46, 0.42);
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .welcome-demo {
@@ -1143,7 +1143,7 @@ button.linkish {
   border: 1px dashed var(--line);
   border-radius: var(--radius);
   background:
-    radial-gradient(420px 160px at 0% 0%, rgba(255, 122, 46, 0.18), transparent 65%),
+    radial-gradient(420px 160px at 0% 0%, rgba(61, 158, 239, 0.16), transparent 65%),
     var(--surface);
 }
 
@@ -1434,7 +1434,7 @@ label {
   gap: 1.5rem;
   align-items: start;
   background:
-    radial-gradient(600px 240px at 0% 0%, rgba(255, 122, 46, 0.18), transparent 60%),
+    radial-gradient(600px 240px at 0% 0%, rgba(61, 158, 239, 0.16), transparent 60%),
     var(--surface);
 }
 
@@ -2179,7 +2179,7 @@ label {
 .document-import-list {
   background:
     linear-gradient(165deg, rgba(61, 158, 239, 0.14), transparent 42%),
-    linear-gradient(210deg, rgba(255, 122, 46, 0.08), transparent 55%),
+    linear-gradient(210deg, rgba(255, 255, 255, 0.55), transparent 55%),
     var(--surface);
   padding: 0.85rem 0.75rem 0.75rem;
 }
@@ -2265,7 +2265,7 @@ label {
 
 .document-import-review {
   background:
-    linear-gradient(150deg, rgba(255, 122, 46, 0.1), transparent 40%),
+    linear-gradient(150deg, rgba(232, 244, 252, 0.7), transparent 40%),
     linear-gradient(320deg, rgba(61, 158, 239, 0.1), transparent 48%),
     var(--surface);
   padding: 0;
@@ -2946,7 +2946,7 @@ button.linkish {
   border: 1px solid var(--line);
   background:
     linear-gradient(160deg, rgba(61, 158, 239, 0.14), transparent 40%),
-    linear-gradient(340deg, rgba(255, 122, 46, 0.16), transparent 45%),
+    linear-gradient(340deg, rgba(255, 255, 255, 0.5), transparent 45%),
     var(--surface-tint);
   box-shadow: var(--shadow);
   padding: 0.85rem;
@@ -3346,7 +3346,7 @@ button.linkish {
   gap: 1.5rem;
   background:
     radial-gradient(520px 220px at 0% 0%, rgba(61, 158, 239, 0.22), transparent 60%),
-    radial-gradient(420px 200px at 100% 10%, rgba(255, 122, 46, 0.18), transparent 55%),
+    radial-gradient(420px 200px at 100% 10%, rgba(255, 255, 255, 0.72), transparent 55%),
     var(--surface);
   animation: home-hero-in 0.55s var(--motion-ease) both;
 }
