@@ -6,6 +6,7 @@ import {
   methodLabel,
   normalizeBankRef,
   reminderLevelLabel,
+  reminderPdfDefaultFileName,
 } from "./payments";
 
 describe("payments helpers", () => {
@@ -14,6 +15,23 @@ describe("payments helpers", () => {
     expect(methodLabel("affacturage")).toBe("Affacturage");
     expect(methodLabel("inconnu")).toBe("inconnu");
     expect(reminderLevelLabel(15)).toBe("J+15");
+  });
+
+  it("nomme le PDF relance comme Relances / Accueil", () => {
+    expect(
+      reminderPdfDefaultFileName({
+        level: 7,
+        invoiceNumber: "2026-03-0001",
+        invoiceId: 2,
+      }),
+    ).toBe("relance-J7-2026-03-0001.pdf");
+    expect(
+      reminderPdfDefaultFileName({
+        level: 15,
+        invoiceNumber: null,
+        invoiceId: 42,
+      }),
+    ).toBe("relance-J15-facture-42.pdf");
   });
 
   it("normalizeBankRef laisse le n° de virement optionnel", () => {

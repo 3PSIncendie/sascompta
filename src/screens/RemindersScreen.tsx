@@ -6,6 +6,7 @@ import { isTauriRuntime } from "../lib/updater";
 import {
   previewReminders,
   reminderLevelLabel,
+  reminderPdfDefaultFileName,
 } from "../modules/billing/payments";
 import type { Reminder } from "../lib/types";
 import { PageChrome } from "../components/PageChrome";
@@ -84,16 +85,19 @@ export function RemindersScreen() {
   }
 
   async function onExportPdf(r: Reminder) {
-    const base =
-      r.invoiceNumber?.replace(/[^\w.-]+/g, "_") ?? `facture-${r.invoiceId}`;
+    const defaultPath = reminderPdfDefaultFileName({
+      level: r.level,
+      invoiceNumber: r.invoiceNumber,
+      invoiceId: r.invoiceId,
+    });
     if (PREVIEW || !isTauriRuntime()) {
       setStatus(
-        `PDF relance J+${r.level} ${base} — disponible dans l’application bureau.`,
+        `PDF ${defaultPath} — disponible dans l’application bureau.`,
       );
       return;
     }
     const path = await save({
-      defaultPath: `relance-J${r.level}-${base}.pdf`,
+      defaultPath,
       filters: [{ name: "PDF", extensions: ["pdf"] }],
     });
     if (!path) return;

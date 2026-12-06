@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import logo3psi from "../assets/brand/3psi-logo.png";
 import { DeclarationDossiersPanel } from "../components/DeclarationDossiersPanel";
 import { L4MonthlyReviewPanel } from "../components/L4MonthlyReviewPanel";
@@ -27,6 +28,7 @@ import {
   type ProposalInbox,
 } from "../lib/proposals";
 import { savePrepareContext } from "../lib/prepareContext";
+import { reminderPdfDefaultFileName } from "../modules/billing/payments";
 import { isTauriRuntime } from "../lib/updater";
 import type {
   BankReconciliationSnapshot,
@@ -141,9 +143,54 @@ export function HomeScreen({ workspace, onNavigate }: Props) {
     setBusyId(p.id);
     try {
       if (PREVIEW || !isTauriRuntime()) {
-        setStatus(`Aperçu : « ${p.title} » serait acceptée.`);
+        setStatus(
+          p.type === "issue_reminder"
+            ? `Aperçu : « ${p.title} » proposerait d’enregistrer le PDF relance (pas d’email).`
+            : `Aperçu : « ${p.title} » serait acceptée.`,
+        );
         return;
       }
+
+      // Relance Accueil : même PDF local que Relances, puis marque « envoyée ».
+      // Annuler la boîte de dialogue = ne pas accepter (HITL, pas d’email).
+      if (p.type === "issue_reminder") {
+        const reminderId = Number(
+          p.payload?.reminderId ?? p.impact?.reminderId,
+        );
+        if (!Number.isFinite(reminderId) || reminderId <= 0) {
+          throw new Error("Proposition relance sans reminderId");
+        }
+        const level = Number(p.payload?.level ?? p.impact?.level ?? 7);
+        const invoiceId = Number(
+          p.payload?.invoiceId ?? p.impact?.invoiceId ?? reminderId,
+        );
+        const invoiceNumber =
+          (typeof p.payload?.invoiceNumber === "string" &&
+            p.payload.invoiceNumber) ||
+          (typeof p.impact?.invoiceNumber === "string" &&
+            p.impact.invoiceNumber) ||
+          null;
+        const path = await save({
+          defaultPath: reminderPdfDefaultFileName({
+            level: Number.isFinite(level) ? level : 7,
+            invoiceNumber,
+            invoiceId: Number.isFinite(invoiceId) ? invoiceId : reminderId,
+          }),
+          filters: [{ name: "PDF", extensions: ["pdf"] }],
+        });
+        if (!path) {
+          setStatus("PDF relance annulé — proposition toujours ouverte.");
+          return;
+        }
+        await api.exportReminderPdf(reminderId, String(path));
+        await api.acceptProposal(p.id);
+        setStatus(
+          `PDF relance enregistré : ${path} — marquée envoyée (pas d’email).`,
+        );
+        await refreshInbox();
+        return;
+      }
+
       await api.acceptProposal(p.id);
       const prepareTypes = new Set([
         "prepare_ca3",
