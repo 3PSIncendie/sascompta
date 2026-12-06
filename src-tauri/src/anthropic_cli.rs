@@ -83,10 +83,37 @@ fn user_home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[cfg(windows)]
+fn system32_dir() -> PathBuf {
+    env::var("SYSTEMROOT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|r| PathBuf::from(r).join("System32"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32"))
+}
+
+#[cfg(windows)]
+fn where_exe() -> PathBuf {
+    system32_dir().join("where.exe")
+}
+
+#[cfg(windows)]
+fn powershell_exe() -> PathBuf {
+    system32_dir()
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+#[cfg(windows)]
+fn wsl_exe() -> PathBuf {
+    system32_dir().join("wsl.exe")
+}
+
 fn command_on_path_with_env(name: &str, path_override: Option<&str>) -> bool {
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("where");
+        let mut cmd = Command::new(where_exe());
         cmd.arg(name)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -135,7 +162,7 @@ fn windows_user_env(name: &str) -> Option<String> {
         return None;
     }
     let script = format!("[Environment]::GetEnvironmentVariable('{name}','User')");
-    let output = Command::new("powershell")
+    let output = Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -160,7 +187,7 @@ fn windows_merged_path() -> Option<String> {
         "$u=[Environment]::GetEnvironmentVariable('Path','User');",
         "(@($m,$u) | Where-Object { $_ -and $_.Trim() -ne '' }) -join ';'"
     );
-    let output = Command::new("powershell")
+    let output = Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -186,9 +213,13 @@ fn windows_merged_path() -> Option<String> {
         .unwrap_or_else(|| home.join("AppData").join("Roaming"));
     let extras = [
         home.join(".local").join("bin"),
+        home.join("scoop").join("shims"),
+        home.join(".cargo").join("bin"),
+        home.join(".bun").join("bin"),
         local.join("Programs").join("ant"),
         local.join("Programs").join("ant").join("bin"),
         PathBuf::from(r"C:\ant"),
+        PathBuf::from(r"C:\ProgramData\chocolatey\bin"),
         local.join("Microsoft").join("WinGet").join("Links"),
         local.join("Programs").join("claude"),
         local.join("Programs").join("claude").join("bin"),
@@ -220,6 +251,9 @@ fn known_ant_binary_paths() -> Vec<PathBuf> {
         vec![
             // Zip `ant_*_windows_amd64.zip` extrait manuellement
             home.join(".local").join("bin").join("ant.exe"),
+            home.join("scoop").join("shims").join("ant.exe"),
+            home.join(".cargo").join("bin").join("ant.exe"),
+            home.join(".bun").join("bin").join("ant.exe"),
             local.join("Programs").join("ant").join("ant.exe"),
             local
                 .join("Programs")
@@ -228,6 +262,7 @@ fn known_ant_binary_paths() -> Vec<PathBuf> {
                 .join("ant.exe"),
             PathBuf::from(r"C:\ant\ant.exe"),
             PathBuf::from(r"C:\Program Files\ant\ant.exe"),
+            PathBuf::from(r"C:\ProgramData\chocolatey\bin\ant.exe"),
             local
                 .join("Microsoft")
                 .join("WinGet")
@@ -273,6 +308,9 @@ fn windows_known_cli_present(name: &str) -> bool {
     let candidates: Vec<PathBuf> = match name {
         "claude" => vec![
             home.join(".local").join("bin").join("claude.exe"),
+            home.join("scoop").join("shims").join("claude.exe"),
+            home.join(".cargo").join("bin").join("claude.exe"),
+            home.join(".bun").join("bin").join("claude.exe"),
             local
                 .join("Microsoft")
                 .join("WinGet")
@@ -284,6 +322,7 @@ fn windows_known_cli_present(name: &str) -> bool {
                 .join("claude")
                 .join("bin")
                 .join("claude.exe"),
+            PathBuf::from(r"C:\ProgramData\chocolatey\bin\claude.exe"),
             appdata.join("npm").join("claude.cmd"),
             appdata.join("npm").join("claude.exe"),
         ],
@@ -299,32 +338,53 @@ fn unix_known_ant_present() -> bool {
 }
 
 fn anthropic_config_dir() -> PathBuf {
+    anthropic_config_dir_candidates()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| user_home_dir().join(".config").join("anthropic"))
+}
+
+/// Dossiers possibles pour le profil `ant` (APPDATA natif + variantes Git Bash / Local).
+fn anthropic_config_dir_candidates() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     if let Ok(d) = env::var("ANTHROPIC_CONFIG_DIR") {
         let p = PathBuf::from(d.trim());
         if !p.as_os_str().is_empty() {
-            return p;
+            dirs.push(p);
         }
     }
     #[cfg(windows)]
     {
+        let home = user_home_dir();
         if let Ok(appdata) = env::var("APPDATA") {
-            return PathBuf::from(appdata).join("Anthropic");
+            dirs.push(PathBuf::from(appdata).join("Anthropic"));
+        } else {
+            dirs.push(
+                home.join("AppData")
+                    .join("Roaming")
+                    .join("Anthropic"),
+            );
         }
-        return user_home_dir()
-            .join("AppData")
-            .join("Roaming")
-            .join("Anthropic");
+        let local = env::var("LOCALAPPDATA")
+            .ok()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        dirs.push(local.join("Anthropic"));
+        // Install / login parfois fait depuis Git Bash → XDG sous USERPROFILE.
+        dirs.push(home.join(".config").join("anthropic"));
+        dirs.push(home.join(".anthropic"));
     }
     #[cfg(not(windows))]
     {
         if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
             let p = PathBuf::from(xdg.trim());
             if !p.as_os_str().is_empty() {
-                return p.join("anthropic");
+                dirs.push(p.join("anthropic"));
             }
         }
-        user_home_dir().join(".config").join("anthropic")
+        dirs.push(user_home_dir().join(".config").join("anthropic"));
     }
+    dirs
 }
 
 fn claude_config_dir() -> PathBuf {
@@ -348,15 +408,14 @@ fn claude_json_path() -> PathBuf {
     user_home_dir().join(".claude.json")
 }
 
-/// Ordre SDK Anthropic : ANTHROPIC_PROFILE → active_config → « default ».
-fn active_ant_profile() -> String {
+fn active_ant_profile_in(dir: &Path) -> String {
     if let Ok(p) = env::var("ANTHROPIC_PROFILE") {
         let p = p.trim().to_string();
         if !p.is_empty() {
             return p;
         }
     }
-    let active = anthropic_config_dir().join("active_config");
+    let active = dir.join("active_config");
     if let Ok(raw) = fs::read_to_string(&active) {
         let name = strip_bom(&raw).trim();
         if !name.is_empty() {
@@ -464,10 +523,8 @@ fn try_env(name: &str, source: &'static str, label: &str) -> Option<FoundCredent
     })
 }
 
-fn credentials_path_from_ant_config(profile: &str) -> Option<PathBuf> {
-    let config_path = anthropic_config_dir()
-        .join("configs")
-        .join(format!("{profile}.json"));
+fn credentials_path_from_ant_config_dir(dir: &Path, profile: &str) -> Option<PathBuf> {
+    let config_path = dir.join("configs").join(format!("{profile}.json"));
     let value = read_json_file(&config_path)?;
     let path = value
         .get("authentication")
@@ -478,42 +535,46 @@ fn credentials_path_from_ant_config(profile: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
-fn try_ant_credentials_file() -> Option<FoundCredential> {
-    let profile = active_ant_profile();
-    if let Some(custom) = credentials_path_from_ant_config(&profile) {
-        if let Some(value) = read_json_file(&custom) {
-            if let Some(secret) = extract_secret_from_ant_credentials(&value) {
-                return Some(FoundCredential {
-                    auth_kind: auth_kind_for(&secret),
-                    secret,
-                    source: "ant_cli",
-                    source_label: format!(
-                        "CLI Anthropic (ant) — profil « {profile} » (credentials_path)"
-                    ),
-                });
-            }
-        }
-    }
-    let path = anthropic_config_dir()
-        .join("credentials")
-        .join(format!("{profile}.json"));
-    let value = read_json_file(&path)?;
-    let secret = extract_secret_from_ant_credentials(&value)?;
+fn found_from_ant_json(
+    value: &Value,
+    source: &'static str,
+    source_label: String,
+) -> Option<FoundCredential> {
+    let secret = extract_secret_from_ant_credentials(value)?;
     Some(FoundCredential {
         auth_kind: auth_kind_for(&secret),
         secret,
-        source: "ant_cli",
-        source_label: format!("CLI Anthropic (ant) — profil « {profile} »"),
+        source,
+        source_label,
     })
 }
 
-fn try_any_ant_credentials() -> Option<FoundCredential> {
-    if let Some(c) = try_ant_credentials_file() {
-        return Some(c);
+fn try_ant_credentials_in_dir(dir: &Path) -> Option<FoundCredential> {
+    let profile = active_ant_profile_in(dir);
+    if let Some(custom) = credentials_path_from_ant_config_dir(dir, &profile) {
+        if let Some(value) = read_json_file(&custom) {
+            if let Some(found) = found_from_ant_json(
+                &value,
+                "ant_cli",
+                format!("CLI Anthropic (ant) — profil « {profile} » (credentials_path)"),
+            ) {
+                return Some(found);
+            }
+        }
+    }
+    let path = dir.join("credentials").join(format!("{profile}.json"));
+    if let Some(value) = read_json_file(&path) {
+        if let Some(found) = found_from_ant_json(
+            &value,
+            "ant_cli",
+            format!("CLI Anthropic (ant) — profil « {profile} »"),
+        ) {
+            return Some(found);
+        }
     }
     // Fallback : premier fichier credentials/*.json lisible
-    let dir = anthropic_config_dir().join("credentials");
-    let entries = fs::read_dir(&dir).ok()?;
+    let cred_dir = dir.join("credentials");
+    let entries = fs::read_dir(&cred_dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -522,20 +583,27 @@ fn try_any_ant_credentials() -> Option<FoundCredential> {
         let Some(value) = read_json_file(&path) else {
             continue;
         };
-        let Some(secret) = extract_secret_from_ant_credentials(&value) else {
-            continue;
-        };
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("?")
             .to_string();
-        return Some(FoundCredential {
-            auth_kind: auth_kind_for(&secret),
-            secret,
-            source: "ant_cli",
-            source_label: format!("CLI Anthropic (ant) — profil « {stem} »"),
-        });
+        if let Some(found) = found_from_ant_json(
+            &value,
+            "ant_cli",
+            format!("CLI Anthropic (ant) — profil « {stem} »"),
+        ) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn try_any_ant_credentials() -> Option<FoundCredential> {
+    for dir in anthropic_config_dir_candidates() {
+        if let Some(c) = try_ant_credentials_in_dir(&dir) {
+            return Some(c);
+        }
     }
     None
 }
@@ -583,14 +651,75 @@ fn try_claude_json_primary_key() -> Option<FoundCredential> {
     })
 }
 
+/// `wsl -l` écrit souvent en UTF-16 LE — sans décodage, les noms de distros sont illisibles.
+fn decode_wsl_list_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let start = if bytes.starts_with(&[0xFF, 0xFE]) {
+        2
+    } else {
+        0
+    }
+    .min(bytes.len());
+    let body = &bytes[start..];
+    if body.len() >= 2 && body.len() % 2 == 0 {
+        let zero_high = body.chunks_exact(2).filter(|c| c[1] == 0).count();
+        if zero_high * 2 >= body.len() / 2 {
+            let u16s: Vec<u16> = body
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            return String::from_utf16_lossy(&u16s);
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn is_ignored_wsl_distro(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("docker")
+        || lower.contains("podman")
+        || lower.contains("rancher")
+        || lower == "docker-desktop"
+        || lower == "docker-desktop-data"
+}
+
 #[cfg(windows)]
-fn run_wsl_bash(script: &str) -> Option<String> {
-    let mut cmd = Command::new("wsl.exe");
+fn list_wsl_distros() -> Vec<String> {
+    let output = Command::new(wsl_exe())
+        .args(["-l", "-q"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    decode_wsl_list_output(&output.stdout)
+        .lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}').to_string())
+        .filter(|l| !l.is_empty() && !is_ignored_wsl_distro(l))
+        .collect()
+}
+
+#[cfg(windows)]
+fn run_wsl_bash_in(distro: Option<&str>, script: &str) -> Option<String> {
+    let mut cmd = Command::new(wsl_exe());
+    if let Some(d) = distro {
+        // Noms de distro contrôlés (liste WSL) — pas d’entrée utilisateur libre.
+        if d.is_empty()
+            || d.chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || "-_ .".contains(c)))
+        {
+            return None;
+        }
+        cmd.args(["-d", d]);
+    }
     cmd.args(["-e", "bash", "-lc", script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // Évite de bloquer l’UI trop longtemps si WSL est arrêté.
     let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
@@ -602,6 +731,20 @@ fn run_wsl_bash(script: &str) -> Option<String> {
     } else {
         Some(t.to_string())
     }
+}
+
+#[cfg(windows)]
+fn run_wsl_bash(script: &str) -> Option<String> {
+    // Distro par défaut d’abord, puis chaque distro non-Docker (souvent la vraie Ubuntu).
+    if let Some(s) = run_wsl_bash_in(None, script) {
+        return Some(s);
+    }
+    for d in list_wsl_distros() {
+        if let Some(s) = run_wsl_bash_in(Some(&d), script) {
+            return Some(s);
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -627,21 +770,32 @@ fn try_wsl_env(name: &str, source: &'static str, label: &str) -> Option<FoundCre
 }
 
 #[cfg(windows)]
-fn try_wsl_ant_credentials() -> Option<FoundCredential> {
+fn try_wsl_ant_credentials_in(distro: Option<&str>) -> Option<FoundCredential> {
     // Doc Anthropic : sur Windows, installer `ant` sous WSL → ~/.config/anthropic
-    let profile = run_wsl_bash(
+    let profile = run_wsl_bash_in(
+        distro,
         "if [ -n \"$ANTHROPIC_PROFILE\" ]; then printf '%s' \"$ANTHROPIC_PROFILE\"; \
          elif [ -f \"${ANTHROPIC_CONFIG_DIR:-$HOME/.config/anthropic}/active_config\" ]; then \
            tr -d '\\r\\n' < \"${ANTHROPIC_CONFIG_DIR:-$HOME/.config/anthropic}/active_config\"; \
          else printf 'default'; fi",
     )
     .unwrap_or_else(|| "default".into());
-    let profile = profile.trim();
-    if profile.is_empty() {
+    let profile = profile.trim().to_string();
+    if profile.is_empty()
+        || profile
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
+    {
         return None;
     }
+    // Suit credentials_path du profil si présent, sinon credentials/<profil>.json.
     let script = format!(
         "cfg=\"${{ANTHROPIC_CONFIG_DIR:-$HOME/.config/anthropic}}\"; \
+         conf=\"$cfg/configs/{profile}.json\"; \
+         if [ -f \"$conf\" ]; then \
+           cp=$(sed -n 's/.*\"credentials_path\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' \"$conf\" | head -1); \
+           if [ -n \"$cp\" ] && [ -f \"$cp\" ]; then cat \"$cp\"; exit 0; fi; \
+         fi; \
          f=\"$cfg/credentials/{profile}.json\"; \
          if [ -f \"$f\" ]; then cat \"$f\"; else \
            for g in \"$cfg/credentials\"/*.json; do \
@@ -649,30 +803,116 @@ fn try_wsl_ant_credentials() -> Option<FoundCredential> {
            done; \
          fi"
     );
-    let raw = run_wsl_bash(&script)?;
+    let raw = run_wsl_bash_in(distro, &script)?;
     let value: Value = serde_json::from_str(strip_bom(&raw)).ok()?;
     let secret = extract_secret_from_ant_credentials(&value)?;
+    let where_label = distro
+        .map(|d| format!("via WSL:{d}"))
+        .unwrap_or_else(|| "via WSL".into());
     Some(FoundCredential {
         auth_kind: auth_kind_for(&secret),
         secret,
         source: "ant_cli_wsl",
-        source_label: format!("CLI Anthropic (ant) via WSL — profil « {profile} »"),
+        source_label: format!("CLI Anthropic (ant) {where_label} — profil « {profile} »"),
+    })
+}
+
+#[cfg(windows)]
+fn try_wsl_ant_credentials() -> Option<FoundCredential> {
+    if let Some(c) = try_wsl_ant_credentials_in(None) {
+        return Some(c);
+    }
+    for d in list_wsl_distros() {
+        if let Some(c) = try_wsl_ant_credentials_in(Some(&d)) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn try_wsl_claude_credentials_in(distro: Option<&str>) -> Option<FoundCredential> {
+    let script = "cfg=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"; f=\"$cfg/.credentials.json\"; \
+                  [ -f \"$f\" ] && cat \"$f\"";
+    let raw = run_wsl_bash_in(distro, script)?;
+    let value: Value = serde_json::from_str(strip_bom(&raw)).ok()?;
+    let secret = extract_secret_from_claude_credentials(&value)?;
+    let where_label = distro
+        .map(|d| format!("via WSL:{d}"))
+        .unwrap_or_else(|| "via WSL".into());
+    Some(FoundCredential {
+        auth_kind: auth_kind_for(&secret),
+        secret,
+        source: "claude_code_wsl",
+        source_label: format!("Claude Code {where_label} — .credentials.json"),
     })
 }
 
 #[cfg(windows)]
 fn try_wsl_claude_credentials() -> Option<FoundCredential> {
-    let script = "cfg=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"; f=\"$cfg/.credentials.json\"; \
-                  [ -f \"$f\" ] && cat \"$f\"";
-    let raw = run_wsl_bash(script)?;
-    let value: Value = serde_json::from_str(strip_bom(&raw)).ok()?;
-    let secret = extract_secret_from_claude_credentials(&value)?;
-    Some(FoundCredential {
-        auth_kind: auth_kind_for(&secret),
-        secret,
-        source: "claude_code_wsl",
-        source_label: "Claude Code via WSL — .credentials.json".into(),
-    })
+    if let Some(c) = try_wsl_claude_credentials_in(None) {
+        return Some(c);
+    }
+    for d in list_wsl_distros() {
+        if let Some(c) = try_wsl_claude_credentials_in(Some(&d)) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn try_wsl_unc_ant_or_claude() -> Option<FoundCredential> {
+    // Lecture directe \\wsl$\ / \\wsl.localhost\ — utile si bash -lc échoue
+    // (distro Docker par défaut) alors qu’Ubuntu a déjà un login ant.
+    for root_name in [r"\\wsl$", r"\\wsl.localhost"] {
+        let root = PathBuf::from(root_name);
+        let Ok(distros) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in distros.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if is_ignored_wsl_distro(&name) {
+                continue;
+            }
+            let distro_root = entry.path();
+            let mut homes: Vec<PathBuf> = Vec::new();
+            if let Ok(users) = fs::read_dir(distro_root.join("home")) {
+                for user in users.flatten() {
+                    homes.push(user.path());
+                }
+            }
+            homes.push(distro_root.join("root"));
+            for home in homes {
+                let ant_dir = home.join(".config").join("anthropic");
+                if let Some(found) = try_ant_credentials_in_dir(&ant_dir) {
+                    return Some(FoundCredential {
+                        auth_kind: found.auth_kind,
+                        secret: found.secret,
+                        source: "ant_cli_wsl_unc",
+                        source_label: format!(
+                            "CLI Anthropic (ant) via \\\\wsl$\\{name} — {}",
+                            found.source_label
+                        ),
+                    });
+                }
+                let claude_path = home.join(".claude").join(".credentials.json");
+                if let Some(value) = read_json_file(&claude_path) {
+                    if let Some(secret) = extract_secret_from_claude_credentials(&value) {
+                        return Some(FoundCredential {
+                            auth_kind: auth_kind_for(&secret),
+                            secret,
+                            source: "claude_code_wsl_unc",
+                            source_label: format!(
+                                "Claude Code via \\\\wsl$\\{name} — .credentials.json"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -748,6 +988,7 @@ fn discover_credential() -> Option<FoundCredential> {
             })
             .or_else(try_wsl_ant_credentials)
             .or_else(try_wsl_claude_credentials)
+            .or_else(try_wsl_unc_ant_or_claude)
         }
         #[cfg(not(windows))]
         {
@@ -777,7 +1018,8 @@ fn cli_presence() -> (bool, bool) {
             || wsl_ant_binary_present();
         let claude = command_on_path_with_env("claude", path_ref)
             || command_on_path_with_env("claude.exe", path_ref)
-            || windows_known_cli_present("claude");
+            || windows_known_cli_present("claude")
+            || wsl_claude_binary_present();
         (ant, claude)
     }
     #[cfg(not(windows))]
@@ -789,19 +1031,88 @@ fn cli_presence() -> (bool, bool) {
 }
 
 #[cfg(windows)]
-fn wsl_ant_binary_present() -> bool {
-    // Install officielle curl|tar sous WSL → /usr/local/bin/ant
-    run_wsl_bash("command -v ant >/dev/null 2>&1 && echo yes")
+fn wsl_binary_present(name: &str) -> bool {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return false;
+    }
+    let script = format!(
+        "(command -v {name} >/dev/null 2>&1 || [ -x /usr/local/bin/{name} ] || [ -x \"$HOME/.local/bin/{name}\" ]) && echo yes"
+    );
+    if run_wsl_bash_in(None, &script)
         .map(|s| s.trim() == "yes")
         .unwrap_or(false)
-        || run_wsl_bash("[ -x /usr/local/bin/ant ] && echo yes")
+    {
+        return true;
+    }
+    for d in list_wsl_distros() {
+        if run_wsl_bash_in(Some(&d), &script)
             .map(|s| s.trim() == "yes")
             .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn wsl_ant_binary_present() -> bool {
+    wsl_binary_present("ant")
+}
+
+#[cfg(windows)]
+fn wsl_claude_binary_present() -> bool {
+    wsl_binary_present("claude")
+}
+
+#[cfg(windows)]
+fn wsl_probe_status() -> String {
+    let wsl_path = wsl_exe();
+    if !wsl_path.is_file() {
+        return format!("{} absent", wsl_path.display());
+    }
+    let distros = list_wsl_distros();
+    if distros.is_empty() {
+        // Distro par défaut peut exister même si -l -q a échoué (UTF-16 / droits).
+        let default_ant = run_wsl_bash_in(None, "command -v ant >/dev/null 2>&1 && echo yes")
+            .map(|s| s.trim() == "yes")
+            .unwrap_or(false);
+        if default_ant {
+            return "ok (distro défaut, ant=oui)".into();
+        }
+        return "aucune distro utilisable (ou Docker seul)".into();
+    }
+    let mut bits = Vec::new();
+    for d in distros.iter().take(4) {
+        let ant = run_wsl_bash_in(Some(d), "command -v ant >/dev/null 2>&1 && echo yes")
+            .map(|s| s.trim() == "yes")
+            .unwrap_or(false);
+        let cred = run_wsl_bash_in(
+            Some(d),
+            "[ -f \"${ANTHROPIC_CONFIG_DIR:-$HOME/.config/anthropic}/credentials/default.json\" ] && echo yes",
+        )
+        .map(|s| s.trim() == "yes")
+        .unwrap_or(false);
+        bits.push(format!(
+            "{d}(ant={} cred={})",
+            if ant { "oui" } else { "non" },
+            if cred { "oui" } else { "non" }
+        ));
+    }
+    bits.join(", ")
 }
 
 fn probe_diagnostics(cli_ant: bool, cli_claude: bool) -> String {
-    let ant_dir = anthropic_config_dir();
-    let profile = active_ant_profile();
+    let ant_dirs = anthropic_config_dir_candidates();
+    let ant_dir = ant_dirs
+        .iter()
+        .find(|d| d.is_dir())
+        .cloned()
+        .unwrap_or_else(anthropic_config_dir);
+    let profile = active_ant_profile_in(&ant_dir);
     let ant_cred = ant_dir
         .join("credentials")
         .join(format!("{profile}.json"));
@@ -811,7 +1122,7 @@ fn probe_diagnostics(cli_ant: bool, cli_claude: bool) -> String {
         .find(|p| p.is_file())
         .map(|p| format!("{} (ok)", p.display()))
         .unwrap_or_else(|| "aucun chemin connu".into());
-    let parts = [
+    let base = [
         format!("binaire ant : {ant_bin}"),
         format!(
             "ant config : {} ({})",
@@ -845,10 +1156,19 @@ fn probe_diagnostics(cli_ant: bool, cli_claude: bool) -> String {
             if cli_ant { "oui" } else { "non" },
             if cli_claude { "oui" } else { "non" }
         ),
-        #[cfg(windows)]
-        "Note Windows : `ant auth login` sous WSL écrit ~/.config/anthropic (pas %APPDATA%\\Anthropic) — SasCompta sonde WSL pour le même access_token OAuth que `ant messages create`.".to_string(),
-    ];
-    parts.join(" · ")
+    ]
+    .join(" · ");
+    #[cfg(windows)]
+    {
+        format!(
+            "{base} · WSL : {} · Note : login WSL écrit ~/.config/anthropic (pas %APPDATA%\\Anthropic) — import via bash multi-distro + \\\\wsl$.",
+            wsl_probe_status()
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        base
+    }
 }
 
 /// URL console Anthropic pour créer une clé API (fallback si pas de CLI).
@@ -865,8 +1185,8 @@ fn resolve_native_ant_binary() -> Option<PathBuf> {
     {
         let path = windows_merged_path();
         let path_ref = path.as_deref();
-        // `where ant` → première ligne utilisable
-        let mut cmd = Command::new("where");
+        // `where ant` → première ligne utilisable (System32 — PATH GUI souvent cassé)
+        let mut cmd = Command::new(where_exe());
         cmd.arg("ant")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -937,16 +1257,43 @@ fn spawn_ant_auth_login_windows(ant: &Path) -> Result<(), String> {
 fn spawn_wsl_ant_auth_login() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-    // Nouvelle console pour que le flow OAuth (navigateur + attente code) reste visible.
-    let mut cmd = Command::new("wsl.exe");
-    cmd.args(["-e", "ant", "auth", "login"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .creation_flags(CREATE_NEW_CONSOLE);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Impossible de lancer `wsl ant auth login` : {e}"))
+    // `wsl -e ant` ignore souvent le PATH login (/usr/local/bin). On force bash -lc
+    // et on cible une distro où `ant` existe (évite docker-desktop par défaut).
+    let mut candidates: Vec<Option<String>> = vec![None];
+    for d in list_wsl_distros() {
+        candidates.push(Some(d));
+    }
+    let mut last_err = "ant introuvable sous WSL".to_string();
+    for distro in candidates {
+        let check = "(command -v ant >/dev/null 2>&1 || [ -x /usr/local/bin/ant ]) && echo yes";
+        let has_ant = run_wsl_bash_in(distro.as_deref(), check)
+            .map(|s| s.trim() == "yes")
+            .unwrap_or(false);
+        if !has_ant {
+            continue;
+        }
+        let mut cmd = Command::new(wsl_exe());
+        if let Some(ref d) = distro {
+            cmd.args(["-d", d]);
+        }
+        cmd.args(["-e", "bash", "-lc", "ant auth login"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .creation_flags(CREATE_NEW_CONSOLE);
+        match cmd.spawn() {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last_err = match &distro {
+                    Some(d) => format!("WSL:{d} → {e}"),
+                    None => format!("WSL défaut → {e}"),
+                };
+            }
+        }
+    }
+    Err(format!(
+        "Impossible de lancer `wsl bash -lc 'ant auth login'` : {last_err}"
+    ))
 }
 
 #[cfg(not(windows))]
@@ -1092,7 +1439,7 @@ pub fn start_anthropic_cli_login() -> AnthropicCliLoginLaunchResult {
         cli_ant_present,
         used_wsl: false,
         open_url: Some(ANTHROPIC_CONSOLE_KEYS_URL.into()),
-        message: "CLI Anthropic (`ant`) introuvable pour ce process GUI — impossible d’ouvrir `ant auth login`. Ouvrez la console Anthropic pour coller une clé API sk-ant-api…, ou installez `ant` puis relancez.".into(),
+        message: "CLI Anthropic (`ant`) introuvable (PATH GUI, chemins connus, WSL). La console clés API s’ouvre : créez une clé sk-ant-api…, collez-la ci-dessous, Fournisseur = Claude, puis Enregistrer Hector. Sinon installez `ant` (Windows ou WSL), relancez SasCompta, puis Connecter Claude.".into(),
     }
 }
 
@@ -1124,25 +1471,25 @@ pub fn detect_anthropic_cli_credentials() -> AnthropicCliDetectResult {
             let diag = probe_diagnostics(cli_ant_present, cli_claude_present);
             let message = if !cli_ant_present && !cli_claude_present {
                 format!(
-                    "Ni la CLI Anthropic (`ant`) ni Claude Code (`claude`) n’ont été trouvées \
-                     pour ce process GUI, et aucun credential importable (env utilisateur, \
-                     %APPDATA%\\Anthropic, %USERPROFILE%\\.claude, WSL). Collez votre clé \
-                     manuellement, ou : (1) `ant auth login` / `claude` /login puis relancer \
-                     SasCompta, (2) définir ANTHROPIC_API_KEY en variable utilisateur Windows \
-                     (pas seulement dans le terminal). Détail : {diag}"
+                    "Aucune CLI `ant` / `claude` ni credential importable (env utilisateur, \
+                     %APPDATA%\\Anthropic, %USERPROFILE%\\.claude, ~/.config/anthropic WSL, \\\\wsl$). \
+                     Chemin immédiat : créez une clé sur console.anthropic.com → collez \
+                     sk-ant-api… ci-dessous → Fournisseur Claude → Enregistrer Hector. \
+                     Sinon : `ant auth login` (Windows ou WSL) puis Détecter → Importer, \
+                     ou ANTHROPIC_API_KEY en variable utilisateur Windows. Détail : {diag}"
                 )
             } else if cli_ant_present {
                 format!(
                     "CLI Anthropic (`ant`) détectée, mais aucun credential importable. \
-                     Lancez `ant auth login` (ou sous WSL si c’est là qu’elle est installée) \
-                     ou définissez ANTHROPIC_API_KEY en variable utilisateur Windows. \
+                     Cliquez Connecter Claude (ou `ant auth login` / WSL), terminez l’OAuth, \
+                     puis Détecter à nouveau — ou collez une clé sk-ant-api… ci-dessous. \
                      Détail : {diag}"
                 )
             } else {
                 format!(
                     "Claude Code (`claude`) détecté, mais aucun credential importable \
-                     (%USERPROFILE%\\.claude\\.credentials.json manquant ou illisible). \
-                     Connectez-vous (`claude` puis /login) ou définissez ANTHROPIC_API_KEY. \
+                     (%USERPROFILE%\\.claude\\.credentials.json / WSL manquant). \
+                     Connectez-vous (`claude` puis /login) ou collez une clé sk-ant-api…. \
                      Détail : {diag}"
                 )
             };
@@ -1540,10 +1887,92 @@ mod tests {
                     r.message.contains("introuvable")
                         || r.message.contains("console")
                         || r.message.contains("clé")
+                        || r.message.contains("Enregistrer")
                 );
             }
         }
         // Toujours une URL console connue pour le fallback UI.
         assert!(ANTHROPIC_CONSOLE_KEYS_URL.starts_with("https://console.anthropic.com/"));
+    }
+
+    #[test]
+    fn decode_wsl_list_handles_utf16_le() {
+        // `wsl -l -q` → UTF-16 LE « Ubuntu\n »
+        let mut bytes = Vec::new();
+        for c in "Ubuntu\nDebian\n".encode_utf16() {
+            bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        let text = decode_wsl_list_output(&bytes);
+        assert!(text.contains("Ubuntu"));
+        assert!(text.contains("Debian"));
+    }
+
+    #[test]
+    fn decode_wsl_list_handles_utf16_bom() {
+        let mut bytes = vec![0xFF, 0xFE];
+        for c in "Ubuntu\n".encode_utf16() {
+            bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        let text = decode_wsl_list_output(&bytes);
+        assert!(text.contains("Ubuntu"));
+    }
+
+    #[test]
+    fn ignored_wsl_distros_filter_docker() {
+        assert!(is_ignored_wsl_distro("docker-desktop"));
+        assert!(is_ignored_wsl_distro("docker-desktop-data"));
+        assert!(is_ignored_wsl_distro("Podman"));
+        assert!(!is_ignored_wsl_distro("Ubuntu"));
+        assert!(!is_ignored_wsl_distro("Ubuntu-22.04"));
+    }
+
+    #[test]
+    fn detect_absent_points_to_manual_api_key() {
+        let _guard = env_lock();
+        env::remove_var("ANTHROPIC_API_KEY");
+        env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+        let tmp = tempdir().unwrap();
+        env::set_var("ANTHROPIC_CONFIG_DIR", tmp.path().join("empty-ant"));
+        env::set_var("CLAUDE_CONFIG_DIR", tmp.path().join("empty-claude"));
+
+        let d = detect_anthropic_cli_credentials();
+        assert!(!d.found);
+        assert!(
+            d.message.contains("sk-ant-api")
+                || d.message.contains("console.anthropic.com")
+                || d.message.contains("manuelle")
+                || d.message.contains("Enregistrer"),
+            "message doit orienter vers clé manuelle : {}",
+            d.message
+        );
+
+        env::remove_var("ANTHROPIC_CONFIG_DIR");
+        env::remove_var("CLAUDE_CONFIG_DIR");
+    }
+
+    #[test]
+    fn ant_credentials_from_userprofile_xdg_candidate() {
+        let _guard = env_lock();
+        env::remove_var("ANTHROPIC_API_KEY");
+        env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
+        env::remove_var("ANTHROPIC_PROFILE");
+        // Simule login depuis Git Bash : ~/.config/anthropic sous home,
+        // sans ANTHROPIC_CONFIG_DIR ni %APPDATA%\Anthropic.
+        let tmp = tempdir().unwrap();
+        let xdg = tmp.path().join(".config").join("anthropic");
+        let cred_dir = xdg.join("credentials");
+        fs::create_dir_all(&cred_dir).unwrap();
+        fs::write(
+            cred_dir.join("default.json"),
+            r#"{"type":"oauth_token","access_token":"sk-ant-oat01-xdgHomeTok1"}"#,
+        )
+        .unwrap();
+        // Force candidates via ANTHROPIC_CONFIG_DIR pointant ailleurs d’abord…
+        // Non : on teste try_ant_credentials_in_dir directement + candidates order.
+        let found = try_ant_credentials_in_dir(&xdg).expect("xdg ant cred");
+        assert_eq!(found.auth_kind, "oauth");
+        assert!(found.secret.ends_with("Tok1"));
     }
 }
