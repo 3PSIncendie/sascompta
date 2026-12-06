@@ -6,6 +6,7 @@ import {
   parseDaysToBp,
   parseHoursToBp,
   parseRateToBp,
+  rateBpToInput,
 } from "./format";
 
 describe("hr format helpers", () => {
@@ -28,5 +29,14 @@ describe("hr format helpers", () => {
     expect(r.employerChargesCents).toBe(117_600);
     expect(r.netCents).toBe(218_400);
     expect(parseRateToBp("22")).toBe(2200);
+  });
+
+  it("round-trips PAS rate bp for form input", () => {
+    expect(parseRateToBp("3,5")).toBe(350);
+    expect(rateBpToInput(350)).toBe("3,5");
+    expect(rateBpToInput(null)).toBe("");
+    const withPas = computePayslipAmounts(280_000, 2200, 4200, 350);
+    expect(withPas.pasCents).toBe(Math.trunc((218_400 * 350) / 10_000));
+    expect(withPas.netCents).toBe(218_400 - withPas.pasCents);
   });
 });

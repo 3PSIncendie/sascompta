@@ -1018,6 +1018,8 @@ export interface Employee {
   address?: string | null;
   email?: string | null;
   ibanRef?: string | null;
+  /** Taux PAS par défaut (bp, 350 = 3,50 %) — saisie L1, pas API DGFiP. */
+  defaultPasRateBp?: number | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -1031,6 +1033,7 @@ export interface CreateEmployeeInput {
   address?: string | null;
   email?: string | null;
   ibanRef?: string | null;
+  defaultPasRateBp?: number | null;
   active?: boolean;
 }
 

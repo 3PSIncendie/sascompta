@@ -68,6 +68,13 @@ export function parseRateToBp(input: string): number {
   return Math.round(n * 100);
 }
 
+/** Affichage champ saisie (sans symbole %) — 350 → « 3,5 ». */
+export function rateBpToInput(bp: number | null | undefined): string {
+  if (bp == null || bp <= 0) return "";
+  const n = bp / 100;
+  return String(n).replace(".", ",");
+}
+
 /** Calcul local miroir du backend (tests / preview). */
 export function computePayslipAmounts(
   grossCents: number,

@@ -24,6 +24,7 @@ import {
   formatRateBp,
   PAYSLIP_STATUS_LABELS,
   parseRateToBp,
+  rateBpToInput,
 } from "../modules/hr/format";
 import { previewPayslips, previewSocialRates } from "../modules/hr/preview";
 import type {
@@ -63,8 +64,13 @@ export function PayrollScreen() {
     employerRate: "42",
     label: "Barème agrégé",
   });
+  const [pasRateInput, setPasRateInput] = useState("");
 
   const selected = payslips.find((p) => p.id === selectedId) ?? null;
+
+  useEffect(() => {
+    setPasRateInput(rateBpToInput(selected?.pasRateBp));
+  }, [selected?.id, selected?.pasRateBp]);
 
   async function refreshConnector() {
     if (PREVIEW || !isTauriRuntime()) {
@@ -255,6 +261,35 @@ export function PayrollScreen() {
       }
       const p = await api.validatePayslip(id);
       setStatus(`Bulletin ${p.employeeCode} validé`);
+      await refresh();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRecalcPas(slip: Payslip) {
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      if (PREVIEW || !isTauriRuntime()) {
+        setStatus("Aperçu : recalcul PAS simulé (HITL).");
+        return;
+      }
+      const rateBp = parseRateToBp(pasRateInput);
+      const p = await api.computePayslip(
+        slip.employeeId,
+        slip.periodYm,
+        rateBp,
+      );
+      setStatus(
+        `PAS ${p.employeeCode} : ${
+          p.pasRateBp != null ? formatRateBp(p.pasRateBp) : "0 %"
+        } → ${formatEuros(p.pasCents)} (brouillon, HITL)`,
+      );
+      setSelectedId(p.id);
       await refresh();
     } catch (err) {
       setError(String(err));
@@ -636,15 +671,40 @@ export function PayrollScreen() {
                   ? ` · PAS ${formatEuros(selected.pasCents)}`
                   : ""}
               </p>
+              {selected.status === "draft" && (
+                <label className="field">
+                  Taux PAS (%) — éditable HITL
+                  <input
+                    inputMode="decimal"
+                    placeholder="ex. 3,5"
+                    value={pasRateInput}
+                    onChange={(e) => setPasRateInput(e.target.value)}
+                  />
+                  <small className="muted">
+                    Prérempli depuis le défaut salarié à la génération ;
+                    recalcul manuel, sans post ledger.
+                  </small>
+                </label>
+              )}
               <div className="toolbar">
                 {selected.status === "draft" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void onValidate(selected.id)}
-                  >
-                    Valider le bulletin
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() => void onRecalcPas(selected)}
+                    >
+                      Recalculer PAS
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void onValidate(selected.id)}
+                    >
+                      Valider le bulletin
+                    </button>
+                  </>
                 )}
                 {selected.status === "validated" && (
                   <button

@@ -30,6 +30,7 @@ pub fn migrate_hr(conn: &Connection) -> DbResult<()> {
             address TEXT,
             email TEXT,
             iban_ref TEXT,
+            default_pas_rate_bp INTEGER,
             active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -124,7 +125,24 @@ pub fn migrate_hr(conn: &Connection) -> DbResult<()> {
         );
         "#,
     )?;
+    enrich_employee_pas_default(conn)?;
     ensure_default_social_rates(conn)?;
+    Ok(())
+}
+
+/// Soft ALTER : taux PAS par défaut sur salarié (L1, pas API DGFiP). Pas de bump SCHEMA_VERSION.
+fn enrich_employee_pas_default(conn: &Connection) -> DbResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(employee)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    if !cols.iter().any(|c| c == "default_pas_rate_bp") {
+        conn.execute(
+            "ALTER TABLE employee ADD COLUMN default_pas_rate_bp INTEGER",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -197,6 +215,13 @@ fn apply_rate(base_cents: i64, rate_bp: i32) -> i64 {
 
 // —— Employees ————————————————————————————————————————————————————————————
 
+fn normalize_pas_rate_bp(rate: Option<i32>) -> Option<i32> {
+    match rate {
+        Some(r) if r > 0 => Some(r),
+        _ => None,
+    }
+}
+
 fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: row.get(0)?,
@@ -207,16 +232,17 @@ fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
         address: row.get(5)?,
         email: row.get(6)?,
         iban_ref: row.get(7)?,
-        active: row.get::<_, i32>(8)? != 0,
-        created_at: row.get(9)?,
-        updated_at: row.get(10)?,
+        default_pas_rate_bp: row.get(8)?,
+        active: row.get::<_, i32>(9)? != 0,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
     })
 }
 
 pub fn list_employees(conn: &Connection) -> DbResult<Vec<Employee>> {
     let mut stmt = conn.prepare(
         "SELECT id, code, first_name, last_name, birth_date, address, email, iban_ref,
-                active, created_at, updated_at
+                default_pas_rate_bp, active, created_at, updated_at
          FROM employee ORDER BY last_name, first_name, code",
     )?;
     let rows = stmt.query_map([], map_employee)?;
@@ -226,7 +252,7 @@ pub fn list_employees(conn: &Connection) -> DbResult<Vec<Employee>> {
 pub fn get_employee(conn: &Connection, id: i64) -> DbResult<Employee> {
     conn.query_row(
         "SELECT id, code, first_name, last_name, birth_date, address, email, iban_ref,
-                active, created_at, updated_at
+                default_pas_rate_bp, active, created_at, updated_at
          FROM employee WHERE id = ?1",
         params![id],
         map_employee,
@@ -240,10 +266,11 @@ pub fn create_employee(conn: &Connection, input: &CreateEmployeeInput) -> DbResu
         return Err("Prénom et nom sont obligatoires".into());
     }
     let now = now_iso();
+    let pas_default = normalize_pas_rate_bp(input.default_pas_rate_bp);
     conn.execute(
         "INSERT INTO employee(code, first_name, last_name, birth_date, address, email, iban_ref,
-            active, created_at, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,?8)",
+            default_pas_rate_bp, active, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?9)",
         params![
             input.code.trim(),
             input.first_name.trim(),
@@ -252,6 +279,7 @@ pub fn create_employee(conn: &Connection, input: &CreateEmployeeInput) -> DbResu
             input.address,
             input.email,
             input.iban_ref,
+            pas_default,
             now
         ],
     )?;
@@ -276,10 +304,12 @@ pub fn update_employee(
     if input.first_name.trim().is_empty() || input.last_name.trim().is_empty() {
         return Err("Prénom et nom sont obligatoires".into());
     }
+    let pas_default = normalize_pas_rate_bp(input.default_pas_rate_bp);
     conn.execute(
         "UPDATE employee SET code = ?1, first_name = ?2, last_name = ?3, birth_date = ?4,
-         address = ?5, email = ?6, iban_ref = ?7, active = ?8, updated_at = ?9
-         WHERE id = ?10",
+         address = ?5, email = ?6, iban_ref = ?7, default_pas_rate_bp = ?8, active = ?9,
+         updated_at = ?10
+         WHERE id = ?11",
         params![
             input.code.trim(),
             input.first_name.trim(),
@@ -288,6 +318,7 @@ pub fn update_employee(
             input.address,
             input.email,
             input.iban_ref,
+            pas_default,
             if input.active { 1 } else { 0 },
             now_iso(),
             id
@@ -918,6 +949,7 @@ fn replace_payslip_lines(conn: &Connection, payslip_id: i64, lines: &[PayslipLin
 }
 
 /// Calcule un bulletin brouillon à partir du contrat actif + barème.
+/// Si `pas_rate_bp` est `None`, préremplit depuis `employee.default_pas_rate_bp` (HITL éditable ensuite).
 pub fn compute_payslip(
     conn: &Connection,
     employee_id: i64,
@@ -925,7 +957,7 @@ pub fn compute_payslip(
     pas_rate_bp: Option<i32>,
 ) -> DbResult<Payslip> {
     validate_period_ym(period_ym)?;
-    let _emp = get_employee(conn, employee_id)?;
+    let emp = get_employee(conn, employee_id)?;
     let as_of = format!("{period_ym}-01");
     let contract = active_contract_for(conn, employee_id, &as_of)?.ok_or_else(|| {
         format!("Aucun contrat actif pour le salarié #{employee_id} sur {period_ym}")
@@ -934,7 +966,10 @@ pub fn compute_payslip(
     let gross = contract.gross_monthly_cents;
     let emp_charges = apply_rate(gross, emp_rate);
     let pat_charges = apply_rate(gross, pat_rate);
-    let pas_rate = pas_rate_bp.unwrap_or(0).max(0);
+    let pas_rate = pas_rate_bp
+        .or(emp.default_pas_rate_bp)
+        .unwrap_or(0)
+        .max(0);
     let taxable_net = gross - emp_charges;
     let pas = apply_rate(taxable_net.max(0), pas_rate);
     let net = taxable_net - pas;
@@ -1756,6 +1791,7 @@ pub fn seed_demo_hr(conn: &Connection) -> DbResult<()> {
             address: Some("5 rue des Ateliers\n69003 Lyon".into()),
             email: Some("camille.martin@demo.sas".into()),
             iban_ref: Some("FR76****001".into()),
+            default_pas_rate_bp: None,
             active: true,
         },
     )?;
@@ -1783,6 +1819,7 @@ pub fn seed_demo_hr(conn: &Connection) -> DbResult<()> {
             address: None,
             email: Some("noah.bernard@demo.sas".into()),
             iban_ref: None,
+            default_pas_rate_bp: None,
             active: true,
         },
     )?;
@@ -1899,5 +1936,68 @@ mod tests {
         assert!(body.contains("remunerations"));
         let stored = run.path.unwrap();
         assert!(stored.ends_with(".json"));
+    }
+
+    #[test]
+    fn employee_default_pas_prefills_payslip_hitl_override() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("hr-pas.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        // Soft ALTER present on existing workspaces
+        let mut stmt = conn.prepare("PRAGMA table_info(employee)").unwrap();
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert!(cols.iter().any(|c| c == "default_pas_rate_bp"));
+
+        let emp = list_employees(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.code == "E001")
+            .unwrap();
+        assert!(emp.default_pas_rate_bp.is_none());
+
+        let updated = update_employee(
+            &conn,
+            emp.id,
+            &CreateEmployeeInput {
+                code: emp.code.clone(),
+                first_name: emp.first_name.clone(),
+                last_name: emp.last_name.clone(),
+                birth_date: emp.birth_date.clone(),
+                address: emp.address.clone(),
+                email: emp.email.clone(),
+                iban_ref: emp.iban_ref.clone(),
+                default_pas_rate_bp: Some(350), // 3,50 %
+                active: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.default_pas_rate_bp, Some(350));
+
+        // None → prérempli depuis le défaut salarié
+        let slip = compute_payslip(&conn, emp.id, "2026-04", None).unwrap();
+        assert_eq!(slip.pas_rate_bp, Some(350));
+        let taxable = slip.gross_cents - slip.employee_charges_cents;
+        assert_eq!(slip.pas_cents, apply_rate(taxable.max(0), 350));
+        assert_eq!(slip.net_cents, taxable - slip.pas_cents);
+
+        // HITL : override explicite (0 %) sans toucher le défaut salarié
+        let overridden = compute_payslip(&conn, emp.id, "2026-04", Some(0)).unwrap();
+        assert_eq!(overridden.id, slip.id);
+        assert!(overridden.pas_rate_bp.is_none());
+        assert_eq!(overridden.pas_cents, 0);
+        assert_eq!(
+            get_employee(&conn, emp.id).unwrap().default_pas_rate_bp,
+            Some(350)
+        );
+
+        // Pas de post ledger auto
+        assert!(overridden.entry_id.is_none());
+        assert_eq!(overridden.status, "draft");
     }
 }

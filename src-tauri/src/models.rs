@@ -965,6 +965,8 @@ pub struct Employee {
     pub address: Option<String>,
     pub email: Option<String>,
     pub iban_ref: Option<String>,
+    /// Taux PAS par défaut (points de base, 350 = 3,50 %) — saisie L1, pas API DGFiP.
+    pub default_pas_rate_bp: Option<i32>,
     pub active: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -980,6 +982,8 @@ pub struct CreateEmployeeInput {
     pub address: Option<String>,
     pub email: Option<String>,
     pub iban_ref: Option<String>,
+    #[serde(default)]
+    pub default_pas_rate_bp: Option<i32>,
     #[serde(default = "default_true")]
     pub active: bool,
 }
