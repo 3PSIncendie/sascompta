@@ -23,6 +23,13 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Requis pour `Authorization: Bearer` (token OAuth `ant auth login` / Claude Code).
 /// Sans ce beta, Messages API rejette le Bearer même si le token est valide.
 const ANTHROPIC_OAUTH_BETA: &str = "oauth-2025-04-20";
+/// Premier bloc `system` exact exigé par Anthropic pour Bearer OAuth sur Sonnet/Opus.
+/// Absent → HTTP 400 `invalid_request_error` générique (« Error »).
+/// Doit rester un bloc séparé (pas concaténé dans le prompt Hector).
+const CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY: &str =
+    "You are Claude Code, Anthropic's official CLI for Claude.";
+/// Effort chat Hector (Sonnet 5.5+ : plus de `temperature` / sampling — 400 sinon).
+const ANTHROPIC_CHAT_EFFORT: &str = "medium";
 const KEY_CONTEXT: &[u8] = b"sascompta-brain-v1";
 
 fn is_anthropic_base(base: &str) -> bool {
@@ -1407,10 +1414,69 @@ fn system_with_context(ctx_summary: &str) -> String {
     format!("{SYSTEM_PROMPT}\n\n--- CONTEXTE WORKSPACE ---\n{ctx_summary}")
 }
 
+/// Paramètre `system` Messages API.
+/// - Clé Console (`x-api-key`) : string Hector seule.
+/// - OAuth Bearer : tableau — 1er bloc = identité Claude Code exacte, 2e = Hector.
+fn anthropic_system_param(ctx_summary: &str, oauth_bearer: bool) -> Value {
+    let hector = system_with_context(ctx_summary);
+    if oauth_bearer {
+        json!([
+            { "type": "text", "text": CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY },
+            { "type": "text", "text": hector },
+        ])
+    } else {
+        json!(hector)
+    }
+}
+
+/// Corps Messages API (sans sampling : Sonnet 5.5+ renvoie 400 sur `temperature`).
+fn anthropic_messages_body(
+    settings: &BrainSettings,
+    ctx_summary: &str,
+    history: &[(String, String)],
+    user: &str,
+    oauth_bearer: bool,
+) -> Value {
+    json!({
+        "model": settings.api_model,
+        "max_tokens": 4096,
+        "output_config": { "effort": ANTHROPIC_CHAT_EFFORT },
+        "system": anthropic_system_param(ctx_summary, oauth_bearer),
+        "messages": anthropic_messages(history, user),
+    })
+}
+
+fn format_anthropic_http_error(status: u16, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .and_then(|m| m.as_str())
+                .map(|m| m.to_string())
+        })
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                format!("status code {status}")
+            } else if trimmed.len() > 280 {
+                format!("{}…", &trimmed[..280])
+            } else {
+                trimmed.to_string()
+            }
+        });
+    format!("Appel Claude échoué : HTTP {status} : {detail}")
+}
+
 /// Historique chat → messages Anthropic (rôles user/assistant alternés, 1er = user).
 fn anthropic_messages(history: &[(String, String)], user: &str) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for (role, content) in history.iter().take(16) {
+        let content = content.trim();
+        if content.is_empty() {
+            // Contenu vide → 400 « text content blocks must be non-empty ».
+            continue;
+        }
         let role = if role == "assistant" {
             "assistant"
         } else {
@@ -1427,17 +1493,20 @@ fn anthropic_messages(history: &[(String, String)], user: &str) -> Vec<Value> {
         }
         out.push(json!({ "role": role, "content": content }));
     }
-    if let Some(last) = out.last() {
-        if last.get("role").and_then(|v| v.as_str()) == Some("user") {
-            if let Some(prev) = last.get("content").and_then(|v| v.as_str()) {
-                let merged = format!("{prev}\n\n{user}");
-                out.last_mut().unwrap()["content"] = json!(merged);
+    let user = user.trim();
+    if !user.is_empty() {
+        if let Some(last) = out.last() {
+            if last.get("role").and_then(|v| v.as_str()) == Some("user") {
+                if let Some(prev) = last.get("content").and_then(|v| v.as_str()) {
+                    let merged = format!("{prev}\n\n{user}");
+                    out.last_mut().unwrap()["content"] = json!(merged);
+                }
+            } else {
+                out.push(json!({ "role": "user", "content": user }));
             }
         } else {
             out.push(json!({ "role": "user", "content": user }));
         }
-    } else {
-        out.push(json!({ "role": "user", "content": user }));
     }
     // Anthropic exige que le premier message soit user.
     if out
@@ -1461,31 +1530,34 @@ fn call_anthropic_messages(
     history: &[(String, String)],
     user: &str,
 ) -> Result<String, String> {
-    let body = json!({
-        "model": settings.api_model,
-        "max_tokens": 4096,
-        "temperature": 0.55,
-        "system": system_with_context(ctx_summary),
-        "messages": anthropic_messages(history, user),
-    });
+    let oauth_bearer = anthropic_uses_bearer(api_key);
+    let body = anthropic_messages_body(settings, ctx_summary, history, user, oauth_bearer);
 
     let url = format!("{}/messages", settings.api_base.trim_end_matches('/'));
     // Clé API Console → x-api-key ; token OAuth CLI (ant / claude) → Bearer
     // + anthropic-beta oauth-2025-04-20 (sinon Messages rejette le Bearer).
+    // Ne jamais combiner x-api-key + Bearer / beta OAuth sur la même requête.
     let mut req = ureq::post(&url)
         .set("anthropic-version", ANTHROPIC_VERSION)
         .set("Content-Type", "application/json")
         .timeout(std::time::Duration::from_secs(60));
-    if anthropic_uses_bearer(api_key) {
+    if oauth_bearer {
         req = req
             .set("Authorization", &format!("Bearer {api_key}"))
             .set("anthropic-beta", ANTHROPIC_OAUTH_BETA);
     } else {
         req = req.set("x-api-key", api_key);
     }
-    let resp = req
-        .send_json(body)
-        .map_err(|e| format!("Appel Claude échoué : {e}"))?;
+    let resp = match req.send_json(body) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let raw = r
+                .into_string()
+                .unwrap_or_default();
+            return Err(format_anthropic_http_error(code, &raw));
+        }
+        Err(e) => return Err(format!("Appel Claude échoué : {e}")),
+    };
 
     let status = resp.status();
     let value: Value = resp
@@ -1877,6 +1949,65 @@ mod tests {
         assert_eq!(ANTHROPIC_OAUTH_BETA, "oauth-2025-04-20");
         assert!(anthropic_uses_bearer("sk-ant-oat01-from-ant-auth-login"));
         assert!(!anthropic_uses_bearer("sk-ant-api03-console-key"));
+    }
+
+    #[test]
+    fn anthropic_body_drops_temperature_for_sonnet_5_5() {
+        // Sonnet 5.5+ : sampling (`temperature`) → HTTP 400 invalid_request_error.
+        let settings = BrainSettings {
+            api_base: DEFAULT_API_BASE.into(),
+            api_model: DEFAULT_MODEL.into(),
+            has_api_key: true,
+            tts_enabled: false,
+        };
+        let body = anthropic_messages_body(&settings, "ctx", &[], "bonjour", false);
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("top_p").is_none());
+        assert!(body.get("top_k").is_none());
+        assert_eq!(body["output_config"]["effort"], ANTHROPIC_CHAT_EFFORT);
+        assert_eq!(body["model"], DEFAULT_MODEL);
+        // Clé API : system = string Hector (pas d’identité Claude Code).
+        assert!(body["system"].is_string());
+        assert!(!body["system"]
+            .as_str()
+            .unwrap()
+            .starts_with(CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY));
+    }
+
+    #[test]
+    fn oauth_system_uses_claude_code_identity_first_block() {
+        // Après #156, import OAuth Windows réussit ; sans 1er bloc identité → 400.
+        let settings = BrainSettings {
+            api_base: DEFAULT_API_BASE.into(),
+            api_model: DEFAULT_MODEL.into(),
+            has_api_key: true,
+            tts_enabled: false,
+        };
+        let body = anthropic_messages_body(&settings, "résumé", &[], "salut", true);
+        let sys = body["system"].as_array().expect("system array OAuth");
+        assert_eq!(sys.len(), 2);
+        assert_eq!(sys[0]["type"], "text");
+        assert_eq!(sys[0]["text"], CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY);
+        assert_eq!(sys[1]["type"], "text");
+        let hector = sys[1]["text"].as_str().unwrap();
+        assert!(hector.contains("Hector"));
+        assert!(hector.contains("résumé"));
+        assert!(!hector.starts_with(CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY));
+    }
+
+    #[test]
+    fn anthropic_messages_skips_empty_content() {
+        let history = vec![
+            ("user".into(), "  ".into()),
+            ("assistant".into(), "ok".into()),
+            ("user".into(), "TVA ?".into()),
+        ];
+        let msgs = anthropic_messages(&history, "suite");
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["content"], "(début de conversation)");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert!(msgs[2]["content"].as_str().unwrap().contains("TVA"));
+        assert!(msgs[2]["content"].as_str().unwrap().contains("suite"));
     }
 
     #[test]
