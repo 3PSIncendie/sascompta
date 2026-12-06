@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PageChrome } from "../components/PageChrome";
 import { api } from "../lib/api";
 import {
   dossierKindToNav,
   consumePendingHectorWake,
+  extractLlmFailureFromReply,
+  formatClaudeUxError,
   HECTOR_WAKE_EVENT,
   isBrainNavId,
   notifyHectorCommandListen,
@@ -15,6 +17,7 @@ import {
   speakFrench,
   startSpeechRecognition,
   stopSpeaking,
+  stripLlmFailureSuffix,
   type BrainMessage,
   type BrainSettings,
   type BrainUiAction,
@@ -27,6 +30,9 @@ import type { NavId, WorkspaceInfo } from "../lib/types";
 const PREVIEW =
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).has("preview");
+
+/** Distance (px) under which we keep stick-to-bottom on new messages. */
+const STICK_BOTTOM_PX = 96;
 
 interface Props {
   workspace: WorkspaceInfo;
@@ -44,7 +50,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [ttsOn, setTtsOn] = useState(false);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<HTMLUListElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const listenStopRef = useRef<(() => void) | null>(null);
   const busyRef = useRef(false);
   const ttsOnRef = useRef(false);
@@ -55,6 +62,24 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   busyRef.current = busy;
   ttsOnRef.current = ttsOn;
   ttsOkRef.current = ttsOk;
+
+  function clearError() {
+    setError(null);
+  }
+
+  function updateStickFromScroll() {
+    const el = messagesRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = dist <= STICK_BOTTOM_PX;
+  }
+
+  function scrollMessagesToBottom() {
+    const el = messagesRef.current;
+    if (!el) return;
+    // Direct scrollTop — avoids scrollIntoView jumping the page chrome to top.
+    el.scrollTop = el.scrollHeight;
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -85,9 +110,11 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           setCtx(context);
           setSettings(s);
           setTtsOn(s.ttsEnabled);
+          // Connexion OK côté vault → efface une erreur Claude résiduelle.
+          if (s.hasApiKey) setError(null);
         }
       } catch (e) {
-        if (!cancelled) setError(String(e));
+        if (!cancelled) setError(formatClaudeUxError(e));
       }
     }
     void load();
@@ -99,8 +126,10 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     };
   }, [workspace.path]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  // Stick-to-bottom on new messages / partial / typing — only if user was near bottom.
+  useLayoutEffect(() => {
+    if (!stickToBottomRef.current) return;
+    scrollMessagesToBottom();
   }, [messages, partial, busy]);
 
   async function runUiActions(actions: BrainUiAction[] | undefined) {
@@ -161,6 +190,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     setStatus(null);
     setDraft("");
     setPartial("");
+    stickToBottomRef.current = true;
     try {
       if (PREVIEW || !isTauriRuntime()) {
         const now = new Date().toISOString();
@@ -194,6 +224,15 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         return;
       }
       const result = await api.sendBrainMessage(content, mode);
+      const llmFail = extractLlmFailureFromReply(
+        result.assistantMessage.content,
+      );
+      const assistantMessage: BrainMessage = llmFail
+        ? {
+            ...result.assistantMessage,
+            content: stripLlmFailureSuffix(result.assistantMessage.content),
+          }
+        : result.assistantMessage;
       setMessages((m) => {
         const withoutPreviewGreeting =
           m.length === 1 && m[0].id === 1 && m[0].role === "assistant"
@@ -202,26 +241,36 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         return [
           ...withoutPreviewGreeting,
           result.userMessage,
-          result.assistantMessage,
+          assistantMessage,
         ];
       });
       setCtx(result.context);
       setSettings(result.settings);
-      if (result.createdProposals.length > 0) {
+      if (llmFail) {
+        setError(formatClaudeUxError(llmFail));
+        setStatus(
+          "Réponse locale (Claude indisponible) — corrigez la connexion puis renvoyez.",
+        );
+      } else if (result.createdProposals.length > 0) {
+        setError(null);
         setStatus(
           `${result.createdProposals.length} proposition(s) de conseil ajoutée(s) à l’inbox Accueil — Accepter reste HITL (import = poster, pas brouillon).`,
         );
       } else if (result.degraded) {
+        setError(null);
         setStatus(
           "Mode local (sans LLM ou fournisseur indisponible) — dialogue d’orientation + actions UI sûres.",
         );
+      } else {
+        // LLM OK → efface toute erreur de connexion précédente.
+        setError(null);
       }
       await runUiActions(result.uiActions);
       if (ttsOnRef.current && ttsOkRef.current && !listening) {
-        speakFrench(result.assistantMessage.content);
+        speakFrench(assistantMessage.content);
       }
     } catch (e) {
-      setError(String(e));
+      setError(formatClaudeUxError(e));
     } finally {
       setBusy(false);
     }
@@ -249,7 +298,10 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     setStatus("Je vous écoute — parlez jusqu’à la fin de votre phrase…");
     notifyHectorCommandListen(true);
     const handle = startSpeechRecognition({
-      onPartial: (t) => setPartial(t),
+      onPartial: (t) => {
+        stickToBottomRef.current = true;
+        setPartial(t);
+      },
       onFinal: (t) => {
         listenStopRef.current = null;
         setListening(false);
@@ -318,9 +370,10 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         await api.clearBrainMessages();
       }
       setMessages(previewBrainMessages());
+      stickToBottomRef.current = true;
       setStatus("Historique effacé.");
     } catch (e) {
-      setError(String(e));
+      setError(formatClaudeUxError(e));
     } finally {
       setBusy(false);
     }
@@ -352,7 +405,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         );
       }
     } catch (e) {
-      setError(String(e));
+      setError(formatClaudeUxError(e));
     } finally {
       setBusy(false);
     }
@@ -399,6 +452,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
               type="button"
               className="ghost"
               onClick={() => {
+                clearError();
                 requestHectorSettingsFocus();
                 onNavigate("ma-sas");
               }}
@@ -417,7 +471,19 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         </header>
       }
     >
-      {error && <p className="error-banner">{error}</p>}
+      {error && (
+        <div className="error brain-alert" role="alert">
+          <p className="brain-alert-text">{error}</p>
+          <button
+            type="button"
+            className="ghost brain-alert-dismiss"
+            onClick={() => clearError()}
+            aria-label="Fermer l’erreur"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
       {status && <p className="ok-banner">{status}</p>}
 
       {ctx && (
@@ -440,7 +506,11 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
       )}
 
       <section className="brain-chat panel" aria-label="Conversation">
-        <ul className="brain-messages">
+        <ul
+          className="brain-messages"
+          ref={messagesRef}
+          onScroll={updateStickFromScroll}
+        >
           {messages.map((m) => (
             <li
               key={m.id}
@@ -453,7 +523,9 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
                 {m.mode === "voice" ? " · vocal" : ""}
                 {m.meta?.degraded ? " · local" : ""}
               </p>
-              <p className="brain-bubble-text">{m.content}</p>
+              <p className="brain-bubble-text">
+                {stripLlmFailureSuffix(m.content)}
+              </p>
             </li>
           ))}
           {partial && (
@@ -469,7 +541,6 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             </li>
           )}
         </ul>
-        <div ref={bottomRef} />
 
         <form
           className="brain-composer"
@@ -487,7 +558,10 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             value={draft}
             disabled={busy || listening}
             placeholder="Ex. Que dois-je vérifier avant la CA3 ? Ouvre Import docs… (ou dites bonjour Hector)"
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (error) clearError();
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();

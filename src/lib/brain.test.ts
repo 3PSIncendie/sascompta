@@ -6,6 +6,9 @@ import {
   coerceClaudeSettings,
   consumeHectorSettingsFocus,
   DEFAULT_BRAIN_SETTINGS,
+  extractLlmFailureFromReply,
+  formatClaudeDetectGuidance,
+  formatClaudeUxError,
   isAnthropicBase,
   isOpenAiLeftoverBase,
   isOpenAiLeftoverModel,
@@ -19,6 +22,7 @@ import {
   requestHectorSettingsFocus,
   speechRecognitionAvailable,
   speechSynthesisAvailable,
+  stripLlmFailureSuffix,
   VOICE_END_SILENCE_MS,
 } from "./brain";
 
@@ -129,5 +133,49 @@ describe("brain helpers", () => {
     ] as SpeechSynthesisVoice[];
     const picked = pickFrenchMaleVoice(voices);
     expect(picked?.name).toContain("Paul");
+  });
+
+  it("formatClaudeUxError maps opaque 400 / auth to actionable FR", () => {
+    const msg400 = formatClaudeUxError(
+      "Appel Claude échoué : https://api.anthropic.com/v1/messages: status code 400",
+    );
+    expect(msg400).toMatch(/HTTP 400/);
+    expect(msg400.toLowerCase()).toContain("ma sas");
+    expect(msg400.toLowerCase()).toContain("hector");
+
+    const nested = formatClaudeUxError(
+      "Réponse locale.\n\n(Le fournisseur LLM a échoué : status code 401)",
+    );
+    expect(nested).toMatch(/401/);
+    expect(nested.toLowerCase()).toContain("connecter");
+
+    expect(formatClaudeUxError(formatClaudeUxError(msg400))).toBe(msg400);
+  });
+
+  it("extract/strip LLM failure suffix from degraded reply", () => {
+    const raw =
+      "Orientation locale.\n\n(Le fournisseur LLM a échoué : status code 400)";
+    expect(extractLlmFailureFromReply(raw)).toContain("status code 400");
+    expect(stripLlmFailureSuffix(raw)).toBe("Orientation locale.");
+    expect(extractLlmFailureFromReply("ok")).toBeNull();
+  });
+
+  it("formatClaudeDetectGuidance stays short and actionable", () => {
+    const none = formatClaudeDetectGuidance({
+      found: false,
+      cliAntPresent: false,
+      cliClaudePresent: false,
+      message: "détail technique long…",
+    });
+    expect(none.toLowerCase()).toContain("sk-ant-api");
+    expect(none).not.toContain("détail technique long");
+
+    const ant = formatClaudeDetectGuidance({
+      found: false,
+      cliAntPresent: true,
+      cliClaudePresent: false,
+      message: "diag",
+    });
+    expect(ant.toLowerCase()).toContain("connecter claude");
   });
 });
