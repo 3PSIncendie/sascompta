@@ -127,6 +127,16 @@ describe("proposals helpers", () => {
         }),
       ),
     ).toBe("Prendre en compte (HITL)");
+    expect(
+      acceptActionLabelFr(
+        stub({
+          id: 7,
+          domain: "billing",
+          confidence: "medium",
+          type: "issue_reminder",
+        }),
+      ),
+    ).toBe("PDF relance (HITL)");
   });
 
   it("preview inbox is ready for browser mode", () => {

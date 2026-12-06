@@ -45,6 +45,18 @@ export function reminderLevelLabel(level: number): string {
   return `J+${level}`;
 }
 
+/** Nom de fichier PDF local — même convention Accueil / Relances (pas d’email). */
+export function reminderPdfDefaultFileName(opts: {
+  level: number;
+  invoiceNumber?: string | null;
+  invoiceId: number;
+}): string {
+  const base =
+    opts.invoiceNumber?.replace(/[^\w.-]+/g, "_") ??
+    `facture-${opts.invoiceId}`;
+  return `relance-J${opts.level}-${base}.pdf`;
+}
+
 /** Données d’aperçu navigateur. */
 export function previewPayments(): Payment[] {
   return [

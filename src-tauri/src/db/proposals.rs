@@ -844,6 +844,7 @@ fn sync_reminder_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
                 impact: json!({
                     "reminderId": rem.id,
                     "invoiceId": rem.invoice_id,
+                    "invoiceNumber": rem.invoice_number,
                     "amountDueCents": rem.amount_due_cents,
                     "daysOverdue": rem.days_overdue,
                     "level": rem.level,
@@ -852,7 +853,12 @@ fn sync_reminder_proposals(conn: &Connection, active: &mut Vec<String>) -> DbRes
                 provenance: "Relances clients".into(),
                 provenance_key: key,
                 domain: "billing".into(),
-                payload: json!({ "reminderId": rem.id }),
+                payload: json!({
+                    "reminderId": rem.id,
+                    "invoiceId": rem.invoice_id,
+                    "invoiceNumber": rem.invoice_number,
+                    "level": rem.level,
+                }),
                 nav_target: Some("relances".into()),
                 risk_if_ignored: Some(
                     "Créance non relancée : risque d’impayé et trésorerie dégradée."
@@ -1777,6 +1783,9 @@ fn apply_proposal(conn: &Connection, p: &Proposal, auto: bool) -> DbResult<()> {
             Err("Proposition create_entry_draft sans cible connue".into())
         }
         "issue_reminder" => {
+            // Accueil HITL : le front propose d’abord le PDF local (même chemin
+            // Relances / export_reminder_pdf), puis appelle accept → marque sent.
+            // Jamais d’email automatique ; pas d’auto L2.
             if auto {
                 return Err("Relance : pas d’auto-envoi en Phase A".into());
             }
