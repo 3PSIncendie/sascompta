@@ -987,7 +987,8 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                                 }
                               ).bankMovements.length
                             }
-                            ) — lettrage unitaire dans Banque (HITL, jamais auto)
+                            ) — lettrage / ignore HITL dans Banque (jamais auto
+                            post)
                           </span>
                           <ul className="plain-list muted">
                             {(

@@ -30,6 +30,9 @@ pub struct BankStatementMovement {
     pub matched_invoice_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<i64>,
+    /// Motif HITL si `ignored` (jamais un post).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -380,6 +383,7 @@ fn parse_ofx_stmttrn(block: &str, index: i64) -> Option<BankStatementMovement> {
         status: "pending".into(),
         matched_invoice_id: None,
         entry_id: None,
+        ignore_reason: None,
     })
 }
 
@@ -552,6 +556,7 @@ fn parse_csv(text: &str) -> Result<ParsedBankStatement, String> {
             status: "pending".into(),
             matched_invoice_id: None,
             entry_id: None,
+            ignore_reason: None,
         });
         index += 1;
     }
