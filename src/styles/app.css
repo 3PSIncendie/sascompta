@@ -400,7 +400,7 @@ p {
     radial-gradient(ellipse 70% 50% at 82% 12%, rgba(255, 255, 255, 0.55), transparent 58%),
     radial-gradient(ellipse 55% 45% at 12% 82%, rgba(13, 79, 138, 0.55), transparent 55%),
     radial-gradient(ellipse 40% 35% at 40% 40%, rgba(61, 158, 239, 0.36), transparent 70%),
-    linear-gradient(155deg, #0d4f8a 0%, #1a7fd4 34%, #5bb4f5 68%, #e8f4fc 100%),
+    linear-gradient(155deg, #0d4f8a 0%, #1a7fd4 30%, #4aa8ef 55%, #c5e4fa 78%, #ffffff 100%),
     url("data:image/svg+xml,%3Csvg width='72' height='72' viewBox='0 0 72 72' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.08' stroke-width='1'%3E%3Cpath d='M0 36h72M36 0v72'/%3E%3C/g%3E%3C/svg%3E");
   background-size: auto, auto, auto, auto, 72px 72px;
   animation: atmosphere-drift 18s var(--motion-ease) alternate infinite;
@@ -1567,8 +1567,8 @@ label {
   margin-bottom: 1rem;
   padding: 0.75rem 1rem;
   border-radius: 10px;
-  border: 1px solid var(--accent-line);
-  background: linear-gradient(90deg, #e4f5ea, var(--surface) 55%);
+  border: 1px solid var(--line);
+  background: linear-gradient(90deg, var(--surface-tint), #ffffff 60%);
   animation: rise 0.35s ease both;
 }
 
@@ -1895,7 +1895,8 @@ label {
   background: linear-gradient(
     120deg,
     var(--surface) 0%,
-    var(--accent-soft) 120%
+    var(--surface-tint) 55%,
+    #ffffff 120%
   );
 }
 
