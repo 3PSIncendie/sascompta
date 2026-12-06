@@ -4,11 +4,13 @@ import { api } from "../lib/api";
 import { isTauriRuntime } from "../lib/updater";
 import type { Organization, ThirdParty } from "../lib/types";
 import {
+  editModalTitle,
   kindLabel,
   modalTitle,
   submitActionLabel,
   suggestThirdPartyCode,
   toCreateThirdPartyInput,
+  toUpdateThirdPartyInput,
   validateCreateThirdParty,
   type ThirdPartyKind,
 } from "../modules/tax/thirdParty";
@@ -26,6 +28,9 @@ export type NewThirdPartyModalProps = {
   allowAnyKind?: boolean;
   /** Ma SAS — refuse de créer « moi » en client. */
   organization?: Pick<Organization, "name" | "siren" | "siret"> | null;
+  /** Édition d’un tiers existant (IBAN/BIC, contact…). */
+  editing?: ThirdParty | null;
+  onUpdated?: (tier: ThirdParty) => void;
 };
 
 type FormState = {
@@ -36,6 +41,9 @@ type FormState = {
   email: string;
   address: string;
   routingId: string;
+  iban: string;
+  bic: string;
+  active: boolean;
 };
 
 function emptyForm(
@@ -50,12 +58,32 @@ function emptyForm(
     email: "",
     address: "",
     routingId: "",
+    iban: "",
+    bic: "",
+    active: true,
   };
 }
 
-function formatCreateError(err: unknown): string {
+function formFromTier(tier: ThirdParty): FormState {
+  return {
+    code: tier.code,
+    name: tier.name,
+    kind: tier.kind === "supplier" ? "supplier" : "customer",
+    siret: tier.siret ?? "",
+    email: tier.email ?? "",
+    address: tier.address ?? "",
+    routingId: tier.routingId ?? "",
+    iban: tier.iban ?? "",
+    bic: tier.bic ?? "",
+    active: tier.active,
+  };
+}
+
+function formatSaveError(err: unknown, editing: boolean): string {
   const raw = err instanceof Error ? err.message : String(err);
-  const text = raw.replace(/^Error:\s*/i, "").trim() || "Création impossible.";
+  const text = raw.replace(/^Error:\s*/i, "").trim() || (editing
+    ? "Enregistrement impossible."
+    : "Création impossible.");
   if (/unique|constraint|déjà|already|duplicate/i.test(text)) {
     return "Ce code tiers existe déjà. Choisissez un autre code.";
   }
@@ -74,9 +102,12 @@ export function NewThirdPartyModal({
   lockKind = false,
   allowAnyKind = false,
   organization = null,
+  editing = null,
+  onUpdated,
 }: NewThirdPartyModalProps) {
+  const isEdit = Boolean(editing);
   const [form, setForm] = useState<FormState>(() =>
-    emptyForm(existing, defaultKind),
+    editing ? formFromTier(editing) : emptyForm(existing, defaultKind),
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,7 +120,9 @@ export function NewThirdPartyModal({
     if (!open) return;
     setError(null);
     setBusy(false);
-    setForm(emptyForm(existing, defaultKind));
+    setForm(
+      editing ? formFromTier(editing) : emptyForm(existing, defaultKind),
+    );
     setOrg(organization ?? null);
     if (!organization && isTauriRuntime()) {
       void api
@@ -99,7 +132,7 @@ export function NewThirdPartyModal({
     }
     // Reset only when the dialog opens — not on every parent list refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, editing?.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -119,10 +152,10 @@ export function NewThirdPartyModal({
 
   const titleKind: ThirdPartyKind | "any" = allowAnyKind
     ? "any"
-    : lockKind
-      ? defaultKind
+    : lockKind || isEdit
+      ? (editing?.kind === "supplier" ? "supplier" : defaultKind)
       : "any";
-  const title = modalTitle(titleKind);
+  const title = isEdit ? editModalTitle(titleKind) : modalTitle(titleKind);
 
   async function onSubmit(e: FormEvent) {
     // Nested under devis/facture <form> before portal — always kill default
@@ -138,9 +171,32 @@ export function NewThirdPartyModal({
       setError(validation);
       return;
     }
-    const input = toCreateThirdPartyInput(form);
     setBusy(true);
     try {
+      if (isEdit && editing) {
+        const input = toUpdateThirdPartyInput(form);
+        let updated: ThirdParty;
+        if (isTauriRuntime()) {
+          updated = await api.updateThirdParty(editing.id, input);
+        } else {
+          updated = {
+            ...editing,
+            name: input.name,
+            active: input.active,
+            siret: input.siret ?? null,
+            email: input.email ?? null,
+            address: input.address ?? null,
+            routingId: input.routingId ?? null,
+            iban: input.iban ?? null,
+            bic: input.bic ?? null,
+          };
+        }
+        onUpdated?.(updated);
+        onClose();
+        return;
+      }
+
+      const input = toCreateThirdPartyInput(form);
       let created: ThirdParty;
       if (isTauriRuntime()) {
         created = await api.createThirdParty(input);
@@ -158,12 +214,14 @@ export function NewThirdPartyModal({
           email: input.email ?? null,
           address: input.address ?? null,
           routingId: input.routingId ?? null,
+          iban: input.iban ?? null,
+          bic: input.bic ?? null,
         };
       }
       onCreated(created);
       onClose();
     } catch (err) {
-      setError(formatCreateError(err));
+      setError(formatSaveError(err, isEdit));
     } finally {
       setBusy(false);
     }
@@ -207,7 +265,7 @@ export function NewThirdPartyModal({
         </header>
         <p className="muted small">
           Fiche minimale pour la facturation SAS : raison sociale, SIREN/SIRET,
-          adresse et contact.
+          adresse, contact et IBAN/BIC (préremplissage SEPA HITL).
         </p>
         {error ? (
           <p className="error" role="alert">
@@ -226,11 +284,12 @@ export function NewThirdPartyModal({
                 value={form.code}
                 onChange={(e) => setForm({ ...form, code: e.target.value })}
                 required
-                autoFocus
+                autoFocus={!isEdit}
                 autoComplete="off"
+                disabled={isEdit}
               />
             </label>
-            {(allowAnyKind || !lockKind) && (
+            {(allowAnyKind || !lockKind) && !isEdit && (
               <label className="field">
                 Type
                 <select
@@ -249,6 +308,16 @@ export function NewThirdPartyModal({
                 </select>
               </label>
             )}
+            {isEdit ? (
+              <label className="field">
+                Type
+                <input
+                  value={kindLabel(form.kind)}
+                  disabled
+                  readOnly
+                />
+              </label>
+            ) : null}
           </div>
           <label className="field">
             Raison sociale / nom
@@ -258,6 +327,7 @@ export function NewThirdPartyModal({
               required
               placeholder="ex. Gamma SAS"
               autoComplete="organization"
+              autoFocus={isEdit}
             />
           </label>
           <label className="field">
@@ -302,9 +372,49 @@ export function NewThirdPartyModal({
               />
             </label>
           </div>
+          <div className="split-2">
+            <label className="field">
+              IBAN
+              <input
+                value={form.iban}
+                onChange={(e) => setForm({ ...form, iban: e.target.value })}
+                placeholder="FR76…"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="field">
+              BIC
+              <input
+                value={form.bic}
+                onChange={(e) => setForm({ ...form, bic: e.target.value })}
+                placeholder="optionnel"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+          </div>
+          {isEdit ? (
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={form.active}
+                onChange={(e) =>
+                  setForm({ ...form, active: e.target.checked })
+                }
+              />
+              Tiers actif
+            </label>
+          ) : null}
           <div className="btn-row">
             <button type="submit" className="primary" disabled={busy}>
-              {busy ? "Création…" : submitActionLabel(form.kind)}
+              {busy
+                ? isEdit
+                  ? "Enregistrement…"
+                  : "Création…"
+                : isEdit
+                  ? "Enregistrer"
+                  : submitActionLabel(form.kind)}
             </button>
             <button
               type="button"

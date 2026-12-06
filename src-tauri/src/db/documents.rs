@@ -2764,6 +2764,8 @@ fn ensure_party_for_confirm(
             email: None,
             address: None,
             routing_id: None,
+            iban: None,
+            bic: None,
         },
     )?;
     Ok(Some((tp.id, tp.code)))

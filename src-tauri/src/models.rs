@@ -230,6 +230,11 @@ pub struct ThirdParty {
     pub address: Option<String>,
     #[serde(default)]
     pub routing_id: Option<String>,
+    /// IBAN créditeur (fournisseur) — préremplit SEPA HITL, jamais auto-pay.
+    #[serde(default)]
+    pub iban: Option<String>,
+    #[serde(default)]
+    pub bic: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +251,29 @@ pub struct CreateThirdPartyInput {
     pub address: Option<String>,
     #[serde(default)]
     pub routing_id: Option<String>,
+    #[serde(default)]
+    pub iban: Option<String>,
+    #[serde(default)]
+    pub bic: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateThirdPartyInput {
+    pub name: String,
+    pub active: bool,
+    #[serde(default)]
+    pub siret: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub routing_id: Option<String>,
+    #[serde(default)]
+    pub iban: Option<String>,
+    #[serde(default)]
+    pub bic: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

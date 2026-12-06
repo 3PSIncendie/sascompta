@@ -572,17 +572,54 @@ export function BankScreen({ organization }: Props) {
           envoi réseau.
         </p>
         {hints.length > 0 && (
-          <p className="muted">
-            Soldes 401 suggérés :{" "}
-            {hints
-              .slice(0, 4)
-              .map((h) => {
+          <div className="stack stack-tight">
+            <p className="muted small">
+              Soldes 401 suggérés — clic pour préremplir (HITL obligatoire, jamais
+              auto-pay) :
+            </p>
+            <div className="btn-row wrap">
+              {hints.slice(0, 6).map((h) => {
+                const id = Number(h.thirdPartyId ?? 0);
                 const name = String(h.thirdPartyName ?? "");
                 const cents = Number(h.payableCents ?? 0);
-                return `${name} (${formatEuros(cents)})`;
-              })
-              .join(" · ")}
-          </p>
+                const iban = h.creditorIban
+                  ? String(h.creditorIban)
+                  : "";
+                const bic = h.creditorBic ? String(h.creditorBic) : "";
+                return (
+                  <button
+                    key={id || name}
+                    type="button"
+                    className="ghost"
+                    disabled={busy}
+                    title={
+                      iban
+                        ? `Préremplir ${name} · ${iban}`
+                        : `Préremplir ${name} (IBAN à saisir)`
+                    }
+                    onClick={() => {
+                      setCreditorName(name);
+                      setCreditorIban(iban);
+                      setCreditorBic(bic);
+                      setAmountEur((cents / 100).toFixed(2).replace(".", ","));
+                      setRemittance(
+                        `Règlement ${String(h.thirdPartyCode ?? name)}`,
+                      );
+                      setHitl(false);
+                      setStatus(
+                        iban
+                          ? `Prérempli depuis ${name} (IBAN tiers) — confirmez HITL avant export.`
+                          : `Prérempli depuis ${name} — saisissez l’IBAN, puis confirmez HITL.`,
+                      );
+                    }}
+                  >
+                    {name} ({formatEuros(cents)}
+                    {iban ? " · IBAN" : ""})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         )}
         <div className="form-grid">
           <label>

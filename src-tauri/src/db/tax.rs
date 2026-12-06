@@ -165,7 +165,35 @@ fn map_third_party_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThirdParty> {
         email: r.get(7)?,
         address: r.get(8)?,
         routing_id: r.get(9)?,
+        iban: r.get(10)?,
+        bic: r.get(11)?,
     })
+}
+
+fn normalize_party_iban(raw: Option<&str>) -> Option<String> {
+    let cleaned = raw?
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect::<String>();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn normalize_party_bic(raw: Option<&str>) -> Option<String> {
+    let cleaned = raw?
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect::<String>();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 /// Désactive les clients qui sont en réalité la société du workspace (idempotent).
@@ -175,7 +203,7 @@ pub fn purge_workspace_self_customers(conn: &Connection) -> DbResult<usize> {
         Err(_) => return Ok(0),
     };
     let mut stmt = conn.prepare(
-        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
          FROM third_party WHERE kind = 'customer' AND active = 1",
     )?;
     let rows = stmt.query_map([], map_third_party_row)?;
@@ -195,7 +223,7 @@ pub fn purge_workspace_self_customers(conn: &Connection) -> DbResult<usize> {
 pub fn list_third_parties(conn: &Connection) -> DbResult<Vec<ThirdParty>> {
     let org = crate::db::load_organization(conn).ok();
     let mut stmt = conn.prepare(
-        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
          FROM third_party ORDER BY code",
     )?;
     let rows = stmt.query_map([], map_third_party_row)?;
@@ -222,9 +250,11 @@ pub fn create_third_party(conn: &Connection, input: &CreateThirdPartyInput) -> D
             }
         }
     }
+    let iban = normalize_party_iban(input.iban.as_deref());
+    let bic = normalize_party_bic(input.bic.as_deref());
     conn.execute(
-        "INSERT INTO third_party(code, name, kind, account_number, active, siret, email, address, routing_id)
-         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8)",
+        "INSERT INTO third_party(code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             input.code,
             input.name,
@@ -233,7 +263,9 @@ pub fn create_third_party(conn: &Connection, input: &CreateThirdPartyInput) -> D
             input.siret,
             input.email,
             input.address,
-            input.routing_id
+            input.routing_id,
+            iban,
+            bic
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -248,23 +280,51 @@ pub fn create_third_party(conn: &Connection, input: &CreateThirdPartyInput) -> D
         email: input.email.clone(),
         address: input.address.clone(),
         routing_id: input.routing_id.clone(),
+        iban,
+        bic,
     })
 }
 
 pub fn update_third_party(
     conn: &Connection,
     id: i64,
-    name: &str,
-    active: bool,
-) -> DbResult<()> {
+    input: &UpdateThirdPartyInput,
+) -> DbResult<ThirdParty> {
+    let name = input.name.trim();
+    if name.len() < 2 {
+        return Err("Indiquez la raison sociale ou le nom (au moins 2 caractères)".into());
+    }
+    let iban = normalize_party_iban(input.iban.as_deref());
+    let bic = normalize_party_bic(input.bic.as_deref());
     let n = conn.execute(
-        "UPDATE third_party SET name = ?1, active = ?2 WHERE id = ?3",
-        params![name, active as i32, id],
+        "UPDATE third_party SET name = ?1, active = ?2, siret = ?3, email = ?4,
+         address = ?5, routing_id = ?6, iban = ?7, bic = ?8 WHERE id = ?9",
+        params![
+            name,
+            input.active as i32,
+            input.siret,
+            input.email,
+            input.address,
+            input.routing_id,
+            iban,
+            bic,
+            id
+        ],
     )?;
     if n == 0 {
         return Err("Tiers introuvable".into());
     }
-    Ok(())
+    if let Some(tp) = list_third_parties(conn)?.into_iter().find(|t| t.id == id) {
+        return Ok(tp);
+    }
+    // Peut être filtré (self-customer) : recharger directement.
+    conn.query_row(
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
+         FROM third_party WHERE id = ?1",
+        params![id],
+        map_third_party_row,
+    )
+    .map_err(|_| "Tiers introuvable".into())
 }
 
 /// CA3 draft: base HT from charge/product lines tagged with VAT;
@@ -612,6 +672,8 @@ mod tests {
                 email: None,
                 address: None,
                 routing_id: None,
+                iban: None,
+                bic: None,
             },
         );
         assert!(by_name.is_err(), "name match must refuse");
@@ -626,6 +688,8 @@ mod tests {
                 email: None,
                 address: None,
                 routing_id: None,
+                iban: None,
+                bic: None,
             },
         );
         assert!(by_siret.is_err(), "SIRET match must refuse");
@@ -663,9 +727,67 @@ mod tests {
                 email: None,
                 address: None,
                 routing_id: None,
+                iban: None,
+                bic: None,
             },
         );
         assert!(supplier.is_ok());
+    }
+
+    #[test]
+    fn third_party_iban_bic_persist_and_update() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("iban-tp.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let created = create_third_party(
+            &conn,
+            &CreateThirdPartyInput {
+                code: "F880".into(),
+                name: "Fournisseur IBAN".into(),
+                kind: "supplier".into(),
+                siret: None,
+                email: None,
+                address: None,
+                routing_id: None,
+                iban: Some("FR76 3000 6000 0112 3456 7890 189".into()),
+                bic: Some("agrifrpp".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            created.iban.as_deref(),
+            Some("FR7630006000011234567890189")
+        );
+        assert_eq!(created.bic.as_deref(), Some("AGRIFRPP"));
+
+        let listed = list_third_parties(&conn).unwrap();
+        let found = listed.iter().find(|t| t.id == created.id).unwrap();
+        assert_eq!(found.iban, created.iban);
+        assert_eq!(found.bic, created.bic);
+
+        let updated = update_third_party(
+            &conn,
+            created.id,
+            &UpdateThirdPartyInput {
+                name: "Fournisseur IBAN MAJ".into(),
+                active: true,
+                siret: None,
+                email: None,
+                address: None,
+                routing_id: None,
+                iban: Some("FR7616958000014398156414622".into()),
+                bic: Some("QNTOFRP1XXX".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.name, "Fournisseur IBAN MAJ");
+        assert_eq!(
+            updated.iban.as_deref(),
+            Some("FR7616958000014398156414622")
+        );
+        assert_eq!(updated.bic.as_deref(), Some("QNTOFRP1XXX"));
     }
 
     #[test]

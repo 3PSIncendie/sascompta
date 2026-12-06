@@ -316,10 +316,9 @@ pub fn create_third_party(
 pub fn update_third_party(
     state: State<'_, AppState>,
     id: i64,
-    name: String,
-    active: bool,
-) -> Result<(), String> {
-    db::with_conn(&state, |c| db::tax::update_third_party(c, id, &name, active)).map_err(map_err)
+    input: UpdateThirdPartyInput,
+) -> Result<ThirdParty, String> {
+    db::with_conn(&state, |c| db::tax::update_third_party(c, id, &input)).map_err(map_err)
 }
 
 #[tauri::command]

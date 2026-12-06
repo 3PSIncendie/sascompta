@@ -39,6 +39,7 @@ import type {
   CreatePaymentInput,
   CreateQuoteInput,
   CreateThirdPartyInput,
+  UpdateThirdPartyInput,
   CreateWorkspaceInput,
   DocumentSequenceInfo,
   KnownWorkspace,
@@ -173,8 +174,8 @@ export const api = {
   listThirdParties: () => invoke<ThirdParty[]>("list_third_parties"),
   createThirdParty: (input: CreateThirdPartyInput) =>
     invoke<ThirdParty>("create_third_party", { input }),
-  updateThirdParty: (id: number, name: string, active: boolean) =>
-    invoke<void>("update_third_party", { id, name, active }),
+  updateThirdParty: (id: number, input: UpdateThirdPartyInput) =>
+    invoke<ThirdParty>("update_third_party", { id, input }),
   vatReport: (fromDate: string, toDate: string) =>
     invoke<VatReport>("vat_report", { fromDate, toDate }),
   auxiliaryBalance: (fromDate?: string | null, toDate?: string | null) =>

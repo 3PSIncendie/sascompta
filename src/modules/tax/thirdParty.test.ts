@@ -116,6 +116,8 @@ describe("thirdParty helpers", () => {
         email: " contact@gamma.fr ",
         address: " 12 rue du Port, 75001 Paris ",
         routingId: " ",
+        iban: " FR76 3000 6000 0112 3456 7890 189 ",
+        bic: " agrifrpp ",
       }),
     ).toEqual({
       code: "C003",
@@ -125,6 +127,8 @@ describe("thirdParty helpers", () => {
       email: "contact@gamma.fr",
       address: "12 rue du Port, 75001 Paris",
       routingId: null,
+      iban: "FR7630006000011234567890189",
+      bic: "AGRIFRPP",
     });
   });
 

@@ -2,6 +2,7 @@ import type {
   CreateThirdPartyInput,
   Organization,
   ThirdParty,
+  UpdateThirdPartyInput,
 } from "../../lib/types";
 
 export type ThirdPartyKind = "customer" | "supplier";
@@ -147,6 +148,11 @@ export function validateCreateThirdParty(input: {
   return null;
 }
 
+function normalizeIbanOrBic(value: string): string | null {
+  const cleaned = value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+  return cleaned || null;
+}
+
 export function toCreateThirdPartyInput(form: {
   code: string;
   name: string;
@@ -155,6 +161,8 @@ export function toCreateThirdPartyInput(form: {
   email: string;
   address: string;
   routingId: string;
+  iban: string;
+  bic: string;
 }): CreateThirdPartyInput {
   const siret = digitsOnly(form.siret) || null;
   const email = form.email.trim() || null;
@@ -168,5 +176,35 @@ export function toCreateThirdPartyInput(form: {
     email,
     address,
     routingId,
+    iban: normalizeIbanOrBic(form.iban),
+    bic: normalizeIbanOrBic(form.bic),
   };
+}
+
+export function toUpdateThirdPartyInput(form: {
+  name: string;
+  active: boolean;
+  siret: string;
+  email: string;
+  address: string;
+  routingId: string;
+  iban: string;
+  bic: string;
+}): UpdateThirdPartyInput {
+  return {
+    name: form.name.trim(),
+    active: form.active,
+    siret: digitsOnly(form.siret) || null,
+    email: form.email.trim() || null,
+    address: form.address.trim() || null,
+    routingId: form.routingId.trim() || null,
+    iban: normalizeIbanOrBic(form.iban),
+    bic: normalizeIbanOrBic(form.bic),
+  };
+}
+
+export function editModalTitle(kind: ThirdPartyKind | "any"): string {
+  if (kind === "customer") return "Modifier le client";
+  if (kind === "supplier") return "Modifier le fournisseur";
+  return "Modifier le tiers";
 }
