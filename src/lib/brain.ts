@@ -502,6 +502,31 @@ export function matchHectorWakeWord(transcript: string): {
   return { matched: false, remainder: "" };
 }
 
+/**
+ * Fin de conversation libre (« terminé », variantes courtes).
+ * Évite les faux positifs du type « j’ai terminé la facture ».
+ */
+export function matchHectorEndPhrase(transcript: string): boolean {
+  // Apostrophes → espaces puis compactage (« c'est » → « c est »).
+  const norm = normalizeSpeechText(transcript)
+    .replace(/'/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm) return false;
+
+  const endPatterns: RegExp[] = [
+    /^(?:euh\s+|bon\s+|ben\s+)?(?:ok\s+|daccord\s+|d accord\s+)?(?:cest|c est)\s+(?:termine|fini)(?:\s+hector)?$/,
+    /^(?:euh\s+|bon\s+|ben\s+)?(?:termine|fini)(?:\s+(?:hector|la conversation|pour (?:aujourd hui|maintenant)))?$/,
+    /^(?:au revoir)(?:\s+hector)?$/,
+    /^(?:stop|arrete|arrete toi|stoppe)(?:\s+(?:hector|la conversation|s il te plait|svp|tout))?$/,
+    /^(?:fin(?:\s+de\s+(?:la\s+)?conversation)?)$/,
+    /^(?:on\s+(?:arrete|s arrete|sen va|en reste la))(?:\s+hector)?$/,
+    /^(?:merci)(?:\s+hector)?(?:\s+(?:cest|c est)\s+(?:tout|termine|fini))?$/,
+    /^(?:cest|c est)\s+tout(?:\s+hector)?$/,
+  ];
+  return endPatterns.some((re) => re.test(norm));
+}
+
 /** File d’attente wake : BrainScreen peut arriver après l’event (nav). */
 let pendingHectorWake: HectorWakeDetail | null = null;
 
@@ -596,6 +621,12 @@ export function pickFrenchMaleVoice(
   return notFemale ?? pool[0] ?? null;
 }
 
+/** Cadence TTS — un peu plus vif = moins robotique sur Web Speech. */
+export const TTS_RATE = 1.12;
+export const TTS_PITCH = 0.95;
+/** Taille max d’un chunk (Chrome coupe / saccade les longues utterances). */
+export const TTS_CHUNK_MAX_CHARS = 160;
+
 function applyMaleVoice(utter: SpeechSynthesisUtterance): void {
   const voice = pickFrenchMaleVoice();
   if (voice) {
@@ -603,9 +634,149 @@ function applyMaleVoice(utter: SpeechSynthesisUtterance): void {
     utter.lang = voice.lang || "fr-FR";
   } else {
     utter.lang = "fr-FR";
-    // Fallback timbre un peu plus grave si aucune voix homme listée.
-    utter.pitch = 0.85;
   }
+}
+
+/** Nettoie le texte pour une lecture plus naturelle (markdown, listes, URLs). */
+export function prepareSpeechText(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/^\s*[-•·]\s+/gm, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\n{2,}/g, ". ")
+    .replace(/\n/g, ". ")
+    .replace(/\s*[·|]\s*/g, ", ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.!?…;:])/g, "$1")
+    .replace(/([.!?…]){2,}/g, "$1")
+    .trim();
+}
+
+/**
+ * Découpe en phrases / sous-phrases courtes pour un TTS fluide.
+ * Web Speech (Chromium) saccade ou coupe les longs blocs d’un coup.
+ */
+export function splitSpeechChunks(
+  text: string,
+  maxChars = TTS_CHUNK_MAX_CHARS,
+): string[] {
+  const cleaned = prepareSpeechText(text);
+  if (!cleaned) return [];
+
+  const sentences = cleaned
+    .split(/(?<=[.!?…:;])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  let buf = "";
+
+  const flush = () => {
+    const t = buf.trim();
+    if (t) chunks.push(t);
+    buf = "";
+  };
+
+  const pushPiece = (piece: string) => {
+    const p = piece.trim();
+    if (!p) return;
+    if (p.length <= maxChars) {
+      if (!buf) buf = p;
+      else if (`${buf} ${p}`.length <= maxChars) buf = `${buf} ${p}`;
+      else {
+        flush();
+        buf = p;
+      }
+      return;
+    }
+    flush();
+    // Coupure douce sur virgules / espaces.
+    let rest = p;
+    while (rest.length > maxChars) {
+      let cut = rest.lastIndexOf(", ", maxChars);
+      if (cut < maxChars * 0.4) cut = rest.lastIndexOf(" ", maxChars);
+      if (cut < maxChars * 0.3) cut = maxChars;
+      chunks.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).replace(/^[, ]+/, "").trim();
+    }
+    if (rest) buf = rest;
+  };
+
+  for (const s of sentences) pushPiece(s);
+  flush();
+  return chunks;
+}
+
+let speakGeneration = 0;
+let speakKeepAlive: ReturnType<typeof setInterval> | null = null;
+
+function clearSpeakKeepAlive() {
+  if (speakKeepAlive) {
+    clearInterval(speakKeepAlive);
+    speakKeepAlive = null;
+  }
+}
+
+function startSpeakKeepAlive() {
+  clearSpeakKeepAlive();
+  // Chromium coupe parfois la synthèse après ~15s — pause/resume la maintient.
+  speakKeepAlive = setInterval(() => {
+    if (!speechSynthesisAvailable()) return;
+    if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+      try {
+        window.speechSynthesis.pause();
+        window.speechSynthesis.resume();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, 9000);
+}
+
+function waitForVoices(timeoutMs = 400): Promise<SpeechSynthesisVoice[]> {
+  if (!speechSynthesisAvailable()) return Promise.resolve([]);
+  const immediate = window.speechSynthesis.getVoices();
+  if (immediate.length) return Promise.resolve(immediate);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (voices: SpeechSynthesisVoice[]) => {
+      if (done) return;
+      done = true;
+      window.speechSynthesis.removeEventListener("voiceschanged", onChange);
+      resolve(voices);
+    };
+    const onChange = () => finish(window.speechSynthesis.getVoices());
+    window.speechSynthesis.addEventListener("voiceschanged", onChange);
+    window.setTimeout(
+      () => finish(window.speechSynthesis.getVoices()),
+      timeoutMs,
+    );
+  });
+}
+
+function speakUtterance(text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!speechSynthesisAvailable()) {
+      resolve();
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(text);
+    applyMaleVoice(utter);
+    utter.rate = TTS_RATE;
+    // Sans voix homme listée : pitch un peu plus grave ; sinon cadence douce.
+    utter.pitch = utter.voice ? TTS_PITCH : 0.85;
+    utter.onend = () => resolve();
+    utter.onerror = (ev) => {
+      const err = (ev as SpeechSynthesisErrorEvent).error;
+      if (err === "interrupted" || err === "canceled") resolve();
+      else reject(new Error(err || "tts-error"));
+    };
+    window.speechSynthesis.speak(utter);
+  });
 }
 
 /**
@@ -828,35 +999,41 @@ export function startHectorWakeListening(opts: {
   };
 }
 
-export function speakFrench(text: string): void {
+/**
+ * Lit le texte en français (voix homme si dispo), par chunks courts.
+ * Retourne une Promise résolue à la fin (ou à l’annulation).
+ */
+export async function speakFrench(text: string): Promise<void> {
   if (!speechSynthesisAvailable()) return;
-  const utter = new SpeechSynthesisUtterance(text);
-  applyMaleVoice(utter);
-  utter.rate = 1.02;
+  const chunks = splitSpeechChunks(text);
+  if (!chunks.length) return;
+
+  const gen = ++speakGeneration;
+  clearSpeakKeepAlive();
   window.speechSynthesis.cancel();
-  // getVoices() est parfois vide au 1er appel — réessayer onvoiceschanged.
-  const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) {
-    const once = () => {
-      applyMaleVoice(utter);
-      window.speechSynthesis.speak(utter);
-      window.speechSynthesis.removeEventListener("voiceschanged", once);
-    };
-    window.speechSynthesis.addEventListener("voiceschanged", once);
-    // Filet si voiceschanged ne vient jamais.
-    window.setTimeout(() => {
-      window.speechSynthesis.removeEventListener("voiceschanged", once);
-      if (!window.speechSynthesis.speaking) {
-        applyMaleVoice(utter);
-        window.speechSynthesis.speak(utter);
+
+  await waitForVoices();
+  if (gen !== speakGeneration) return;
+
+  startSpeakKeepAlive();
+  try {
+    for (const chunk of chunks) {
+      if (gen !== speakGeneration) return;
+      try {
+        await speakUtterance(chunk);
+      } catch {
+        // Moteur TTS local capricieux — on n’interrompt pas le flux conversation.
+        return;
       }
-    }, 250);
-    return;
+    }
+  } finally {
+    if (gen === speakGeneration) clearSpeakKeepAlive();
   }
-  window.speechSynthesis.speak(utter);
 }
 
 export function stopSpeaking(): void {
+  speakGeneration += 1;
+  clearSpeakKeepAlive();
   if (!speechSynthesisAvailable()) return;
   window.speechSynthesis.cancel();
 }

@@ -8,6 +8,7 @@ import {
   formatClaudeUxError,
   HECTOR_WAKE_EVENT,
   isBrainNavId,
+  matchHectorEndPhrase,
   notifyHectorCommandListen,
   previewBrainContext,
   previewBrainMessages,
@@ -46,6 +47,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   const [draft, setDraft] = useState("");
   const [partial, setPartial] = useState("");
   const [listening, setListening] = useState(false);
+  const [conversationActive, setConversationActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -56,6 +58,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   const busyRef = useRef(false);
   const ttsOnRef = useRef(false);
   const ttsOkRef = useRef(false);
+  const conversationRef = useRef(false);
+  const beginListenRef = useRef<(seedPartial?: string) => void>(() => {});
 
   const sttOk = speechRecognitionAvailable();
   const ttsOk = speechSynthesisAvailable();
@@ -120,7 +124,9 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     void load();
     return () => {
       cancelled = true;
+      conversationRef.current = false;
       listenStopRef.current?.();
+      listenStopRef.current = null;
       notifyHectorCommandListen(false);
       stopSpeaking();
     };
@@ -182,15 +188,47 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     }
   }
 
+  function endConversation(statusMsg?: string | null) {
+    conversationRef.current = false;
+    setConversationActive(false);
+    listenStopRef.current?.();
+    listenStopRef.current = null;
+    setListening(false);
+    notifyHectorCommandListen(false);
+    stopSpeaking();
+    setPartial("");
+    setStatus(statusMsg ?? null);
+  }
+
+  async function maybeSpeakAndContinue(reply: string, mode: "text" | "voice") {
+    const freeLoop = conversationRef.current && mode === "voice";
+    const shouldSpeak =
+      ttsOkRef.current && (ttsOnRef.current || freeLoop) && reply.trim();
+    if (shouldSpeak) {
+      if (freeLoop) {
+        setStatus("Hector parle… dites « terminé » pour arrêter la conversation.");
+      }
+      await speakFrench(reply);
+    }
+    if (!conversationRef.current || mode !== "voice") return;
+    if (busyRef.current) return;
+    beginListenRef.current();
+  }
+
   async function send(text: string, mode: "text" | "voice") {
     const content = text.trim();
     if (!content || busyRef.current) return;
     setBusy(true);
     setError(null);
-    setStatus(null);
+    if (!(conversationRef.current && mode === "voice")) {
+      setStatus(null);
+    } else {
+      setStatus("Hector réfléchit…");
+    }
     setDraft("");
     setPartial("");
     stickToBottomRef.current = true;
+    let assistantText = "";
     try {
       if (PREVIEW || !isTauriRuntime()) {
         const now = new Date().toISOString();
@@ -220,59 +258,63 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         } else if (lower.includes("facture") && lower.includes("client")) {
           await runUiActions([{ type: "navigate", nav: "factures" }]);
         }
-        if (ttsOnRef.current && ttsOkRef.current) speakFrench(assistant.content);
-        return;
-      }
-      const result = await api.sendBrainMessage(content, mode);
-      const llmFail = extractLlmFailureFromReply(
-        result.assistantMessage.content,
-      );
-      const assistantMessage: BrainMessage = llmFail
-        ? {
-            ...result.assistantMessage,
-            content: stripLlmFailureSuffix(result.assistantMessage.content),
-          }
-        : result.assistantMessage;
-      setMessages((m) => {
-        const withoutPreviewGreeting =
-          m.length === 1 && m[0].id === 1 && m[0].role === "assistant"
-            ? []
-            : m;
-        return [
-          ...withoutPreviewGreeting,
-          result.userMessage,
-          assistantMessage,
-        ];
-      });
-      setCtx(result.context);
-      setSettings(result.settings);
-      if (llmFail) {
-        setError(formatClaudeUxError(llmFail));
-        setStatus(
-          "Réponse locale (Claude indisponible) — corrigez la connexion puis renvoyez.",
-        );
-      } else if (result.createdProposals.length > 0) {
-        setError(null);
-        setStatus(
-          `${result.createdProposals.length} proposition(s) de conseil ajoutée(s) à l’inbox Accueil — Accepter reste HITL (import = poster, pas brouillon).`,
-        );
-      } else if (result.degraded) {
-        setError(null);
-        setStatus(
-          "Mode local (sans LLM ou fournisseur indisponible) — dialogue d’orientation + actions UI sûres.",
-        );
+        assistantText = assistant.content;
       } else {
-        // LLM OK → efface toute erreur de connexion précédente.
-        setError(null);
-      }
-      await runUiActions(result.uiActions);
-      if (ttsOnRef.current && ttsOkRef.current && !listening) {
-        speakFrench(assistantMessage.content);
+        const result = await api.sendBrainMessage(content, mode);
+        const llmFail = extractLlmFailureFromReply(
+          result.assistantMessage.content,
+        );
+        const assistantMessage: BrainMessage = llmFail
+          ? {
+              ...result.assistantMessage,
+              content: stripLlmFailureSuffix(result.assistantMessage.content),
+            }
+          : result.assistantMessage;
+        setMessages((m) => {
+          const withoutPreviewGreeting =
+            m.length === 1 && m[0].id === 1 && m[0].role === "assistant"
+              ? []
+              : m;
+          return [
+            ...withoutPreviewGreeting,
+            result.userMessage,
+            assistantMessage,
+          ];
+        });
+        setCtx(result.context);
+        setSettings(result.settings);
+        if (llmFail) {
+          setError(formatClaudeUxError(llmFail));
+          setStatus(
+            "Réponse locale (Claude indisponible) — corrigez la connexion puis renvoyez.",
+          );
+        } else if (result.createdProposals.length > 0) {
+          setError(null);
+          setStatus(
+            `${result.createdProposals.length} proposition(s) de conseil ajoutée(s) à l’inbox Accueil — Accepter reste HITL (import = poster, pas brouillon).`,
+          );
+        } else if (result.degraded) {
+          setError(null);
+          setStatus(
+            "Mode local (sans LLM ou fournisseur indisponible) — dialogue d’orientation + actions UI sûres.",
+          );
+        } else {
+          // LLM OK → efface toute erreur de connexion précédente.
+          setError(null);
+        }
+        await runUiActions(result.uiActions);
+        assistantText = assistantMessage.content;
       }
     } catch (e) {
       setError(formatClaudeUxError(e));
     } finally {
       setBusy(false);
+    }
+    if (assistantText) {
+      await maybeSpeakAndContinue(assistantText, mode);
+    } else if (conversationRef.current && mode === "voice") {
+      // Erreur réseau / vide : on réécoute quand même en conversation libre.
+      beginListenRef.current();
     }
   }
 
@@ -293,9 +335,13 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     if (busyRef.current) return;
     stopSpeaking();
     stopListen();
+    conversationRef.current = true;
+    setConversationActive(true);
     setError(null);
     setPartial(seedPartial ?? "");
-    setStatus("Je vous écoute — parlez jusqu’à la fin de votre phrase…");
+    setStatus(
+      "Conversation libre — je vous écoute. Dites « terminé » pour arrêter.",
+    );
     notifyHectorCommandListen(true);
     const handle = startSpeechRecognition({
       onPartial: (t) => {
@@ -307,13 +353,26 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         setListening(false);
         notifyHectorCommandListen(false);
         setPartial("");
-        setStatus(null);
+        if (matchHectorEndPhrase(t)) {
+          endConversation("Conversation terminée.");
+          return;
+        }
         void send(t, "voice");
       },
       onError: (msg) => {
         listenStopRef.current = null;
         setListening(false);
         notifyHectorCommandListen(false);
+        // En conversation libre, une erreur micro ponctuelle n’arrête pas tout.
+        if (conversationRef.current && /no-speech|aborted/i.test(msg)) {
+          window.setTimeout(() => {
+            if (conversationRef.current && !busyRef.current) {
+              beginListenRef.current();
+            }
+          }, 350);
+          return;
+        }
+        endConversation(null);
         setError(msg);
       },
       onEnd: () => {
@@ -327,26 +386,35 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
       setListening(true);
     } else {
       notifyHectorCommandListen(false);
+      endConversation(null);
     }
   }
+  beginListenRef.current = beginListen;
 
   function toggleListen() {
-    if (listening) {
-      stopListen();
-      setPartial("");
-      setStatus(null);
+    if (listening || conversationActive) {
+      endConversation("Conversation terminée.");
       return;
     }
     beginListen();
   }
 
-  // Wake word global → ouvrir Hector + écouter / envoyer le reste de phrase.
+  // Wake word global → ouvrir Hector + conversation libre (reste de phrase éventuel).
   useEffect(() => {
     function handleWake(remainderRaw: string) {
       const remainder = remainderRaw.trim();
       stopSpeaking();
-      if (remainder) void send(remainder, "voice");
-      else beginListen();
+      conversationRef.current = true;
+      setConversationActive(true);
+      if (remainder) {
+        if (matchHectorEndPhrase(remainder)) {
+          endConversation("Conversation terminée.");
+          return;
+        }
+        void send(remainder, "voice");
+      } else {
+        beginListen();
+      }
     }
     function onWake(ev: Event) {
       const detail = (ev as CustomEvent<HectorWakeDetail>).detail;
@@ -429,6 +497,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
                 : " · mode local (sans clé Claude)"}
               {" · "}
               dites « bonjour Hector » à tout moment
+              {" · "}
+              conversation libre, « terminé » pour arrêter
             </p>
           </div>
           <div className="brain-head-actions">
@@ -556,7 +626,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             id="brain-input"
             rows={2}
             value={draft}
-            disabled={busy || listening}
+            disabled={busy || listening || conversationActive}
             placeholder="Ex. Que dois-je vérifier avant la CA3 ? Ouvre Import docs… (ou dites bonjour Hector)"
             onChange={(e) => {
               setDraft(e.target.value);
@@ -585,23 +655,29 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
             </label>
             <button
               type="button"
-              className={`ghost brain-mic${listening ? " is-live" : ""}`}
-              disabled={busy}
+              className={`ghost brain-mic${
+                listening || conversationActive ? " is-live" : ""
+              }`}
+              disabled={busy && !conversationActive}
               onClick={() => toggleListen()}
               title={
                 sttOk
-                  ? listening
-                    ? "Arrêter l’écoute"
-                    : "Parler (français) — envoi après silence"
+                  ? listening || conversationActive
+                    ? "Arrêter la conversation libre (ou dites « terminé »)"
+                    : "Conversation libre — écoute continue, dites « terminé » pour arrêter"
                   : "STT indisponible"
               }
             >
-              {listening ? "Stop micro" : "Parler"}
+              {listening || conversationActive
+                ? "Terminer"
+                : "Parler"}
             </button>
             <button
               type="submit"
               className="primary"
-              disabled={busy || listening || !draft.trim()}
+              disabled={
+                busy || listening || conversationActive || !draft.trim()
+              }
             >
               Envoyer
             </button>
