@@ -56,12 +56,29 @@ export function isImportedInvoice(inv: Pick<Invoice, "source">): boolean {
   return inv.source === "import";
 }
 
-/** Facture liée à une pièce importée : aperçu document + date seule éditable. */
-export function canEditInvoicePieceDate(
+/**
+ * Facture liée à une pièce importée : correctible même si payée
+ * (tiers, montants/TVA, dates, classification) via le panneau Pièce.
+ */
+export function canEditImportedInvoice(
   inv: Pick<Invoice, "source" | "documentImportId" | "status">,
 ): boolean {
   if (inv.status === "cancelled") return false;
   return isImportedInvoice(inv) || inv.documentImportId != null;
+}
+
+/** @deprecated alias — préférer `canEditImportedInvoice`. */
+export function canEditInvoicePieceDate(
+  inv: Pick<Invoice, "source" | "documentImportId" | "status">,
+): boolean {
+  return canEditImportedInvoice(inv);
+}
+
+/** Marqueur d’erreur backend : confirmation HITL resync VTE requise. */
+export const IMPORTED_INVOICE_HITL_RESYNC = "HITL_RESYNC_VTE_REQUIS";
+
+export function needsImportedInvoiceLedgerConfirm(error: unknown): boolean {
+  return String(error).includes(IMPORTED_INVOICE_HITL_RESYNC);
 }
 
 /**

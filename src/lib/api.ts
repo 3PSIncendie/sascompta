@@ -294,6 +294,20 @@ export const api = {
   /** Corrige uniquement la date facture / compta (et l’écriture liée). */
   updateInvoiceIssueDate: (id: number, issueDate: string) =>
     invoke<Invoice>("update_invoice_issue_date", { id, issueDate }),
+  /**
+   * Corrige une facture importée (y compris payée) : tiers, montants/TVA, dates,
+   * classification. Si VTE postée impactée, rappeler avec `confirmLedgerResync`.
+   */
+  updateImportedInvoice: (
+    id: number,
+    input: CreateInvoiceInput,
+    confirmLedgerResync = false,
+  ) =>
+    invoke<Invoice>("update_imported_invoice", {
+      id,
+      input,
+      confirmLedgerResync,
+    }),
   deleteInvoice: (id: number) => invoke<void>("delete_invoice", { id }),
   issueInvoice: (id: number) => invoke<Invoice>("issue_invoice", { id }),
   unvalidateInvoice: (id: number) =>

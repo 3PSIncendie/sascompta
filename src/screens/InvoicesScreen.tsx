@@ -3,7 +3,6 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { BillingDocumentPreview } from "../components/BillingDocumentPreview";
 import { BillingLinesEditor } from "../components/BillingLinesEditor";
 import { ImportDocumentPreview } from "../components/ImportDocumentPreview";
-import { ThirdPartySelect } from "../components/ThirdPartySelect";
 import { api } from "../lib/api";
 import {
   previewDocumentImports,
@@ -27,7 +26,7 @@ import {
 } from "../modules/billing/quotes";
 import {
   buildInvoiceCreateInput,
-  canEditInvoicePieceDate,
+  canEditImportedInvoice,
   canUnvalidateInvoice,
   defaultAccountForKind,
   defaultInvoiceDueDate,
@@ -36,6 +35,7 @@ import {
   invoiceToDraftLines,
   isImportedInvoice,
   kindLabel,
+  needsImportedInvoiceLedgerConfirm,
   previewInvoices,
   statusLabel,
   summarizeInvoiceDraft,
@@ -56,6 +56,7 @@ import {
   PAYMENT_METHODS,
 } from "../modules/billing/payments";
 import { LabelWithHelp } from "../components/FieldHelp";
+import { ThirdPartySelect } from "../components/ThirdPartySelect";
 import { excludeWorkspaceSelfCustomers } from "../modules/tax/thirdParty";
 import type {
   BillingVatMode,
@@ -344,15 +345,37 @@ export function InvoicesScreen({
   }
 
   async function startPiece(inv: Invoice) {
-    if (!canEditInvoicePieceDate(inv)) {
+    if (!canEditImportedInvoice(inv)) {
       setError("Cette facture n’a pas de pièce importée modifiable.");
       return;
     }
+    const mode = (inv.vatMode as BillingVatMode) || "normale";
+    const draft = invoiceToDraftLines(inv);
     setEditingId(inv.id);
-    setKind((inv.kind as InvoiceKind) || "standard");
+    setKind(
+      inv.kind === "credit_note" ? "credit_note" : "standard",
+    );
     setThirdPartyId(inv.thirdPartyId);
+    setParentInvoiceId(inv.parentInvoiceId);
     setIssueDate(inv.issueDate);
     setDueDate(inv.dueDate ?? "");
+    setServiceDate(inv.serviceDate ?? "");
+    setVatMode(mode);
+    setNotes(inv.notes ?? "");
+    setPurchaseOrderNumber(inv.purchaseOrderNumber ?? "");
+    setLines(
+      draft.length
+        ? syncDraftLinesToVatMode(draft, mode, vatCodes)
+        : [
+            emptyDraftLineForVatMode(
+              mode,
+              vatCodes,
+              defaultAccountForKind(
+                inv.kind === "credit_note" ? "credit_note" : "standard",
+              ),
+            ),
+          ],
+    );
     setMode("piece");
     setStatus(null);
     setError(null);
@@ -362,7 +385,7 @@ export function InvoicesScreen({
       return;
     }
     if (inv.documentImportId == null) {
-      setError("Aucune pièce liée à cette facture.");
+      // Import sans fichier lié : panneau correction quand même (pas d’aperçu).
       return;
     }
     setBusy(true);
@@ -377,8 +400,8 @@ export function InvoicesScreen({
   }
 
   function startEdit(inv: Invoice) {
-    // Imports : même layout que la revue Import — aperçu pièce + date seule.
-    if (canEditInvoicePieceDate(inv)) {
+    // Imports : même layout que la revue Import — correction complète (y compris payée).
+    if (canEditImportedInvoice(inv)) {
       void startPiece(inv);
       return;
     }
@@ -419,9 +442,12 @@ export function InvoicesScreen({
     setError(null);
   }
 
-  async function onSavePieceDate(e: React.FormEvent) {
-    e.preventDefault();
+  async function persistImportedCorrection(confirmLedgerResync: boolean) {
     if (editingId == null) return;
+    if (!thirdPartyId) {
+      setError("Choisissez un client.");
+      return;
+    }
     const next = issueDate.trim();
     if (!next) {
       setError(
@@ -429,23 +455,88 @@ export function InvoicesScreen({
       );
       return;
     }
+    const input = buildInvoiceCreateInput({
+      kind: kind === "credit_note" ? "credit_note" : "standard",
+      thirdPartyId,
+      parentInvoiceId,
+      issueDate: next,
+      dueDate,
+      serviceDate,
+      vatMode,
+      notes,
+      purchaseOrderNumber,
+      lines,
+      parseEuros: parseEurosToCents,
+    });
+    if (!input.lines.length) {
+      setError("Ajoutez au moins une ligne.");
+      return;
+    }
     if (PREVIEW || !isTauriRuntime()) {
+      const ht = input.lines.reduce((s, l) => s + (l.htCents ?? 0), 0);
+      const vat =
+        vatMode === "normale"
+          ? input.lines.reduce(
+              (s, l) =>
+                s +
+                Math.round(((l.htCents ?? 0) * (l.vatRateBp || 0)) / 10_000),
+              0,
+            )
+          : 0;
+      const ttc = ht + vat;
       setInvoices((prev) =>
-        prev.map((x) =>
-          x.id === editingId
-            ? {
-                ...x,
-                issueDate: next,
-                dueDate:
-                  !x.dueDate || x.dueDate === defaultInvoiceDueDate(x.issueDate)
-                    ? defaultInvoiceDueDate(next)
-                    : x.dueDate,
-                updatedAt: new Date().toISOString(),
-              }
-            : x,
-        ),
+        prev.map((x) => {
+          if (x.id !== editingId) return x;
+          const party = customers.find((c) => c.id === thirdPartyId);
+          const paid = x.paidCents;
+          const status =
+            paid <= 0
+              ? x.status
+              : paid >= ttc
+                ? "paid"
+                : "partially_paid";
+          return {
+            ...x,
+            kind: input.kind,
+            thirdPartyId,
+            thirdPartyCode: party?.code ?? x.thirdPartyCode,
+            thirdPartyName: party?.name ?? x.thirdPartyName,
+            issueDate: next,
+            dueDate:
+              dueDate.trim() ||
+              (!x.dueDate || x.dueDate === defaultInvoiceDueDate(x.issueDate)
+                ? defaultInvoiceDueDate(next)
+                : x.dueDate),
+            serviceDate: serviceDate.trim() || null,
+            htCents: ht,
+            vatCents: vat,
+            ttcCents: ttc,
+            vatMode,
+            vatCode: input.lines[0]?.vatCode ?? x.vatCode,
+            notes: notes.trim() || null,
+            status,
+            updatedAt: new Date().toISOString(),
+            lines: x.lines.map((line, i) => {
+              const src = input.lines[i] ?? input.lines[0];
+              if (!src) return line;
+              return {
+                ...line,
+                label: src.label,
+                htCents: src.htCents ?? line.htCents,
+                unitPriceCents: src.unitPriceCents,
+                vatRateBp: src.vatRateBp,
+                vatCode: src.vatCode ?? null,
+                accountNumber: src.accountNumber,
+              };
+            }),
+          };
+        }),
       );
-      setStatus("Date facture / compta mise à jour (aperçu).");
+      setStatus(
+        confirmLedgerResync
+          ? "Correction import enregistrée + resync VTE (aperçu)."
+          : "Correction facture importée enregistrée (aperçu).",
+      );
       setMode("list");
       setPieceDoc(null);
       return;
@@ -453,20 +544,42 @@ export function InvoicesScreen({
     setBusy(true);
     setError(null);
     try {
-      const saved = await api.updateInvoiceIssueDate(editingId, next);
+      const saved = await api.updateImportedInvoice(
+        editingId,
+        input,
+        confirmLedgerResync,
+      );
       setStatus(
-        `Date mise à jour → ${saved.issueDate}${
-          saved.entryId ? ` (écriture #${saved.entryId} synchronisée)` : ""
+        `Import corrigé → ${saved.number ?? `#${saved.id}`} · ${formatEuros(saved.ttcCents)} TTC${
+          saved.entryId ? ` · VTE #${saved.entryId}` : ""
         }.`,
       );
       setMode("list");
       setPieceDoc(null);
       await refresh();
     } catch (err) {
-      setError(String(err));
+      if (!confirmLedgerResync && needsImportedInvoiceLedgerConfirm(err)) {
+        const ok = window.confirm(
+          "La VTE liée est déjà postée. Confirmer la contrepassation et le re-post d’une nouvelle VTE à partir des montants corrigés ? (aucune modification silencieuse des soldes)",
+        );
+        if (ok) {
+          await persistImportedCorrection(true);
+          return;
+        }
+        setError(
+          "Correction annulée — la VTE postée n’a pas été modifiée (intégrité comptable).",
+        );
+      } else {
+        setError(String(err));
+      }
     } finally {
       setBusy(false);
     }
+  }
+
+  async function onSaveImportedPiece(e: React.FormEvent) {
+    e.preventDefault();
+    await persistImportedCorrection(false);
   }
 
   function onVatModeChange(mode: BillingVatMode) {
@@ -1017,8 +1130,9 @@ export function InvoicesScreen({
                 Pièce — {pieceInvoice.number ?? `brouillon #${pieceInvoice.id}`}
               </h1>
               <p className="muted">
-                Même mise en page que l’Import : aperçu du document à gauche,
-                date facture / compta seule éditable à droite.
+                Même mise en page que l’Import : aperçu à gauche, correction
+                (client, montants/TVA, dates, classification) à droite — y
+                compris si la facture est payée.
               </p>
             </div>
             <button
@@ -1038,7 +1152,7 @@ export function InvoicesScreen({
 
         <section
           className="document-import-review invoice-piece-review"
-          aria-label="Aperçu pièce et date"
+          aria-label="Aperçu pièce et correction import"
         >
           <header className="document-import-review-head">
             <h2>Facture importée</h2>
@@ -1051,11 +1165,14 @@ export function InvoicesScreen({
                   · VTE #{pieceInvoice.entryId}
                 </>
               ) : null}
+              {pieceInvoice.paidCents > 0 ? (
+                <> · encaissé {formatEuros(pieceInvoice.paidCents)}</>
+              ) : null}
             </p>
             <p className="hint-banner">
-              Corrigez la date si l’import a pris la date d’importation au lieu
-              de celle figurant sur la pièce — le reste de la facture n’est pas
-              modifié.
+              Corrigez les erreurs d’import (tiers, HT/TVA, date, régime,
+              compte). Si une VTE est déjà postée, une confirmation demandera
+              contrepassation + re-post — jamais de mute silencieux des soldes.
             </p>
           </header>
 
@@ -1088,7 +1205,7 @@ export function InvoicesScreen({
                 <form
                   className="form-grid"
                   onSubmit={(e) => {
-                    void onSavePieceDate(e);
+                    void onSaveImportedPiece(e);
                   }}
                 >
                   <label>
@@ -1100,40 +1217,187 @@ export function InvoicesScreen({
                     />
                   </label>
                   <label>
+                    Classification
+                    <select
+                      value={kind === "credit_note" ? "credit_note" : "standard"}
+                      onChange={(e) => {
+                        const k =
+                          e.target.value === "credit_note"
+                            ? "credit_note"
+                            : "standard";
+                        setKind(k);
+                        setLines((prev) =>
+                          prev.map((l) => ({
+                            ...l,
+                            accountNumber:
+                              l.accountNumber.trim() ||
+                              defaultAccountForKind(k),
+                          })),
+                        );
+                      }}
+                    >
+                      <option value="standard">Facture</option>
+                      <option value="credit_note">Avoir</option>
+                    </select>
+                  </label>
+                  <label>
                     Date facture / pièce
                     <input
                       type="date"
                       value={issueDate}
-                      onChange={(e) => setIssueDate(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setIssueDate(next);
+                        if (
+                          !dueDate ||
+                          dueDate === defaultInvoiceDueDate(issueDate)
+                        ) {
+                          setDueDate(defaultInvoiceDueDate(next));
+                        }
+                      }}
                       required
                     />
                     <span className="field-hint">
                       Date de comptabilisation = date sur la pièce (pas la date
-                      d’import). L’écriture VTE liée est synchronisée.
+                      d’import).
                     </span>
                   </label>
                   <label>
-                    Client
+                    Échéance
                     <input
-                      value={`${pieceInvoice.thirdPartyCode} — ${pieceInvoice.thirdPartyName}`}
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                    />
+                  </label>
+                  <div className="field span-2">
+                    <span className="field-caption">Client</span>
+                    <ThirdPartySelect
+                      value={thirdPartyId || null}
+                      onChange={(id) => setThirdPartyId(id ?? 0)}
+                      tiers={customers}
+                      onCreated={onCustomerCreated}
+                      kind="customer"
+                      required
+                      emptyLabel="Choisir…"
+                      organization={organization}
+                    />
+                  </div>
+                  <label>
+                    Régime TVA
+                    <select
+                      value={vatMode}
+                      onChange={(e) =>
+                        onVatModeChange(e.target.value as BillingVatMode)
+                      }
+                    >
+                      {BILLING_VAT_MODE_OPTIONS.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Code TVA
+                    <select
+                      value={lines[0]?.vatCode ?? ""}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        const vc = collectedCodes.find((c) => c.code === code);
+                        setLines((prev) => {
+                          if (!prev.length) return prev;
+                          const [first, ...rest] = prev;
+                          return [
+                            {
+                              ...first,
+                              vatCode: code,
+                              vatRateBp: vc?.rateBp ?? first.vatRateBp,
+                            },
+                            ...rest,
+                          ];
+                        });
+                      }}
+                    >
+                      {collectedCodes.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code} — {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="span-2">
+                    Libellé ligne
+                    <input
+                      value={lines[0]?.label ?? ""}
+                      onChange={(e) => {
+                        const label = e.target.value;
+                        setLines((prev) => {
+                          if (!prev.length) return prev;
+                          const [first, ...rest] = prev;
+                          return [{ ...first, label }, ...rest];
+                        });
+                      }}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Montant HT (€)
+                    <input
+                      value={lines[0]?.unitPriceEuros ?? ""}
+                      onChange={(e) => {
+                        const unitPriceEuros = e.target.value;
+                        setLines((prev) => {
+                          if (!prev.length) return prev;
+                          const [first, ...rest] = prev;
+                          return [
+                            {
+                              ...first,
+                              unitPriceEuros,
+                              quantity: first.quantity || "1",
+                            },
+                            ...rest,
+                          ];
+                        });
+                      }}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Compte produit
+                    <input
+                      value={lines[0]?.accountNumber ?? ""}
+                      onChange={(e) => {
+                        const accountNumber = e.target.value;
+                        setLines((prev) => {
+                          if (!prev.length) return prev;
+                          const [first, ...rest] = prev;
+                          return [{ ...first, accountNumber }, ...rest];
+                        });
+                      }}
+                    />
+                  </label>
+                  <label>
+                    TVA calculée
+                    <input
+                      value={formatEuros(totals.vatCents)}
                       disabled
                       readOnly
                     />
                   </label>
                   <label>
-                    Montant TTC
+                    TTC
                     <input
-                      value={formatEuros(pieceInvoice.ttcCents)}
+                      value={formatEuros(totals.ttcCents)}
                       disabled
                       readOnly
                     />
                   </label>
                   <label className="span-2">
-                    Libellé / notes
+                    Notes
                     <input
-                      value={pieceInvoice.notes ?? pieceInvoice.lines[0]?.label ?? ""}
-                      disabled
-                      readOnly
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
                     />
                   </label>
 
@@ -1142,9 +1406,11 @@ export function InvoicesScreen({
                       <button
                         type="submit"
                         className="primary"
-                        disabled={busy || !issueDate.trim()}
+                        disabled={
+                          busy || !issueDate.trim() || !thirdPartyId
+                        }
                       >
-                        Enregistrer la date
+                        Enregistrer la correction
                       </button>
                       <button
                         type="button"
@@ -1411,10 +1677,10 @@ export function InvoicesScreen({
           <div>
             <h1>Factures</h1>
             <p className="muted">
-              Émettre → valider VTE → encaisser. Imports : Pièce / Date pour
-              l’aperçu du document et corriger la date de comptabilisation.
-              Dévalider remet une facture émise (sans paiement) en brouillon —
-              numéro conservé.
+              Émettre → valider VTE → encaisser. Imports : Corriger import
+              (client, montants/TVA, dates, classification) même si payée —
+              resync VTE avec confirmation si postée. Dévalider remet une
+              facture émise (sans paiement) en brouillon — numéro conservé.
             </p>
           </div>
           <div className="btn-row" style={{ marginTop: 0 }}>
@@ -1713,20 +1979,20 @@ export function InvoicesScreen({
                   </td>
                   <td>
                     <div className="btn-row tight">
-                      {canEditInvoicePieceDate(inv) ? (
+                      {canEditImportedInvoice(inv) ? (
                         <button
                           type="button"
                           className="secondary"
                           disabled={busy}
                           onClick={() => void startPiece(inv)}
-                          title="Aperçu de la pièce importée et correction de la date"
+                          title="Aperçu pièce + correction import (tiers, montants/TVA, dates, classification) — y compris payée"
                         >
-                          Pièce / Date
+                          Corriger import
                         </button>
                       ) : null}
                       {inv.status === "draft" && (
                         <>
-                          {!canEditInvoicePieceDate(inv) ? (
+                          {!canEditImportedInvoice(inv) ? (
                             <button
                               type="button"
                               className="ghost"

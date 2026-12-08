@@ -1606,6 +1606,275 @@ pub fn update_invoice_issue_date(
     get_invoice(conn, id)
 }
 
+fn is_imported_invoice_row(inv: &Invoice) -> bool {
+    inv.source == "import" || inv.document_import_id.is_some()
+}
+
+/// Message HITL stable — l’UI propose une confirmation explicite (pas de mute ledger).
+pub const IMPORTED_INVOICE_HITL_RESYNC: &str = "HITL_RESYNC_VTE_REQUIS";
+
+fn invoice_lines_ledger_fingerprint(lines: &[InvoiceLine]) -> Vec<(String, i64, i32, String, String)> {
+    let mut out: Vec<_> = lines
+        .iter()
+        .map(|l| {
+            (
+                l.account_number.clone(),
+                l.ht_cents,
+                l.vat_rate_bp,
+                l.vat_code.clone().unwrap_or_default(),
+                l.label.clone(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn input_lines_ledger_fingerprint(
+    lines: &[InvoiceLineInput],
+) -> Vec<(String, i64, i32, String, String)> {
+    let mut out: Vec<_> = lines
+        .iter()
+        .map(|l| {
+            (
+                l.account_number.clone(),
+                l.ht_cents,
+                l.vat_rate_bp,
+                l.vat_code.clone().unwrap_or_default(),
+                l.label.clone(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// True si tiers / kind / régime / montants / comptes changent (pas la seule date).
+fn imported_invoice_needs_ledger_rebuild(
+    existing: &Invoice,
+    input: &CreateInvoiceInput,
+    ht: i64,
+    vat: i64,
+    lines: &[InvoiceLineInput],
+) -> bool {
+    if existing.third_party_id != input.third_party_id {
+        return true;
+    }
+    if existing.kind != input.kind {
+        return true;
+    }
+    if existing.vat_mode != input.vat_mode {
+        return true;
+    }
+    if existing.ht_cents != ht || existing.vat_cents != vat {
+        return true;
+    }
+    invoice_lines_ledger_fingerprint(&existing.lines) != input_lines_ledger_fingerprint(lines)
+}
+
+fn status_after_imported_amount_edit(existing: &Invoice, new_ttc: i64) -> String {
+    if matches!(existing.status.as_str(), "draft" | "cancelled") {
+        return existing.status.clone();
+    }
+    if existing.paid_cents <= 0 {
+        // Conserve issued / sent (pas de rétrogradation artificielle).
+        return existing.status.clone();
+    }
+    if existing.paid_cents >= new_ttc {
+        "paid".into()
+    } else {
+        "partially_paid".into()
+    }
+}
+
+/// Corrige une facture **importée** même si payée : tiers, montants/TVA, dates,
+/// classification (kind / régime / comptes).
+///
+/// Intégrité comptable :
+/// - VTE **brouillon** → rebuild des lignes ;
+/// - VTE **postée** + changement ledger → exige `confirm_ledger_resync` (HITL) :
+///   contrepassation + nouvelle VTE postée (jamais de mute silencieux) ;
+/// - changement de **date seule** → sync `entry_date` / `piece_date` (comme
+///   [`update_invoice_issue_date`]) sans reverse.
+pub fn update_imported_invoice(
+    conn: &Connection,
+    id: i64,
+    input: &CreateInvoiceInput,
+    confirm_ledger_resync: bool,
+) -> DbResult<Invoice> {
+    let existing = get_invoice(conn, id)?;
+    if !is_imported_invoice_row(&existing) {
+        return Err(
+            "Correction réservée aux factures importées — utilisez Éditer / Dévalider pour le natif"
+                .into(),
+        );
+    }
+    if existing.status == "cancelled" {
+        return Err("Facture annulée — non modifiable".into());
+    }
+    validate_invoice_kind(&input.kind)?;
+    // Import : standard ou avoir seulement (pas acompte / solde improvisés).
+    if !matches!(input.kind.as_str(), "standard" | "credit_note") {
+        return Err("Type importé invalide (standard ou credit_note)".into());
+    }
+    ensure_customer(conn, input.third_party_id)?;
+    validate_vat_mode(&input.vat_mode)?;
+    if input.lines.is_empty() {
+        return Err("Ajoutez au moins une ligne à la facture".into());
+    }
+    let date = input.issue_date.trim();
+    if date.is_empty() {
+        return Err(
+            "Date facture / pièce requise (date figurant sur le document, pas la date d’import)"
+                .into(),
+        );
+    }
+    if NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+        return Err("Date facture / pièce invalide (attendu AAAA-MM-JJ)".into());
+    }
+
+    let (ht, vat, ttc, lines) = recompute_invoice_totals(&input.lines, &input.vat_mode);
+    if ht <= 0 {
+        return Err("Montant HT invalide".into());
+    }
+    if existing.paid_cents > ttc {
+        return Err(format!(
+            "TTC corrigé ({ttc} cts) inférieur aux encaissements ({}) — contrepasses / ajuste les paiements avant",
+            existing.paid_cents
+        )
+        .into());
+    }
+
+    let needs_rebuild = imported_invoice_needs_ledger_rebuild(&existing, input, ht, vat, &lines);
+    let date_changed = existing.issue_date != date;
+
+    let entry_status: Option<String> = if let Some(entry_id) = existing.entry_id {
+        Some(conn.query_row(
+            "SELECT status FROM entry WHERE id = ?1",
+            params![entry_id],
+            |r| r.get(0),
+        )?)
+    } else {
+        None
+    };
+
+    if needs_rebuild && entry_status.as_deref() == Some("posted") && !confirm_ledger_resync {
+        return Err(format!(
+            "{IMPORTED_INVOICE_HITL_RESYNC} : écriture VTE postée — confirmez la contrepassation et le re-post (intégrité comptable ; pas de mute silencieux des soldes)"
+        )
+        .into());
+    }
+
+    let fy_id = super::closing::ensure_open_fiscal_years_for_import(conn, date)?;
+    let due_date = match &input.due_date {
+        Some(d) if !d.trim().is_empty() => Some(d.trim().to_string()),
+        _ => match &existing.due_date {
+            Some(prev)
+                if default_due_date(&existing.issue_date).as_deref() == Some(prev.as_str()) =>
+            {
+                default_due_date(date)
+            }
+            other => other.clone(),
+        },
+    };
+    let legal = input
+        .legal_mentions
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| legal_mentions_for(&input.vat_mode));
+    let vat_code = lines.iter().find_map(|l| l.vat_code.clone());
+    let po = input
+        .purchase_order_number
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let next_status = status_after_imported_amount_edit(&existing, ttc);
+    let now = now_iso();
+
+    let tx = conn.unchecked_transaction()?;
+
+    tx.execute(
+        "UPDATE invoice SET kind = ?1, third_party_id = ?2, parent_invoice_id = ?3,
+            issue_date = ?4, due_date = ?5, service_date = ?6,
+            ht_cents = ?7, vat_cents = ?8, ttc_cents = ?9, vat_mode = ?10, vat_code = ?11,
+            notes = ?12, legal_mentions = ?13, purchase_order_number = ?14,
+            status = ?15, updated_at = ?16
+         WHERE id = ?17",
+        params![
+            input.kind,
+            input.third_party_id,
+            input.parent_invoice_id.or(existing.parent_invoice_id),
+            date,
+            due_date,
+            input.service_date,
+            ht,
+            vat,
+            ttc,
+            input.vat_mode,
+            vat_code,
+            input.notes,
+            if legal.is_empty() { None } else { Some(legal) },
+            po,
+            next_status,
+            now,
+            id,
+        ],
+    )?;
+    tx.execute("DELETE FROM invoice_line WHERE invoice_id = ?1", params![id])?;
+    insert_invoice_lines(&tx, id, &lines)?;
+
+    match (existing.entry_id, entry_status.as_deref(), needs_rebuild) {
+        (Some(entry_id), Some("posted"), true) => {
+            super::closing::assert_entry_fy_writable(&tx, entry_id)?;
+            let already_reversed: bool = tx
+                .query_row(
+                    "SELECT id FROM entry WHERE reversal_of_id = ?1",
+                    params![entry_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some();
+            if !already_reversed {
+                ledger::reverse_entry(&tx, entry_id)?;
+            }
+            tx.execute(
+                "UPDATE invoice SET entry_id = NULL WHERE id = ?1",
+                params![id],
+            )?;
+            let draft = build_invoice_entry_draft(&tx, id)?;
+            ledger::post_entry(&tx, draft.id)?;
+        }
+        (Some(entry_id), Some("draft"), true) => {
+            super::closing::assert_entry_fy_writable(&tx, entry_id)?;
+            let _ = build_invoice_entry_draft(&tx, id)?;
+        }
+        (Some(entry_id), Some("posted" | "draft"), false) if date_changed => {
+            super::closing::assert_entry_fy_writable(&tx, entry_id)?;
+            tx.execute(
+                "UPDATE entry SET entry_date = ?1, fiscal_year_id = ?2,
+                    piece_date = CASE WHEN status = 'posted' THEN ?1 ELSE piece_date END
+                 WHERE id = ?3",
+                params![date, fy_id, entry_id],
+            )?;
+        }
+        (Some(entry_id), Some("draft"), false) => {
+            // Rebuild léger pour coller piece_ref / label si besoin.
+            let _ = entry_id;
+            let _ = build_invoice_entry_draft(&tx, id)?;
+        }
+        (Some(_), Some(other), _) => {
+            return Err(format!(
+                "Écriture liée en statut « {other} » — correction refusée"
+            )
+            .into());
+        }
+        _ => {}
+    }
+
+    tx.commit()?;
+    get_invoice(conn, id)
+}
+
 pub fn delete_invoice(conn: &Connection, id: i64) -> DbResult<()> {
     let existing = get_invoice(conn, id)?;
     if existing.status != "draft" {
@@ -5856,6 +6125,158 @@ mod tests {
             empty.to_string().contains("Date facture")
                 || empty.to_string().contains("pièce"),
             "got: {empty}"
+        );
+    }
+
+    fn mark_invoice_imported(conn: &Connection, id: i64) {
+        conn.execute(
+            "UPDATE invoice SET source = 'import', document_import_id = 42 WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+    }
+
+    fn invoice_input_from(inv: &Invoice, ht_cents: i64, vat_rate_bp: i32) -> CreateInvoiceInput {
+        let line = inv.lines.first().expect("line");
+        CreateInvoiceInput {
+            kind: inv.kind.clone(),
+            third_party_id: inv.third_party_id,
+            quote_id: inv.quote_id,
+            parent_invoice_id: inv.parent_invoice_id,
+            issue_date: inv.issue_date.clone(),
+            due_date: inv.due_date.clone(),
+            service_date: inv.service_date.clone(),
+            vat_mode: inv.vat_mode.clone(),
+            notes: inv.notes.clone(),
+            legal_mentions: inv.legal_mentions.clone(),
+            purchase_order_number: inv.purchase_order_number.clone(),
+            lines: vec![InvoiceLineInput {
+                label: line.label.clone(),
+                description: line.description.clone(),
+                quantity_milli: 1000,
+                unit: "u".into(),
+                unit_price_cents: ht_cents,
+                ht_cents,
+                vat_rate_bp,
+                vat_code: line.vat_code.clone(),
+                account_number: line.account_number.clone(),
+                analytic_code: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn update_imported_paid_invoice_hitl_resync_vte() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("import-paid-resync.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .expect("demo draft");
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let old_entry = issued.entry_id.expect("VTE");
+        ledger::post_entry(&conn, old_entry).unwrap();
+        mark_invoice_imported(&conn, issued.id);
+        conn.execute(
+            "UPDATE invoice SET status = 'paid', paid_cents = ttc_cents WHERE id = ?1",
+            params![issued.id],
+        )
+        .unwrap();
+        let paid = get_invoice(&conn, issued.id).unwrap();
+        assert_eq!(paid.status, "paid");
+        assert_eq!(paid.source, "import");
+
+        // Changement de tiers (classification client) sans toucher aux montants → reste payée.
+        let other_customer: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE kind = 'customer' AND id != ?1 LIMIT 1",
+                params![paid.third_party_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut input = invoice_input_from(&paid, paid.ht_cents, 2000);
+        input.third_party_id = other_customer;
+        input.notes = Some("Correction import payé".into());
+        input.lines[0].label = "Prestation corrigée (import)".into();
+
+        let refused = update_imported_invoice(&conn, paid.id, &input, false).unwrap_err();
+        assert!(
+            refused.to_string().contains(IMPORTED_INVOICE_HITL_RESYNC),
+            "got: {refused}"
+        );
+
+        let updated = update_imported_invoice(&conn, paid.id, &input, true).unwrap();
+        assert_eq!(updated.status, "paid");
+        assert_eq!(updated.ht_cents, paid.ht_cents);
+        assert_eq!(updated.ttc_cents, paid.ttc_cents);
+        assert_eq!(updated.paid_cents, paid.paid_cents);
+        assert_eq!(updated.third_party_id, other_customer);
+        let new_entry = updated.entry_id.expect("new VTE");
+        assert_ne!(new_entry, old_entry);
+        let new_status: String = conn
+            .query_row(
+                "SELECT status FROM entry WHERE id = ?1",
+                params![new_entry],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(new_status, "posted");
+        let rev: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE reversal_of_id = ?1 AND status = 'posted'",
+                params![old_entry],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rev, 1, "ancienne VTE contrepassée");
+
+        // Native non-importée : refus.
+        let other = list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.id != paid.id && i.source != "import")
+            .expect("native");
+        let native_err =
+            update_imported_invoice(&conn, other.id, &invoice_input_from(&other, 1000, 2000), true)
+                .unwrap_err();
+        assert!(
+            native_err.to_string().contains("importées"),
+            "got: {native_err}"
+        );
+    }
+
+    #[test]
+    fn update_imported_invoice_refuses_ttc_below_paid() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("import-paid-ttc-guard.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = list_invoices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.status == "draft")
+            .expect("demo draft");
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        if let Some(eid) = issued.entry_id {
+            ledger::post_entry(&conn, eid).unwrap();
+        }
+        mark_invoice_imported(&conn, issued.id);
+        conn.execute(
+            "UPDATE invoice SET status = 'paid', paid_cents = ttc_cents WHERE id = ?1",
+            params![issued.id],
+        )
+        .unwrap();
+        let paid = get_invoice(&conn, issued.id).unwrap();
+        let input = invoice_input_from(&paid, (paid.ht_cents / 2).max(100), 2000);
+        let err = update_imported_invoice(&conn, paid.id, &input, true).unwrap_err();
+        assert!(
+            err.to_string().contains("encaissements") || err.to_string().contains("TTC"),
+            "got: {err}"
         );
     }
 
