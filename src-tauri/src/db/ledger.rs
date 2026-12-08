@@ -137,6 +137,8 @@ fn open_fy_id_for_entry_date(conn: &Connection, entry_date: &str) -> DbResult<i6
 }
 
 pub fn create_draft(conn: &Connection, input: &CreateEntryInput) -> DbResult<Entry> {
+    // Rattrapage : crée / rouvre l’exercice couvrant la date (ex. facture 2026).
+    super::closing::ensure_open_fiscal_years_for_import(conn, &input.entry_date)?;
     super::closing::assert_has_open_fy(conn)?;
     assert_balanced(&input.lines)?;
     let journal_id = journal_id_by_code(conn, &input.journal_code)?;
@@ -170,7 +172,8 @@ pub fn update_draft(conn: &Connection, id: i64, input: &CreateEntryInput) -> DbR
         return Err("Écriture validée non modifiable".into());
     }
     assert_balanced(&input.lines)?;
-    // La date doit rester dans l'exercice ouvert (même contrainte qu'à la création).
+    // La date doit rester dans un exercice ouvert (crée / rouvre si besoin).
+    super::closing::ensure_open_fiscal_years_for_import(conn, &input.entry_date)?;
     let _ = open_fy_id_for_entry_date(conn, &input.entry_date)?;
     let journal_id = journal_id_by_code(conn, &input.journal_code)?;
     conn.execute(
@@ -687,28 +690,28 @@ mod tests {
     }
 
     #[test]
-    fn entry_date_outside_open_fy_rejected() {
+    fn entry_date_prior_year_creates_open_fy_for_catchup() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("fy-date.sascompta");
         create_demo_workspace(&path).unwrap();
         let conn = open_connection(&path).unwrap();
-        let err = create_draft(
+        // Avant : seul 2026 ouvert. La saisie 2025 crée / ouvre l’exercice (rattrapage).
+        let entry = create_draft(
             &conn,
             &CreateEntryInput {
                 journal_code: "OD".into(),
                 entry_date: "2025-12-31".into(),
-                piece_ref: "HORS".into(),
-                label: "Hors exercice".into(),
+                piece_ref: "CATCHUP".into(),
+                label: "Rattrapage 2025".into(),
                 lines: vec![
                     line("627", 1000, 0, None, None),
                     line("512", 0, 1000, None, None),
                 ],
             },
         )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("hors exercice"),
-            "unexpected: {err}"
-        );
+        .unwrap();
+        let fy = crate::db::closing::fiscal_year_by_id(&conn, entry.fiscal_year_id).unwrap();
+        assert_eq!(fy.label, "2025");
+        assert_eq!(fy.status, "open");
     }
 }

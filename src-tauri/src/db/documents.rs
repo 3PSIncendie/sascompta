@@ -3235,7 +3235,8 @@ pub fn confirm_document_import(
         );
     }
     // Avant toute création de tiers / brouillon : l’exercice couvrant la date
-    // doit être ouvert (HITL via Clôture & FEC si clôturé). Crée aussi les
+    // doit être ouvert (réouverture auto pour rattrapage ; HITL aussi via Clôture).
+    // Crée aussi les
     // exercices civils manquants depuis 2024 si besoin — sans réouverture auto.
     closing::ensure_open_fiscal_years_for_import(conn, entry_date)?;
     let ht = input.ht_cents;
@@ -5662,7 +5663,7 @@ Merci de votre confiance"#;
     }
 
     #[test]
-    fn confirm_import_2026_refuses_closed_until_reopened() {
+    fn confirm_import_2026_reopens_closed_exercice_and_posts() {
         let dir = tempdir().unwrap();
         let ws = dir.path().join("demo.sascompta");
         let info = db::create_demo_workspace(&ws).unwrap();
@@ -5701,19 +5702,15 @@ Merci de votre confiance"#;
             is_credit_note: false,
         };
 
-        let err = confirm_document_import(&conn, doc.id, &input).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("clôturé"), "{msg}");
-        assert!(msg.contains("Clôture & FEC"), "{msg}");
-
-        let opened = closing::reopen_fiscal_year(&conn, cur.id).unwrap();
-        assert_eq!(opened.status, "open");
-
         let confirmed = confirm_document_import(&conn, doc.id, &input).unwrap();
         assert_eq!(confirmed.status, "confirmed");
         let entry_id = confirmed.entry_id.expect("écriture postée");
         let entry = ledger::get_entry(&conn, entry_id).unwrap();
         assert_eq!(entry.status, "posted");
         assert_eq!(entry.fiscal_year_id, cur.id);
+        assert_eq!(
+            closing::fiscal_year_by_id(&conn, cur.id).unwrap().status,
+            "open"
+        );
     }
 }

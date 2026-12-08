@@ -32,7 +32,6 @@ pub fn migrate_closing(conn: &Connection) -> DbResult<()> {
 }
 
 /// Utilitaire de migration / tests : force tous les exercices en `open`.
-/// La réouverture produit passe par [`reopen_fiscal_year`] (HITL, UI Clôture).
 pub fn reopen_all_fiscal_years(conn: &Connection) -> DbResult<usize> {
     let n = conn.execute(
         "UPDATE fiscal_year SET status = 'open' WHERE status != 'open'",
@@ -63,6 +62,37 @@ pub fn current_fiscal_year(conn: &Connection) -> DbResult<FiscalYear> {
 
 /// Plancher produit pour l’auto-création d’exercices à l’import (« depuis 2024 »).
 pub const IMPORT_FY_FLOOR_YEAR: i32 = 2024;
+
+/// Plage de rattrapage d’imports (exercices civils 2024 → 2027).
+pub const CATCHUP_FY_FROM: i32 = IMPORT_FY_FLOOR_YEAR;
+pub const CATCHUP_FY_TO: i32 = 2027;
+
+/// Crée les exercices civils manquants de [`CATCHUP_FY_FROM`]..=[`CATCHUP_FY_TO`]
+/// et rouvre ceux qui sont `closed`/`closing`. Idempotent. Sert au rattrapage
+/// d’imports de factures (2024-2025 → 2026-2027) sans bump produit.
+pub fn ensure_catchup_fiscal_years_open(conn: &Connection) -> DbResult<Vec<FiscalYear>> {
+    let mut out = Vec::with_capacity((CATCHUP_FY_TO - CATCHUP_FY_FROM + 1) as usize);
+    for year in CATCHUP_FY_FROM..=CATCHUP_FY_TO {
+        let start = format!("{year}-01-01");
+        let end = format!("{year}-12-31");
+        let fy = if let Some(existing) = fy_overlapping_range(conn, &start, &end)? {
+            if existing.status == "open" {
+                existing
+            } else {
+                reopen_fiscal_year(conn, existing.id)?
+            }
+        } else {
+            conn.execute(
+                "INSERT INTO fiscal_year(label, start_date, end_date, status)
+                 VALUES (?1, ?2, ?3, 'open')",
+                params![year.to_string(), start, end],
+            )?;
+            fiscal_year_by_id(conn, conn.last_insert_rowid())?
+        };
+        out.push(fy);
+    }
+    Ok(out)
+}
 
 fn parse_entry_year(entry_date: &str) -> DbResult<i32> {
     let y = entry_date
@@ -138,17 +168,9 @@ pub fn reopen_fiscal_year(conn: &Connection, id: i64) -> DbResult<FiscalYear> {
     fiscal_year_by_id(conn, id)
 }
 
-fn closed_fy_message(fy: &FiscalYear) -> String {
-    format!(
-        "Exercice {} clôturé ({} → {}) — rouvrez-le dans Clôture & FEC avant d'importer ou de saisir",
-        fy.label, fy.start_date, fy.end_date
-    )
-}
-
 /// Crée un exercice civil `YYYY` s’il manque.
 /// - Déjà `open` → renvoyé.
-/// - `closed`/`closing` → `Ok(None)` si `require_open` est false (chaîne plancher) ;
-///   sinon erreur HITL demandant une réouverture manuelle.
+/// - `closed`/`closing` → rouvert si `require_open` ; sinon `Ok(None)` (chaîne plancher).
 fn ensure_calendar_year_for_import(
     conn: &Connection,
     year: i32,
@@ -171,7 +193,7 @@ fn ensure_calendar_year_for_import(
             return Ok(Some(fy));
         }
         if require_open {
-            return Err(closed_fy_message(&fy).into());
+            return Ok(Some(reopen_fiscal_year(conn, fy.id)?));
         }
         // Année plancher déjà clôturée : on la laisse, on n’y touche pas.
         return Ok(None);
@@ -183,11 +205,11 @@ fn ensure_calendar_year_for_import(
     Ok(Some(fiscal_year_by_id(conn, conn.last_insert_rowid())?))
 }
 
-/// À la confirmation d’import : garantit un exercice **ouvert** couvrant
+/// À la confirmation d’import / saisie : garantit un exercice **ouvert** couvrant
 /// `entry_date`, en créant au besoin les exercices civils manquants depuis
 /// [`IMPORT_FY_FLOOR_YEAR`] (2024) jusqu’à l’année de la pièce — **sans**
-/// auto-clôture ni réouverture silencieuse. Un exercice `closed`/`closing`
-/// qui couvre la pièce doit d’abord être rouvert via [`reopen_fiscal_year`].
+/// auto-clôture. Un exercice `closed`/`closing` qui couvre la pièce est
+/// **rouvert** pour le rattrapage d’imports (refermer ensuite via Clôture).
 /// Si la pièce est antérieure à 2024, crée aussi cette année-là.
 ///
 /// Retourne l’id de l’exercice ouvert qui couvre la date.
@@ -198,10 +220,11 @@ pub fn ensure_open_fiscal_years_for_import(
     if let Some(fy) = open_fy_covering_date(conn, entry_date)? {
         return Ok(fy.id);
     }
-    // Message clair si un exercice clôturé couvre déjà la date.
+    // Rattrapage : rouvre l’exercice clôturé qui couvre déjà la date.
     if let Some(fy) = fy_overlapping_range(conn, entry_date, entry_date)? {
         if fy.status != "open" {
-            return Err(closed_fy_message(&fy).into());
+            let opened = reopen_fiscal_year(conn, fy.id)?;
+            return Ok(opened.id);
         }
     }
     let year = parse_entry_year(entry_date)?;
@@ -930,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn import_ensure_refuses_closed_overlapping_year() {
+    fn import_ensure_reopens_closed_overlapping_year() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("fy-closed.sascompta");
         create_demo_workspace(&path).unwrap();
@@ -942,16 +965,23 @@ mod tests {
             [],
         )
         .unwrap();
+        let closed_id: i64 = conn
+            .query_row(
+                "SELECT id FROM fiscal_year WHERE label = '2024'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
 
-        let err = ensure_open_fiscal_years_for_import(&conn, "2024-05-01").unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("clôturé"), "{msg}");
-        assert!(msg.contains("Clôture & FEC"), "{msg}");
-        assert!(msg.contains("2024"), "{msg}");
+        let fy_id = ensure_open_fiscal_years_for_import(&conn, "2024-05-01").unwrap();
+        assert_eq!(fy_id, closed_id);
+        let fy = fiscal_year_by_id(&conn, fy_id).unwrap();
+        assert_eq!(fy.status, "open");
+        assert_eq!(fy.label, "2024");
     }
 
     #[test]
-    fn import_ensure_refuses_closed_current_year_2026() {
+    fn import_ensure_reopens_closed_current_year_2026() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("fy-2026-closed.sascompta");
         create_demo_workspace(&path).unwrap();
@@ -965,10 +995,57 @@ mod tests {
         )
         .unwrap();
 
-        let err = ensure_open_fiscal_years_for_import(&conn, "2026-03-15").unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("clôturé"), "{msg}");
-        assert!(msg.contains("2026"), "{msg}");
+        let fy_id = ensure_open_fiscal_years_for_import(&conn, "2026-03-15").unwrap();
+        assert_eq!(fy_id, cur.id);
+        let fy = fiscal_year_by_id(&conn, fy_id).unwrap();
+        assert_eq!(fy.status, "open");
+        assert_eq!(fy.label, "2026");
+    }
+
+    #[test]
+    fn ensure_catchup_creates_and_opens_2024_to_2027() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fy-catchup.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        // 2026 seul au départ ; 2025 clos artificiellement.
+        conn.execute(
+            "INSERT INTO fiscal_year(label, start_date, end_date, status)
+             VALUES ('2025', '2025-01-01', '2025-12-31', 'closed')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE fiscal_year SET status = 'closed' WHERE label = '2026'",
+            [],
+        )
+        .unwrap();
+
+        let years = ensure_catchup_fiscal_years_open(&conn).unwrap();
+        assert_eq!(years.len(), 4);
+        for (i, y) in (CATCHUP_FY_FROM..=CATCHUP_FY_TO).enumerate() {
+            assert_eq!(years[i].label, y.to_string());
+            assert_eq!(years[i].status, "open");
+            assert_eq!(years[i].start_date, format!("{y}-01-01"));
+            assert_eq!(years[i].end_date, format!("{y}-12-31"));
+        }
+
+        // Idempotent
+        let again = ensure_catchup_fiscal_years_open(&conn).unwrap();
+        assert_eq!(again.len(), 4);
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM fiscal_year WHERE label IN ('2024','2025','2026','2027')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 4);
+
+        // 2026 factureable après catch-up
+        let fy2026 = ensure_open_fiscal_years_for_import(&conn, "2026-06-01").unwrap();
+        assert_eq!(fiscal_year_by_id(&conn, fy2026).unwrap().status, "open");
     }
 
     #[test]
@@ -992,18 +1069,13 @@ mod tests {
             )
             .unwrap();
 
-        assert!(ensure_open_fiscal_years_for_import(&conn, "2024-05-01").is_err());
-
-        let opened = reopen_fiscal_year(&conn, closed_id).unwrap();
-        assert_eq!(opened.status, "open");
-        assert_eq!(opened.label, "2024");
-
-        // Idempotent
-        let again = reopen_fiscal_year(&conn, closed_id).unwrap();
-        assert_eq!(again.status, "open");
-
+        // Import rouvre maintenant automatiquement ; HITL reste disponible.
         let fy_id = ensure_open_fiscal_years_for_import(&conn, "2024-05-01").unwrap();
         assert_eq!(fy_id, closed_id);
+        assert_eq!(fiscal_year_by_id(&conn, closed_id).unwrap().status, "open");
+
+        let again = reopen_fiscal_year(&conn, closed_id).unwrap();
+        assert_eq!(again.status, "open");
 
         // L’exercice courant (2026) reste ouvert et le plus récent.
         let cur = current_fiscal_year(&conn).unwrap();

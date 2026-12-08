@@ -239,9 +239,12 @@ export const api = {
 
   closingChecklist: () => invoke<ClosingChecklist>("closing_checklist"),
   closeFiscalYear: () => invoke<CloseYearResult>("close_fiscal_year"),
-  /** Rouvre un exercice clôturé (rattrapage d’imports) — HITL, pas d’auto. */
+  /** Rouvre un exercice clôturé (rattrapage d’imports) — HITL. */
   reopenFiscalYear: (fiscalYearId: number) =>
     invoke<FiscalYear>("reopen_fiscal_year", { fiscalYearId }),
+  /** Crée / rouvre les exercices civils 2024→2027 (rattrapage factures). */
+  ensureCatchupFiscalYears: () =>
+    invoke<FiscalYear[]>("ensure_catchup_fiscal_years"),
   listFiscalYears: () => invoke<FiscalYear[]>("list_fiscal_years"),
   exportFecDraft: (filter: LedgerFilter, path: string) =>
     invoke<void>("export_fec_draft", { filter, path }),

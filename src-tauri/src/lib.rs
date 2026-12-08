@@ -86,6 +86,7 @@ pub fn run() {
             commands::closing_checklist,
             commands::close_fiscal_year,
             commands::reopen_fiscal_year,
+            commands::ensure_catchup_fiscal_years,
             commands::list_fiscal_years,
             commands::export_fec_draft,
             commands::export_publication_zip,
