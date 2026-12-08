@@ -176,7 +176,9 @@ export default function App() {
         <BankScreen organization={workspace.organization} />
       )}
       {nav === "grand-livre" && <LedgerScreen />}
-      {nav === "tva" && <TaxScreen />}
+      {nav === "tva" && (
+        <TaxScreen organization={workspace.organization} />
+      )}
       {nav === "immos" && <AssetsScreen />}
       {nav === "etats" && <StatementsScreen />}
       {nav === "cloture" && workspace && (

@@ -294,6 +294,20 @@ pub fn update_third_party(
     if name.len() < 2 {
         return Err("Indiquez la raison sociale ou le nom (au moins 2 caractères)".into());
     }
+    let existing = conn.query_row(
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
+         FROM third_party WHERE id = ?1",
+        params![id],
+        map_third_party_row,
+    )
+    .map_err(|_| "Tiers introuvable".to_string())?;
+    if existing.kind == "customer" {
+        if let Ok(org) = crate::db::load_organization(conn) {
+            if party_matches_organization(&org, Some(name), input.siret.as_deref()) {
+                return Err(SELF_AS_CUSTOMER_ERR.into());
+            }
+        }
+    }
     let iban = normalize_party_iban(input.iban.as_deref());
     let bic = normalize_party_bic(input.bic.as_deref());
     let n = conn.execute(

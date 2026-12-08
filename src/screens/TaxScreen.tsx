@@ -22,9 +22,11 @@ import {
   loadPrepareContext,
 } from "../lib/prepareContext";
 import { isTauriRuntime } from "../lib/updater";
+import { excludeWorkspaceSelfCustomers } from "../modules/tax/thirdParty";
 import type {
   AuxBalanceReport,
   DeclarationDossier,
+  Organization,
   OrganismSendJournalEntry,
   ThirdParty,
   TvaEdiProfile,
@@ -68,7 +70,11 @@ function defaultYearRange(): { from: string; to: string } {
   return { from: `${y}-01-01`, to: `${y}-12-31` };
 }
 
-export function TaxScreen() {
+export function TaxScreen({
+  organization = null,
+}: {
+  organization?: Organization | null;
+}) {
   const prepared = loadPrepareContext("ca3");
   const defaults = defaultYearRange();
   const [tab, setTab] = useState<Tab>("ca3");
@@ -130,7 +136,7 @@ export function TaxScreen() {
       setVat(v);
       setAux(a);
       setCodes(c);
-      setTiers(t);
+      setTiers(excludeWorkspaceSelfCustomers(t, organization));
       await refreshConnector();
     } catch (e) {
       setError(String(e));
@@ -893,6 +899,7 @@ export function TaxScreen() {
             defaultKind="customer"
             allowAnyKind
             editing={editingTier}
+            organization={organization}
           />
         </>
       )}
