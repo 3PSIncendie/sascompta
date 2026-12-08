@@ -521,7 +521,9 @@ export function matchHectorEndPhrase(transcript: string): boolean {
     /^(?:stop|arrete|arrete toi|stoppe)(?:\s+(?:hector|la conversation|s il te plait|svp|tout))?$/,
     /^(?:fin(?:\s+de\s+(?:la\s+)?conversation)?)$/,
     /^(?:on\s+(?:arrete|s arrete|sen va|en reste la))(?:\s+hector)?$/,
-    /^(?:merci)(?:\s+hector)?(?:\s+(?:cest|c est)\s+(?:tout|termine|fini))?$/,
+    // « merci » seul est trop fréquent en dialogue — exige un marqueur de fin.
+    /^(?:merci)(?:\s+hector)?\s+(?:cest|c est)\s+(?:tout|termine|fini)$/,
+    /^(?:merci)\s+hector$/,
     /^(?:cest|c est)\s+tout(?:\s+hector)?$/,
   ];
   return endPatterns.some((re) => re.test(norm));
