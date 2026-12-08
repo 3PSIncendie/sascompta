@@ -132,6 +132,9 @@ describe("brain helpers", () => {
     expect(matchHectorEndPhrase("au revoir Hector")).toBe(true);
     expect(matchHectorEndPhrase("stop")).toBe(true);
     expect(matchHectorEndPhrase("c'est tout")).toBe(true);
+    expect(matchHectorEndPhrase("merci Hector")).toBe(true);
+    expect(matchHectorEndPhrase("merci c'est tout")).toBe(true);
+    expect(matchHectorEndPhrase("merci")).toBe(false);
     expect(matchHectorEndPhrase("j'ai terminé la facture")).toBe(false);
     expect(matchHectorEndPhrase("facture terminée hier")).toBe(false);
     expect(matchHectorEndPhrase("ouvre les imports")).toBe(false);

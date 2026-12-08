@@ -55,6 +55,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   const messagesRef = useRef<HTMLUListElement | null>(null);
   const stickToBottomRef = useRef(true);
   const listenStopRef = useRef<(() => void) | null>(null);
+  /** Bumps on stop/end so stale Web Speech onEnd/onFinal cannot clobber a new session. */
+  const listenGenRef = useRef(0);
   const busyRef = useRef(false);
   const ttsOnRef = useRef(false);
   const ttsOkRef = useRef(false);
@@ -63,9 +65,15 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
 
   const sttOk = speechRecognitionAvailable();
   const ttsOk = speechSynthesisAvailable();
-  busyRef.current = busy;
+  // busyRef is updated synchronously in setBusyState — do not mirror `busy` here
+  // (async setState would leave busyRef=true after send and kill the free-conversation loop).
   ttsOnRef.current = ttsOn;
   ttsOkRef.current = ttsOk;
+
+  function setBusyState(next: boolean) {
+    busyRef.current = next;
+    setBusy(next);
+  }
 
   function clearError() {
     setError(null);
@@ -191,6 +199,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   function endConversation(statusMsg?: string | null) {
     conversationRef.current = false;
     setConversationActive(false);
+    listenGenRef.current += 1;
     listenStopRef.current?.();
     listenStopRef.current = null;
     setListening(false);
@@ -210,15 +219,16 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
       }
       await speakFrench(reply);
     }
+    // Always re-enter listen after a voice turn while free conversation is on.
+    // Do not gate on busyRef here: send() already cleared it synchronously.
     if (!conversationRef.current || mode !== "voice") return;
-    if (busyRef.current) return;
     beginListenRef.current();
   }
 
   async function send(text: string, mode: "text" | "voice") {
     const content = text.trim();
     if (!content || busyRef.current) return;
-    setBusy(true);
+    setBusyState(true);
     setError(null);
     if (!(conversationRef.current && mode === "voice")) {
       setStatus(null);
@@ -308,7 +318,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     } catch (e) {
       setError(formatClaudeUxError(e));
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
     if (assistantText) {
       await maybeSpeakAndContinue(assistantText, mode);
@@ -316,13 +326,6 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
       // Erreur réseau / vide : on réécoute quand même en conversation libre.
       beginListenRef.current();
     }
-  }
-
-  function stopListen() {
-    listenStopRef.current?.();
-    listenStopRef.current = null;
-    setListening(false);
-    notifyHectorCommandListen(false);
   }
 
   function beginListen(seedPartial?: string) {
@@ -334,7 +337,10 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     }
     if (busyRef.current) return;
     stopSpeaking();
-    stopListen();
+    // Stop previous recognition without bumping gen twice — assign a fresh gen below.
+    listenStopRef.current?.();
+    listenStopRef.current = null;
+    const gen = ++listenGenRef.current;
     conversationRef.current = true;
     setConversationActive(true);
     setError(null);
@@ -345,28 +351,36 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     notifyHectorCommandListen(true);
     const handle = startSpeechRecognition({
       onPartial: (t) => {
+        if (gen !== listenGenRef.current) return;
         stickToBottomRef.current = true;
         setPartial(t);
       },
       onFinal: (t) => {
+        if (gen !== listenGenRef.current) return;
         listenStopRef.current = null;
         setListening(false);
-        notifyHectorCommandListen(false);
         setPartial("");
         if (matchHectorEndPhrase(t)) {
           endConversation("Conversation terminée.");
           return;
         }
+        // Keep wake paused during think/speak; beginListen re-asserts mic after.
+        notifyHectorCommandListen(true);
         void send(t, "voice");
       },
       onError: (msg) => {
+        if (gen !== listenGenRef.current) return;
         listenStopRef.current = null;
         setListening(false);
         notifyHectorCommandListen(false);
         // En conversation libre, une erreur micro ponctuelle n’arrête pas tout.
         if (conversationRef.current && /no-speech|aborted/i.test(msg)) {
           window.setTimeout(() => {
-            if (conversationRef.current && !busyRef.current) {
+            if (
+              gen === listenGenRef.current &&
+              conversationRef.current &&
+              !busyRef.current
+            ) {
               beginListenRef.current();
             }
           }, 350);
@@ -376,9 +390,22 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         setError(msg);
       },
       onEnd: () => {
+        if (gen !== listenGenRef.current) return;
         listenStopRef.current = null;
         setListening(false);
         notifyHectorCommandListen(false);
+        // Web Speech sometimes ends the session (restart race). Keep free loop alive.
+        if (conversationRef.current && !busyRef.current) {
+          window.setTimeout(() => {
+            if (
+              gen === listenGenRef.current &&
+              conversationRef.current &&
+              !busyRef.current
+            ) {
+              beginListenRef.current();
+            }
+          }, 350);
+        }
       },
     });
     if (handle) {
@@ -411,7 +438,16 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           endConversation("Conversation terminée.");
           return;
         }
-        void send(remainder, "voice");
+        // Keep wake paused while we think/speak (HectorWakeListener paused on wake
+        // and only resumes on COMMAND_LISTEN_END — mark command listen during the turn).
+        notifyHectorCommandListen(true);
+        void send(remainder, "voice").finally(() => {
+          // send → maybeSpeakAndContinue → beginListen will re-assert listen;
+          // if send bailed early, release wake pause so hotword recovers.
+          if (!conversationRef.current) {
+            notifyHectorCommandListen(false);
+          }
+        });
       } else {
         beginListen();
       }
@@ -430,8 +466,8 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
   }, []);
 
   async function clearHistory() {
-    if (busy) return;
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusyState(true);
     setError(null);
     try {
       if (!(PREVIEW || !isTauriRuntime())) {
@@ -443,13 +479,13 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     } catch (e) {
       setError(formatClaudeUxError(e));
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function recheckImports() {
-    if (busy) return;
-    setBusy(true);
+    if (busyRef.current) return;
+    setBusyState(true);
     setError(null);
     setStatus(null);
     try {
@@ -475,7 +511,7 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     } catch (e) {
       setError(formatClaudeUxError(e));
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
