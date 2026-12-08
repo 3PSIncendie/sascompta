@@ -26,6 +26,7 @@ import {
 } from "../modules/billing/orders";
 import { previewNumber } from "../modules/billing/sequences";
 import { defaultBillingVatModeForOrg } from "../modules/billing/quotes";
+import { excludeWorkspaceSelfCustomers } from "../modules/tax/thirdParty";
 import type {
   BillingVatMode,
   CustomerOrder,
@@ -137,7 +138,11 @@ export function OrdersScreen({
         api.listVatCodes(),
       ]);
       setOrders(list);
-      setCustomers(tiers.filter((t) => t.kind === "customer" && t.active));
+      setCustomers(
+        excludeWorkspaceSelfCustomers(tiers, organization).filter(
+          (t) => t.kind === "customer" && t.active,
+        ),
+      );
       setVatCodes(codes.filter((c) => c.active));
     } catch (e) {
       setError(String(e));

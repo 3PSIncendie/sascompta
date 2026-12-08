@@ -27,6 +27,7 @@ import {
   type DraftLine,
 } from "../modules/billing/quotes";
 import { previewNumber } from "../modules/billing/sequences";
+import { excludeWorkspaceSelfCustomers } from "../modules/tax/thirdParty";
 import type {
   BillingVatMode,
   NavId,
@@ -165,7 +166,11 @@ export function QuotesScreen({
         api.listVatCodes(),
       ]);
       setQuotes(q);
-      setCustomers(tiers.filter((t) => t.kind === "customer" && t.active));
+      setCustomers(
+        excludeWorkspaceSelfCustomers(tiers, organization).filter(
+          (t) => t.kind === "customer" && t.active,
+        ),
+      );
       setVatCodes(codes.filter((c) => c.active));
     } catch (e) {
       setError(String(e));

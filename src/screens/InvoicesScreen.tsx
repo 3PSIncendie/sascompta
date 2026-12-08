@@ -56,6 +56,7 @@ import {
   PAYMENT_METHODS,
 } from "../modules/billing/payments";
 import { LabelWithHelp } from "../components/FieldHelp";
+import { excludeWorkspaceSelfCustomers } from "../modules/tax/thirdParty";
 import type {
   BillingVatMode,
   FiscalYear,
@@ -239,7 +240,11 @@ export function InvoicesScreen({
       );
       setFiscalYears(sorted.length ? sorted : [fiscalYear]);
       setInvoices(inv);
-      setCustomers(tiers.filter((t) => t.kind === "customer" && t.active));
+      setCustomers(
+        excludeWorkspaceSelfCustomers(tiers, organization).filter(
+          (t) => t.kind === "customer" && t.active,
+        ),
+      );
       setVatCodes(codes.filter((c) => c.active));
     } catch (e) {
       setError(String(e));

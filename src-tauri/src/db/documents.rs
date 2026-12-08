@@ -1750,62 +1750,119 @@ fn siret_like_positions(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+fn org_name_matches_line(org_name: &str, line: &str) -> bool {
+    let a = tax::normalize_party_name(org_name);
+    let b = tax::normalize_party_name(line);
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    a == b || b.starts_with(&a) || a.starts_with(&b)
+}
+
+fn org_digits_match(org_siret: Option<&str>, digits: &str) -> bool {
+    let Some(siret) = org_siret else {
+        return false;
+    };
+    let dig = normalize_digits(siret);
+    if dig.len() < 9 || digits.len() < 9 {
+        return false;
+    }
+    digits.starts_with(&dig[..9.min(dig.len())]) || dig.starts_with(&digits[..9.min(digits.len())])
+}
+
+/// Première ligne « identité société » (hors bruit facture / dates / totaux).
+fn first_company_identity_line(text: &str) -> Option<String> {
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let lower = line.to_lowercase();
+        if is_party_noise_line(&lower) {
+            continue;
+        }
+        if looks_like_address_line(line) {
+            continue;
+        }
+        if siret_in_line(line).is_some() && !looks_like_company_name_line(line) {
+            continue;
+        }
+        if looks_like_company_name_line(line) {
+            return Some(line.to_string());
+        }
+    }
+    None
+}
+
 fn org_appears_as_issuer(text: &str, org: &OrgClassifyHint<'_>) -> bool {
     // Destinataire / acheteur ≠ émetteur (mono-SAS : on n’est pas les deux).
     if org_appears_as_buyer(text, org) {
         return false;
     }
-    let lower = text.to_lowercase();
-    let name = org.name.trim().to_lowercase();
-    let mut name_hit = false;
-    if name.len() >= 3 {
-        if let Some(pos) = lower.find(&name) {
-            // Nom société dans la première moitié → souvent en-tête émetteur
-            name_hit = pos < lower.len() / 2;
-        }
-    }
-    if let Some(siret) = org.siret {
-        let dig = normalize_digits(siret);
-        if dig.len() >= 9 {
-            let runs = siret_like_positions(text);
-            if let Some((pos, _)) = runs.iter().find(|(_, d)| d.starts_with(&dig) || dig.starts_with(d))
-            {
-                // Org = premier SIRET/SIREN du document → émetteur
-                if runs.first().map(|(p, _)| p) == Some(pos) {
-                    return true;
-                }
-                // Sinon, SIRET org encore dans la première moitié du texte
-                if *pos < text.len() / 2 {
-                    return true;
-                }
+
+    let first_company = first_company_identity_line(text);
+    let first_is_other = first_company
+        .as_ref()
+        .map(|line| !org_name_matches_line(org.name, line))
+        .unwrap_or(false);
+
+    // Signal fort : 1er SIRET/SIREN du document = société workspace → émetteur,
+    // sauf si l’en-tête nomme clairement un autre tiers (notre SIRET = bloc acheteur).
+    let runs = siret_like_positions(text);
+    if let Some((_, first_digits)) = runs.first() {
+        if org_digits_match(org.siret, first_digits) {
+            if first_is_other {
+                return false;
             }
+            return true;
         }
     }
-    name_hit
+
+    // Signal fort : 1re identité société = Ma SAS (nom normalisé, ex. « 3PSI » / « 3PSI SAS »).
+    if let Some(ref line) = first_company {
+        if org_name_matches_line(org.name, line) {
+            return true;
+        }
+    }
+
+    // Pas de heuristique « nom/SIRET quelque part dans la 1re moitié » :
+    // trop de factures fournisseurs mettent le destinataire (nous) en haut → faux VTE.
+    false
 }
 
 fn org_appears_as_buyer(text: &str, org: &OrgClassifyHint<'_>) -> bool {
     let lower = text.to_lowercase();
-    let name = org.name.trim().to_lowercase();
-    for marker in [
-        "facturé à",
-        "facture a",
-        "client :",
-        "client:",
-        "destinataire",
-        "à l'attention",
-        "a l'attention",
-        "livré à",
-        "livre a",
-    ] {
+    let org_norm = tax::normalize_party_name(org.name);
+    for marker in BUYER_MARKERS {
         if let Some(idx) = lower.find(marker) {
             let window: String = lower.chars().skip(idx).take(160).collect();
-            if name.len() >= 3 && window.contains(&name) {
+            let window_norm = tax::normalize_party_name(&window);
+            if org_norm.len() >= 2
+                && (window_norm.contains(&org_norm) || window.contains(&org.name.trim().to_lowercase()))
+            {
                 return true;
             }
             if let Some(siret) = org.siret {
                 let dig = normalize_digits(siret);
                 if dig.len() >= 9 && normalize_digits(&window).contains(&dig) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Sans marqueur : 1re société ≠ nous, mais notre nom/SIRET apparaît plus bas → acheteur.
+    if let Some(first) = first_company_identity_line(text) {
+        if !org_name_matches_line(org.name, &first) {
+            let runs = siret_like_positions(text);
+            if let Some((_, first_digits)) = runs.first() {
+                if !org_digits_match(org.siret, first_digits)
+                    && runs
+                        .iter()
+                        .skip(1)
+                        .any(|(_, d)| org_digits_match(org.siret, d))
+                {
+                    return true;
+                }
+            }
+            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if org_name_matches_line(org.name, line) {
                     return true;
                 }
             }
@@ -4172,6 +4229,72 @@ Merci de votre confiance
         let (t, c) = classify_document_with_org(text, Some(org));
         assert_eq!(t, "customer_invoice", "confidence {c}");
         assert!(c >= 0.45, "confidence {c}");
+        assert_eq!(default_journal_for(&t), "VTE");
+    }
+
+    #[test]
+    fn classify_supplier_with_org_as_buyer_block_not_vte() {
+        // Facture fournisseur : notre nom/SIRET en bloc destinataire (sans « Facturé à »)
+        // ne doit PAS basculer en VTE (ancienne heuristique « 1re moitié »).
+        let text = r#"
+FOURNITURES DELTA SAS
+12 rue de l'Industrie
+SIRET 12345678900012
+
+FACTURE N° FA-2026-0042
+Date : 15/03/2026
+
+3PSI
+60 rue François 1er
+75008 Paris
+93362796000018
+
+Total HT                  100,00
+TVA 20 %                   20,00
+Total TTC                 120,00
+Net à payer               120,00 €
+"#;
+        let org = OrgClassifyHint {
+            name: "3PSI SAS",
+            siret: Some("93362796000018"),
+        };
+        let (t, c) = classify_document_with_org(text, Some(org));
+        assert_eq!(t, "supplier_invoice", "confidence {c}");
+        assert_eq!(default_journal_for(&t), "ACH");
+    }
+
+    #[test]
+    fn classify_vte_when_org_name_normalized_matches_issuer() {
+        // Org stockée « 3PSI SAS », PDF émetteur « 3PSI » → toujours VTE.
+        let text = r#"
+3PSI
+60 rue François 1er
+75008 Paris
+93362796000018
+FACTURE N° F-9
+Client : BETA SAS
+Total HT 100,00
+TVA 20 % 20,00
+Total TTC 120,00
+"#;
+        let org = OrgClassifyHint {
+            name: "3PSI SAS",
+            siret: Some("93362796000018"),
+        };
+        let (t, c) = classify_document_with_org(text, Some(org));
+        assert_eq!(t, "customer_invoice", "confidence {c}");
+        assert_eq!(default_journal_for(&t), "VTE");
+    }
+
+    #[test]
+    fn classify_fixture_3psi_outbound_as_vte() {
+        let text = include_str!("fixtures/import_ocr/2611-F-2026-1132-3PSI.txt");
+        let org = OrgClassifyHint {
+            name: "3PSI",
+            siret: Some("93362796000018"),
+        };
+        let (t, c) = classify_document_with_org(text, Some(org));
+        assert_eq!(t, "customer_invoice", "confidence {c}");
         assert_eq!(default_journal_for(&t), "VTE");
     }
 

@@ -28,7 +28,10 @@ import { FRAIS_SETTLEMENT_OPTIONS } from "../lib/guidedEntry";
 import { formatEuros, parseEurosToCents } from "../lib/money";
 import { isTauriRuntime } from "../lib/updater";
 import type { NavId, Organization, ThirdParty, VatCode } from "../lib/types";
-import { partyMatchesOrganization } from "../modules/tax/thirdParty";
+import {
+  excludeWorkspaceSelfCustomers,
+  partyMatchesOrganization,
+} from "../modules/tax/thirdParty";
 
 const PREVIEW =
   typeof window !== "undefined" &&
@@ -308,9 +311,10 @@ export function DocumentImportScreen({ onNavigate }: Props) {
       form.counterpartAccount.startsWith("401"));
 
   const filteredTiers = useMemo(() => {
-    if (!form || partyKind === "none") return tiers;
-    return tiers.filter((t) => t.kind === partyKind);
-  }, [tiers, form, partyKind]);
+    const withoutSelf = excludeWorkspaceSelfCustomers(tiers, organization);
+    if (!form || partyKind === "none") return withoutSelf;
+    return withoutSelf.filter((t) => t.kind === partyKind);
+  }, [tiers, form, partyKind, organization]);
 
   const vatModeOptions = useMemo(() => {
     if (!form)
