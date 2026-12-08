@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildInvoiceCreateInput,
+  canEditImportedInvoice,
   canEditInvoicePieceDate,
   canUnvalidateInvoice,
   defaultAccountForKind,
@@ -11,6 +12,7 @@ import {
   invoiceVisibleForExercice,
   isImportedInvoice,
   kindLabel,
+  needsImportedInvoiceLedgerConfirm,
   previewInvoices,
   statusLabel,
 } from "./invoices";
@@ -45,26 +47,46 @@ describe("billing invoices helpers", () => {
     expect(isImportedInvoice({ source: "native" })).toBe(false);
     expect(previewInvoices().some((i) => i.source === "import")).toBe(true);
     expect(
-      canEditInvoicePieceDate({
+      canEditImportedInvoice({
         source: "import",
         documentImportId: 12,
         status: "issued",
       }),
     ).toBe(true);
     expect(
+      canEditImportedInvoice({
+        source: "import",
+        documentImportId: 20,
+        status: "paid",
+      }),
+    ).toBe(true);
+    expect(
       canEditInvoicePieceDate({
+        source: "import",
+        documentImportId: 12,
+        status: "partially_paid",
+      }),
+    ).toBe(true);
+    expect(
+      canEditImportedInvoice({
         source: "native",
         documentImportId: null,
         status: "draft",
       }),
     ).toBe(false);
     expect(
-      canEditInvoicePieceDate({
+      canEditImportedInvoice({
         source: "import",
         documentImportId: 1,
         status: "cancelled",
       }),
     ).toBe(false);
+    expect(
+      needsImportedInvoiceLedgerConfirm(
+        "HITL_RESYNC_VTE_REQUIS : écriture VTE postée",
+      ),
+    ).toBe(true);
+    expect(needsImportedInvoiceLedgerConfirm("autre erreur")).toBe(false);
   });
 
   it("compte 4191 pour acompte", () => {
