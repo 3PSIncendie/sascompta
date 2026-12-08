@@ -172,17 +172,20 @@ pub fn update_draft(conn: &Connection, id: i64, input: &CreateEntryInput) -> DbR
         return Err("Écriture validée non modifiable".into());
     }
     assert_balanced(&input.lines)?;
-    // La date doit rester dans un exercice ouvert (crée / rouvre si besoin).
+    // Date d’émission / pièce → exercice couvrant (civil préféré), jamais l’ancien FY figé.
     super::closing::ensure_open_fiscal_years_for_import(conn, &input.entry_date)?;
-    let _ = open_fy_id_for_entry_date(conn, &input.entry_date)?;
+    let fy_id = open_fy_id_for_entry_date(conn, &input.entry_date)?;
     let journal_id = journal_id_by_code(conn, &input.journal_code)?;
     conn.execute(
-        "UPDATE entry SET journal_id = ?1, entry_date = ?2, piece_ref = ?3, label = ?4 WHERE id = ?5",
+        "UPDATE entry SET journal_id = ?1, entry_date = ?2, piece_ref = ?3, label = ?4,
+            fiscal_year_id = ?5
+         WHERE id = ?6",
         params![
             journal_id,
             input.entry_date,
             input.piece_ref,
             input.label,
+            fy_id,
             id
         ],
     )?;
@@ -713,5 +716,50 @@ mod tests {
         let fy = crate::db::closing::fiscal_year_by_id(&conn, entry.fiscal_year_id).unwrap();
         assert_eq!(fy.label, "2025");
         assert_eq!(fy.status, "open");
+    }
+
+    #[test]
+    fn update_draft_moves_fiscal_year_with_emission_date() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fy-update-draft.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let draft = create_draft(
+            &conn,
+            &CreateEntryInput {
+                journal_code: "OD".into(),
+                entry_date: "2026-05-01".into(),
+                piece_ref: "OD-MOVE".into(),
+                label: "Avant".into(),
+                lines: vec![
+                    line("627", 1000, 0, None, None),
+                    line("512", 0, 1000, None, None),
+                ],
+            },
+        )
+        .unwrap();
+        let fy_2026 = draft.fiscal_year_id;
+
+        let updated = update_draft(
+            &conn,
+            draft.id,
+            &CreateEntryInput {
+                journal_code: "OD".into(),
+                entry_date: "2025-06-15".into(),
+                piece_ref: "OD-MOVE".into(),
+                label: "Après émission 2025".into(),
+                lines: vec![
+                    line("627", 1000, 0, None, None),
+                    line("512", 0, 1000, None, None),
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.entry_date, "2025-06-15");
+        assert_ne!(updated.fiscal_year_id, fy_2026);
+        let fy = crate::db::closing::fiscal_year_by_id(&conn, updated.fiscal_year_id).unwrap();
+        assert_eq!(fy.start_date, "2025-01-01");
+        assert_eq!(fy.end_date, "2025-12-31");
     }
 }
