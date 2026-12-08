@@ -694,7 +694,8 @@ export function TaxScreen() {
         <>
           <div className="summary-strip">
             <span>
-              Collectée <strong>{formatEuros(vat.collectedCents)}</strong>
+              Collectée (44571){" "}
+              <strong>{formatEuros(vat.collectedCents)}</strong>
             </span>
             <span>
               Déductible <strong>{formatEuros(vat.deductibleCents)}</strong>

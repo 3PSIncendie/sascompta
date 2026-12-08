@@ -419,11 +419,11 @@ export function applyDocTypeDefaults(form: ReviewFormState, docType: string): Re
             : form.vatMode;
   const vatCode =
     saleDoc
-      ? vatMode === "sans" || vatMode === "autoliquidation_chantier"
-        ? vatMode === "sans"
-          ? "TEX"
-          : form.vatCode || "T20C"
-        : "T20C"
+      ? vatMode === "sans"
+        ? "TEX"
+        : vatMode === "autoliquidation_chantier"
+          ? "T20R"
+          : "T20C"
       : docType === "bank_statement"
         ? "TEX"
         : vatMode === "autoliquidation_sous_traitance"

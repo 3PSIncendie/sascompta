@@ -427,8 +427,12 @@ export function DocumentImportScreen({ onNavigate }: Props) {
       return;
     }
     const vatParsed = parseEurosToCents(form.vatStr);
+    // Toujours envoyer un montant explicite en mode classique (y compris 0) :
+    // `null` ferait recalculer 20 % côté Rust et créerait à tort un 44571.
     const vatCents =
-      form.vatMode === "normale" && vatParsed > 0 ? vatParsed : null;
+      form.vatMode === "normale"
+        ? Math.max(0, Number.isFinite(vatParsed) ? vatParsed : 0)
+        : null;
     setBusy(true);
     setError(null);
     try {
@@ -858,7 +862,8 @@ export function DocumentImportScreen({ onNavigate }: Props) {
                                     ? form.htAccount || "625"
                                     : form.htAccount || "606",
                             vatCode:
-                              vatMode === "autoliquidation_sous_traitance"
+                              vatMode === "autoliquidation_sous_traitance" ||
+                              vatMode === "autoliquidation_chantier"
                                 ? "T20R"
                                 : vatMode === "sans"
                                   ? "TEX"

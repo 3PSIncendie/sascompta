@@ -2884,10 +2884,26 @@ pub fn build_invoice_entry_draft(conn: &Connection, invoice_id: i64) -> DbResult
     Ok(entry)
 }
 
+fn is_reverse_vat_code(code: &str) -> bool {
+    let c = code.trim();
+    c.ends_with('R') || matches!(c, "T20R" | "T10R" | "T55R")
+}
+
 fn build_vte_lines_from_invoice(inv: &Invoice) -> DbResult<Vec<EntryLineInput>> {
     let reverse = inv.kind == "credit_note";
     let mut lines = Vec::new();
     let mut ht_sum = 0i64;
+    let header_reverse = inv
+        .vat_code
+        .as_deref()
+        .map(is_reverse_vat_code)
+        .unwrap_or(false);
+    let lines_reverse = inv
+        .lines
+        .iter()
+        .any(|l| l.vat_code.as_deref().map(is_reverse_vat_code).unwrap_or(false));
+    // Autoliquidation chantier / sans / code reverse : jamais de 44571 (TVA collectée).
+    let post_collected_vat = inv.vat_mode == "normale" && !header_reverse && !lines_reverse;
     for l in &inv.lines {
         ht_sum += l.ht_cents;
         let account = if inv.kind == "deposit" && l.account_number.starts_with('7') {
@@ -2913,11 +2929,12 @@ fn build_vte_lines_from_invoice(inv: &Invoice) -> DbResult<Vec<EntryLineInput>> 
         });
     }
     let vat = inv.vat_cents;
-    let ttc = match inv.vat_mode.as_str() {
-        "normale" => ht_sum + vat,
-        _ => ht_sum, // sans / autoliquidation chantier
+    let ttc = if post_collected_vat {
+        ht_sum + vat
+    } else {
+        ht_sum // sans / autoliquidation chantier
     };
-    if inv.vat_mode == "normale" && vat > 0 {
+    if post_collected_vat && vat > 0 {
         let (debit, credit) = if reverse { (vat, 0) } else { (0, vat) };
         lines.push(EntryLineInput {
             account_number: "44571".into(),
@@ -5144,6 +5161,60 @@ mod tests {
         let conn = open_connection(&path).unwrap();
         let q = list_quotes(&conn).unwrap().into_iter().next().unwrap();
         assert!(delete_quote(&conn, q.id).is_err());
+    }
+
+    #[test]
+    fn issue_autoliquidation_chantier_draft_has_no_44571() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("auto-vte.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        let client_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C001' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let draft = create_invoice(
+            &conn,
+            &CreateInvoiceInput {
+                kind: "standard".into(),
+                third_party_id: client_id,
+                quote_id: None,
+                parent_invoice_id: None,
+                issue_date: "2026-08-01".into(),
+                due_date: None,
+                service_date: None,
+                vat_mode: "autoliquidation_chantier".into(),
+                notes: None,
+                legal_mentions: None,
+                purchase_order_number: None,
+                lines: vec![InvoiceLineInput {
+                    label: "Travaux chantier".into(),
+                    description: None,
+                    quantity_milli: 1000,
+                    unit: "u".into(),
+                    unit_price_cents: 50_000,
+                    ht_cents: 50_000,
+                    vat_rate_bp: 2000,
+                    vat_code: Some("T20R".into()),
+                    account_number: "706".into(),
+                    analytic_code: None,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(draft.vat_cents, 0);
+        let issued = issue_invoice(&conn, draft.id).unwrap();
+        let entry = ledger::get_entry(&conn, issued.entry_id.unwrap()).unwrap();
+        assert_eq!(entry.status, "draft");
+        assert!(!entry.lines.iter().any(|l| l.account_number.starts_with("44571")));
+        assert!(!entry.lines.iter().any(|l| l.account_number.starts_with("4452")));
+        let d: i64 = entry.lines.iter().map(|l| l.debit_cents).sum();
+        let c: i64 = entry.lines.iter().map(|l| l.credit_cents).sum();
+        assert_eq!(d, c);
+        assert_eq!(d, 50_000);
     }
 
     #[test]

@@ -209,7 +209,7 @@ describe("documentImport registry", () => {
         ttcCents: 150_000,
         rateBp: 0,
         vatMode: "autoliquidation_chantier",
-        vatCode: "T20C",
+        vatCode: "T20R",
         htAccount: "706",
         counterpartAccount: "411",
         journalCode: "VTE",
@@ -217,20 +217,23 @@ describe("documentImport registry", () => {
       },
       confidence: 0.85,
     };
-    const form = formFromImport(fixture);
+    const form = applyDocTypeDefaults(formFromImport(fixture), "customer_invoice");
     expect(form.docType).toBe("customer_invoice");
     expect(form.journalCode).toBe("VTE");
     expect(form.htStr).toBe("1500,00");
     expect(form.vatStr).toBe("0,00");
     expect(form.vatMode).toBe("autoliquidation_chantier");
+    expect(form.vatCode).toBe("T20R");
     const lines = buildProposedLines(form);
     const d = lines.reduce((s, l) => s + l.debitCents, 0);
     const c = lines.reduce((s, l) => s + l.creditCents, 0);
     expect(d).toBe(c);
     expect(d).toBe(150_000);
     expect(lines.some((l) => l.accountNumber === "44571")).toBe(false);
+    expect(lines.some((l) => l.accountNumber === "4452")).toBe(false);
     expect(lines.some((l) => l.accountNumber === "411")).toBe(true);
     expect(lines.some((l) => l.accountNumber === "706")).toBe(true);
+    expect(lines.find((l) => l.accountNumber === "706")?.vatCode).toBe("T20R");
   });
 
   it("builds OD ticket lines with caisse counterpart", () => {
