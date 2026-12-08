@@ -135,12 +135,44 @@ fn parse_entry_year(entry_date: &str) -> DbResult<i32> {
 }
 
 /// Exercice ouvert dont la plage couvre `entry_date`, s’il existe.
+///
+/// Si plusieurs exercices ouverts couvrent la date (ex. décalé + civil), on
+/// préfère l’**année civile** de la date d’émission (`YYYY-01-01` → `YYYY-12-31`),
+/// jamais un exercice « courant » plus récent qui chevauche seulement.
 pub fn open_fy_covering_date(conn: &Connection, entry_date: &str) -> DbResult<Option<FiscalYear>> {
+    let year = match parse_entry_year(entry_date) {
+        Ok(y) => y,
+        Err(_) => {
+            return conn
+                .query_row(
+                    "SELECT id, label, start_date, end_date, status FROM fiscal_year
+                     WHERE status = 'open' AND start_date <= ?1 AND end_date >= ?1
+                     ORDER BY start_date DESC, id DESC LIMIT 1",
+                    params![entry_date],
+                    |r| {
+                        Ok(FiscalYear {
+                            id: r.get(0)?,
+                            label: r.get(1)?,
+                            start_date: r.get(2)?,
+                            end_date: r.get(3)?,
+                            status: r.get(4)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|e| e.into());
+        }
+    };
+    let civil_start = format!("{year}-01-01");
+    let civil_end = format!("{year}-12-31");
     conn.query_row(
         "SELECT id, label, start_date, end_date, status FROM fiscal_year
          WHERE status = 'open' AND start_date <= ?1 AND end_date >= ?1
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        params![entry_date],
+         ORDER BY
+           CASE WHEN start_date = ?2 AND end_date = ?3 THEN 0 ELSE 1 END,
+           start_date DESC, id DESC
+         LIMIT 1",
+        params![entry_date, civil_start, civil_end],
         |r| {
             Ok(FiscalYear {
                 id: r.get(0)?,
@@ -228,46 +260,46 @@ fn ensure_calendar_year_for_import(
 }
 
 /// À la confirmation d’import / saisie : garantit un exercice **ouvert** couvrant
-/// `entry_date`, en créant au besoin les exercices civils manquants depuis
-/// [`IMPORT_FY_FLOOR_YEAR`] (2024) jusqu’à l’année de la pièce — **sans**
-/// auto-clôture. Un exercice `closed`/`closing` qui couvre la pièce est
-/// **rouvert** pour le rattrapage d’imports (refermer ensuite via Clôture).
-/// Si la pièce est antérieure à 2024, crée aussi cette année-là.
+/// `entry_date` (= date d’émission / pièce), en créant au besoin les exercices
+/// civils manquants depuis [`IMPORT_FY_FLOOR_YEAR`] (2024) jusqu’à l’année de la
+/// pièce — **sans** auto-clôture. Un exercice `closed`/`closing` qui couvre la
+/// pièce est **rouvert** pour le rattrapage d’imports (refermer ensuite via
+/// Clôture). Si la pièce est antérieure à 2024, crée aussi cette année-là.
 ///
-/// Retourne l’id de l’exercice ouvert qui couvre la date.
+/// Même si un exercice **décalé** ouvert couvre déjà la date, on force la
+/// création / ouverture de l’**année civile** de la pièce pour que le
+/// rattachement suive la date d’émission (pas l’exercice « courant »).
+///
+/// Retourne l’id de l’exercice ouvert qui couvre la date (civil préféré).
 pub fn ensure_open_fiscal_years_for_import(
     conn: &Connection,
     entry_date: &str,
 ) -> DbResult<i64> {
-    if let Some(fy) = open_fy_covering_date(conn, entry_date)? {
-        return Ok(fy.id);
-    }
-    // Rattrapage : rouvre l’exercice clôturé qui couvre déjà la date.
-    if let Some(fy) = fy_overlapping_range(conn, entry_date, entry_date)? {
-        if fy.status != "open" {
-            let opened = reopen_fiscal_year(conn, fy.id)?;
-            return Ok(opened.id);
-        }
-        // Statut open mais pas vu par open_fy_covering_date : renvoyer quand même.
-        return Ok(fy.id);
-    }
     let year = parse_entry_year(entry_date)?;
     let from = if year >= IMPORT_FY_FLOOR_YEAR {
         IMPORT_FY_FLOOR_YEAR
     } else {
         year
     };
+
+    // Rattrapage : rouvre l’exercice clôturé qui couvre déjà la date (si aucun ouvert).
+    if open_fy_covering_date(conn, entry_date)?.is_none() {
+        if let Some(fy) = fy_overlapping_range(conn, entry_date, entry_date)? {
+            if fy.status != "open" {
+                reopen_fiscal_year(conn, fy.id)?;
+            }
+        }
+    }
+
     for y in from..=year {
         // Seule l’année de la pièce doit être ouverte ; les années plancher
         // déjà clôturées ne bloquent pas la création des années manquantes.
         ensure_calendar_year_for_import(conn, y, y == year)?;
     }
-    if let Some(fy) = open_fy_covering_date(conn, entry_date)? {
-        return Ok(fy.id);
-    }
-    // Dernier recours : forcer l’année civile de la pièce (ignore les
-    // chevauchements partiels déjà présents).
+    // Toujours forcer le civil de l’année d’émission — même si un décalé
+    // chevauchait déjà la date (sinon l’écriture resterait sur le mauvais exercice).
     ensure_calendar_year_for_import(conn, year, true)?;
+
     match open_fy_covering_date(conn, entry_date)? {
         Some(fy) => Ok(fy.id),
         None => Err(format!(
@@ -275,6 +307,166 @@ pub fn ensure_open_fiscal_years_for_import(
         )
         .into()),
     }
+}
+
+/// Réalignement one-shot : écritures (brouillons + postées) dont l’exercice
+/// ne couvre pas la date d’émission / pièce, + imports confirmés dont la date
+/// d’écriture diverge de la date facture / OCR.
+///
+/// Règle produit : comptabilisation = date sur la pièce, jamais la date d’import.
+/// Retourne le nombre d’écritures mises à jour.
+pub fn repair_entries_to_emission_fiscal_year(conn: &Connection) -> DbResult<usize> {
+    let mut fixed = 0usize;
+
+    // 1) Imports confirmés : date pièce = facture liée, sinon OCR issueDate.
+    let has_imports: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_import'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    let has_invoice: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+
+    if has_imports {
+        let sql = if has_invoice {
+            "SELECT di.entry_id,
+                    COALESCE(
+                      NULLIF(TRIM(i.issue_date), ''),
+                      NULLIF(TRIM(json_extract(di.extraction_json, '$.issueDate')), ''),
+                      e.entry_date
+                    ) AS piece_date
+             FROM document_import di
+             JOIN entry e ON e.id = di.entry_id
+             LEFT JOIN invoice i ON i.id = di.invoice_id
+             WHERE di.status = 'confirmed'
+               AND di.entry_id IS NOT NULL"
+        } else {
+            "SELECT di.entry_id,
+                    COALESCE(
+                      NULLIF(TRIM(json_extract(di.extraction_json, '$.issueDate')), ''),
+                      e.entry_date
+                    ) AS piece_date
+             FROM document_import di
+             JOIN entry e ON e.id = di.entry_id
+             WHERE di.status = 'confirmed'
+               AND di.entry_id IS NOT NULL"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+
+        for (entry_id, piece_date) in rows {
+            let piece = piece_date.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            if chrono::NaiveDate::parse_from_str(piece, "%Y-%m-%d").is_err() {
+                continue;
+            }
+            let (cur_date, cur_fy, status): (String, i64, String) = conn.query_row(
+                "SELECT entry_date, fiscal_year_id, status FROM entry WHERE id = ?1",
+                params![entry_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let fy_id = match ensure_open_fiscal_years_for_import(conn, piece) {
+                Ok(id) => id,
+                Err(_) => continue,
+            };
+            if cur_date == piece && cur_fy == fy_id {
+                continue;
+            }
+            // Exercice clôturé sur l’écriture actuelle : skip (réouverture HITL).
+            if assert_entry_fy_writable(conn, entry_id).is_err() {
+                continue;
+            }
+            if status == "posted" {
+                conn.execute(
+                    "UPDATE entry SET entry_date = ?1, fiscal_year_id = ?2, piece_date = ?1
+                     WHERE id = ?3",
+                    params![piece, fy_id, entry_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE entry SET entry_date = ?1, fiscal_year_id = ?2 WHERE id = ?3",
+                    params![piece, fy_id, entry_id],
+                )?;
+            }
+            // Facture liée : garder issue_date = date pièce.
+            if has_invoice {
+                conn.execute(
+                    "UPDATE invoice SET issue_date = ?1, updated_at = ?2
+                     WHERE entry_id = ?3 AND (issue_date IS NULL OR TRIM(issue_date) != ?1)",
+                    params![piece, chrono::Utc::now().to_rfc3339(), entry_id],
+                )?;
+            }
+            fixed += 1;
+        }
+    }
+
+    // 2) Écritures dont l’exercice attaché ne couvre pas entry_date,
+    //    + brouillons / imports encore sur un exercice chevauchant non civil.
+    let sql = if has_imports {
+        "SELECT e.id, e.entry_date
+         FROM entry e
+         JOIN fiscal_year fy ON fy.id = e.fiscal_year_id
+         WHERE e.entry_date < fy.start_date
+            OR e.entry_date > fy.end_date
+            OR e.status = 'draft'
+            OR EXISTS (
+                 SELECT 1 FROM document_import di
+                 WHERE di.entry_id = e.id AND di.status = 'confirmed'
+               )"
+    } else {
+        "SELECT e.id, e.entry_date
+         FROM entry e
+         JOIN fiscal_year fy ON fy.id = e.fiscal_year_id
+         WHERE e.entry_date < fy.start_date
+            OR e.entry_date > fy.end_date
+            OR e.status = 'draft'"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let candidates: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(stmt);
+
+    for (entry_id, entry_date) in candidates {
+        if assert_entry_fy_writable(conn, entry_id).is_err() {
+            continue;
+        }
+        let fy_id = match ensure_open_fiscal_years_for_import(conn, &entry_date) {
+            Ok(id) => id,
+            Err(_) => continue,
+        };
+        let cur_fy: i64 = conn.query_row(
+            "SELECT fiscal_year_id FROM entry WHERE id = ?1",
+            params![entry_id],
+            |r| r.get(0),
+        )?;
+        if cur_fy == fy_id {
+            continue;
+        }
+        conn.execute(
+            "UPDATE entry SET fiscal_year_id = ?1 WHERE id = ?2",
+            params![fy_id, entry_id],
+        )?;
+        fixed += 1;
+    }
+
+    Ok(fixed)
 }
 
 pub fn fiscal_year_by_id(conn: &Connection, id: i64) -> DbResult<FiscalYear> {
@@ -1141,6 +1333,82 @@ mod tests {
         assert_eq!(fy.status, "open");
         assert!(fy.start_date.as_str() <= "2026-04-17");
         assert!(fy.end_date.as_str() >= "2026-04-17");
+    }
+
+    /// Date d’émission dans le chevauchement décalé+civil → rattache au civil
+    /// de l’année d’émission (pas au décalé « courant »).
+    #[test]
+    fn emission_date_prefers_civil_year_over_offset_overlap() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fy-emission-civil.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let cur = current_fiscal_year(&conn).unwrap();
+        conn.execute(
+            "UPDATE fiscal_year SET start_date = '2025-04-01', end_date = '2026-03-31',
+             label = '2025-2026'
+             WHERE id = ?1",
+            params![cur.id],
+        )
+        .unwrap();
+
+        // Ensure crée le civil 2026 et le préfère pour une pièce du 15/02/2026.
+        let fy_id = ensure_open_fiscal_years_for_import(&conn, "2026-02-15").unwrap();
+        let fy = fiscal_year_by_id(&conn, fy_id).unwrap();
+        assert_eq!(fy.start_date, "2026-01-01");
+        assert_eq!(fy.end_date, "2026-12-31");
+        assert_ne!(fy.id, cur.id);
+
+        let picked = open_fy_covering_date(&conn, "2026-02-15").unwrap().unwrap();
+        assert_eq!(picked.id, fy.id);
+    }
+
+    #[test]
+    fn repair_reattaches_draft_from_offset_to_civil_emission_year() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fy-repair-draft.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let cur = current_fiscal_year(&conn).unwrap();
+        conn.execute(
+            "UPDATE fiscal_year SET start_date = '2025-04-01', end_date = '2026-03-31'
+             WHERE id = ?1",
+            params![cur.id],
+        )
+        .unwrap();
+
+        // Brouillon mal classé : date émission 2026-02-10 mais FY = décalé.
+        let journal_id: i64 = conn
+            .query_row(
+                "SELECT id FROM journal WHERE code = 'OD'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO entry(journal_id, entry_date, piece_ref, label, status, fiscal_year_id, created_at)
+             VALUES (?1, '2026-02-10', 'IMP-BAD', 'Brouillon mal classé', 'draft', ?2, '2026-12-08T10:00:00Z')",
+            params![journal_id, cur.id],
+        )
+        .unwrap();
+        let entry_id = conn.last_insert_rowid();
+
+        let n = repair_entries_to_emission_fiscal_year(&conn).unwrap();
+        assert!(n >= 1);
+
+        let (date, fy_id): (String, i64) = conn
+            .query_row(
+                "SELECT entry_date, fiscal_year_id FROM entry WHERE id = ?1",
+                params![entry_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(date, "2026-02-10");
+        let fy = fiscal_year_by_id(&conn, fy_id).unwrap();
+        assert_eq!(fy.start_date, "2026-01-01");
+        assert_eq!(fy.end_date, "2026-12-31");
     }
 
     #[test]

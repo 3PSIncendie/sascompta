@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 35;
+pub const SCHEMA_VERSION: i32 = 36;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -242,6 +242,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v33 = l4_delegation (Phase F1 délégation L4 opt-in, gate only)
     // v34 = OFX/CSV multi-mouvements (SC-181) — parse dans extraction_json, pas de table
     // v35 = rattrapage exercices 2024→2027 ouverts (SC-199) — create + reopen one-shot
+    // v36 = réalignement écritures / imports sur exercice de la date d’émission (SC-203)
     // v19 = devis client importé → fiche Commercial / Devis + liens import↔quote
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
     // v21 = (historique) stance temporaire « tous ouverts » — retirée en v31
@@ -255,6 +256,12 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // (pas sur create neuf : version == 0, l’exercice choisi est inséré après).
     if version > 0 && version < 35 {
         let _ = closing::ensure_catchup_fiscal_years_open(conn)?;
+    }
+
+    // v36 : factures importées → exercice de la date pièce / émission (pas date d’import).
+    if version > 0 && version < 36 {
+        let _ = closing::ensure_catchup_fiscal_years_open(conn)?;
+        let _ = closing::repair_entries_to_emission_fiscal_year(conn)?;
     }
 
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
