@@ -329,6 +329,9 @@ pub fn update_third_party(
 
 /// CA3 draft: base HT from charge/product lines tagged with VAT;
 /// TVA from 44566 (deductible) / 44571 (collected) / 4452 (due reverse) lines.
+///
+/// `collected_cents` = **44571 only** (TVA collectée sur ventes).
+/// Autoliquidation due (4452) entre dans le net mais **n’infle pas** Collectée.
 pub fn vat_report(
     conn: &Connection,
     from_date: &str,
@@ -337,6 +340,7 @@ pub fn vat_report(
     let codes = list_vat_codes(conn)?;
     let mut lines = Vec::new();
     let mut collected = 0i64;
+    let mut reverse_due = 0i64;
     let mut deductible = 0i64;
 
     for vc in &codes {
@@ -381,7 +385,7 @@ pub fn vat_report(
             |r| r.get(0),
         )?;
 
-        let vat_collected: i64 = conn.query_row(
+        let vat_44571: i64 = conn.query_row(
             "SELECT COALESCE(SUM(el.credit_cents - el.debit_cents), 0)
              FROM entry_line el
              JOIN entry e ON e.id = el.entry_id
@@ -389,16 +393,29 @@ pub fn vat_report(
              WHERE e.status = 'posted'
                AND e.entry_date >= ?1 AND e.entry_date <= ?2
                AND el.vat_code = ?3
-               AND (a.number LIKE '44571%' OR a.number LIKE '4452%')",
+               AND a.number LIKE '44571%'",
+            params![from_date, to_date, vc.code],
+            |r| r.get(0),
+        )?;
+
+        let vat_4452: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(el.credit_cents - el.debit_cents), 0)
+             FROM entry_line el
+             JOIN entry e ON e.id = el.entry_id
+             JOIN account a ON a.id = el.account_id
+             WHERE e.status = 'posted'
+               AND e.entry_date >= ?1 AND e.entry_date <= ?2
+               AND el.vat_code = ?3
+               AND a.number LIKE '4452%'",
             params![from_date, to_date, vc.code],
             |r| r.get(0),
         )?;
 
         let vat = match vc.direction.as_str() {
-            "collected" => vat_collected,
+            "collected" => vat_44571,
             "deductible" => vat_deductible,
-            // Autoliquidation : même montant des deux côtés (achat) ; vente = 0
-            "reverse" => vat_collected.max(vat_deductible),
+            // Autoliquidation : même montant des deux côtés (achat) ; vente chantier = 0 TVA
+            "reverse" => vat_4452.max(vat_deductible),
             _ => 0,
         };
 
@@ -407,11 +424,11 @@ pub fn vat_report(
         }
 
         match vc.direction.as_str() {
-            "collected" => collected += vat_collected,
+            "collected" => collected += vat_44571,
             "deductible" => deductible += vat_deductible,
             "reverse" => {
-                // Achat sous-traitance : due = déductible → net 0 sur cette base
-                collected += vat_collected;
+                // Due 4452 + déductible 44566 → net neutre ; Collectée (44571) inchangée.
+                reverse_due += vat_4452;
                 deductible += vat_deductible;
             }
             _ => {}
@@ -431,7 +448,7 @@ pub fn vat_report(
         lines,
         collected_cents: collected,
         deductible_cents: deductible,
-        net_cents: collected - deductible,
+        net_cents: collected + reverse_due - deductible,
         from_date: from_date.to_string(),
         to_date: to_date.to_string(),
     })
@@ -642,7 +659,8 @@ mod tests {
             after.net_cents, before.net_cents,
             "autoliquidation achat neutre sur le net"
         );
-        assert_eq!(after.collected_cents, before.collected_cents + 2_000);
+        // 4452 due ≠ TVA collectée (44571) — Collectée ne doit pas enfler.
+        assert_eq!(after.collected_cents, before.collected_cents);
         assert_eq!(after.deductible_cents, before.deductible_cents + 2_000);
         let t20r = after.lines.iter().find(|l| l.code == "T20R").unwrap();
         assert_eq!(t20r.base_cents, 10_000);

@@ -2285,7 +2285,10 @@ fn build_extraction_payload(
         ("autoliquidation_sous_traitance", 1000, _) => "T10R",
         ("autoliquidation_sous_traitance", 550, _) => "T55R",
         ("autoliquidation_sous_traitance", _, _) => "T20R",
-        ("autoliquidation_chantier", _, _) => "T20C",
+        // Vente chantier : code reverse (pas T20C / collectée) — pas de 44571.
+        ("autoliquidation_chantier", 1000, _) => "T10R",
+        ("autoliquidation_chantier", 550, _) => "T55R",
+        ("autoliquidation_chantier", _, _) => "T20R",
         ("sans", _, _) => "TEX",
         (_, 1000, true) => "T10C",
         (_, 550, true) => "T55C",
@@ -3261,7 +3264,23 @@ pub fn build_supplier_invoice_lines(
     }
 }
 
+/// Codes TVA reverse (autoliquidation art. 283) — jamais de 44571.
+fn is_reverse_vat_code(code: &str) -> bool {
+    let c = code.trim();
+    c.ends_with('R')
+        || matches!(c, "T20R" | "T10R" | "T55R")
+}
+
+fn reverse_vat_code_for_rate(rate_bp: i32) -> &'static str {
+    match rate_bp {
+        1000 => "T10R",
+        550 => "T55R",
+        _ => "T20R",
+    }
+}
+
 /// Facture client → journal VTE (produit + TVA collectée + 411).
+/// Autoliquidation chantier / sans : HT seulement — **pas** de 44571.
 pub fn build_customer_invoice_lines(
     ht_cents: i64,
     vat_mode: &str,
@@ -3273,10 +3292,34 @@ pub fn build_customer_invoice_lines(
 ) -> Vec<EntryLineInput> {
     let ht = ht_cents.max(0);
     let tp = Some((tp_id, "customer", tp_code));
-    match vat_mode {
+    // Sécurité : un code reverse force le schéma chantier (HT only), même si le mode a dérivé.
+    let mode = if vat_mode == "autoliquidation_chantier"
+        || vat_mode == "sans"
+        || is_reverse_vat_code(vat_code)
+    {
+        if vat_mode == "sans" {
+            "sans"
+        } else {
+            "autoliquidation_chantier"
+        }
+    } else {
+        vat_mode
+    };
+    let code = if mode == "autoliquidation_chantier" && !is_reverse_vat_code(vat_code) {
+        reverse_vat_code_for_rate(rate_bp)
+    } else if mode == "sans" {
+        if vat_code.trim().is_empty() {
+            "TEX"
+        } else {
+            vat_code
+        }
+    } else {
+        vat_code
+    };
+    match mode {
         "autoliquidation_chantier" | "sans" => {
             vec![
-                line(ht_account, "Produit", 0, ht, Some(vat_code), None),
+                line(ht_account, "Produit", 0, ht, Some(code), None),
                 line(
                     "411",
                     &format!("Client {tp_code}"),
@@ -3290,14 +3333,14 @@ pub fn build_customer_invoice_lines(
         _ => {
             let vat = compute_vat_cents(ht, rate_bp);
             let ttc = ht + vat;
-            let mut lines = vec![line(ht_account, "Produit", 0, ht, Some(vat_code), None)];
+            let mut lines = vec![line(ht_account, "Produit", 0, ht, Some(code), None)];
             if vat > 0 {
                 lines.push(line(
                     "44571",
                     "TVA collectée",
                     0,
                     vat,
-                    Some(vat_code),
+                    Some(code),
                     None,
                 ));
             }
@@ -3600,17 +3643,56 @@ pub fn confirm_document_import(
     if ht <= 0 {
         return Err("Montant invalide (HT ou montant du mouvement)".into());
     }
-    let vat_mode = input.vat_mode.as_str();
     let rate = input.rate_bp.max(0);
     let default_vat = match doc_type.as_str() {
-        "customer_invoice" | "customer_quote" | "customer_order" => "T20C",
+        "customer_invoice" | "customer_quote" | "customer_order" => {
+            if input.vat_mode == "autoliquidation_chantier" {
+                reverse_vat_code_for_rate(rate)
+            } else if input.vat_mode == "sans" {
+                "TEX"
+            } else {
+                "T20C"
+            }
+        }
         "bank_statement" => "TEX",
+        _ if input.vat_mode == "autoliquidation_sous_traitance" => {
+            reverse_vat_code_for_rate(rate)
+        }
         _ => "T20D",
     };
-    let vat_code = if input.vat_code.trim().is_empty() {
+    let mut vat_code = if input.vat_code.trim().is_empty() {
         default_vat.to_string()
     } else {
         input.vat_code.trim().to_string()
+    };
+    // Normalise régime / code : reverse charge ≠ TVA collectée (44571).
+    let vat_mode_owned = {
+        let raw = input.vat_mode.as_str();
+        if raw == "autoliquidation_chantier"
+            || (matches!(doc_type.as_str(), "customer_invoice" | "customer_quote" | "customer_order")
+                && is_reverse_vat_code(&vat_code))
+        {
+            if !is_reverse_vat_code(&vat_code) {
+                vat_code = reverse_vat_code_for_rate(rate).to_string();
+            }
+            "autoliquidation_chantier".to_string()
+        } else if raw == "autoliquidation_sous_traitance" {
+            if !is_reverse_vat_code(&vat_code) {
+                vat_code = reverse_vat_code_for_rate(rate).to_string();
+            }
+            raw.to_string()
+        } else {
+            raw.to_string()
+        }
+    };
+    // Si le client a forcé un code reverse sur une vente, le régime suit (évite 44571).
+    let vat_mode = if matches!(doc_type.as_str(), "customer_invoice" | "customer_quote" | "customer_order")
+        && is_reverse_vat_code(&vat_code)
+        && vat_mode_owned != "sans"
+    {
+        "autoliquidation_chantier"
+    } else {
+        vat_mode_owned.as_str()
     };
     tax::ensure_vat_code(conn, &vat_code)?;
 
@@ -3698,8 +3780,9 @@ pub fn confirm_document_import(
             let (tp_id, tp_code) = ensure_party_for_confirm(conn, input, "customer", true)?
                 .ok_or_else(|| "Client requis".to_string())?;
             customer_party_id = Some(tp_id);
-            let lines = if let Some(v) = input.vat_cents.filter(|v| *v >= 0) {
-                if vat_mode == "normale" {
+            // Autoliquidation / sans : jamais 44571, même si un montant TVA OCR résiduel est envoyé.
+            let lines = if vat_mode == "normale" {
+                if let Some(v) = input.vat_cents.filter(|v| *v >= 0) {
                     let ttc = ht + v;
                     let mut lines =
                         vec![line(&ht_account, "Produit", 0, ht, Some(&vat_code), None)];
@@ -3723,6 +3806,7 @@ pub fn confirm_document_import(
                     ));
                     lines
                 } else {
+                    // vat_cents omis : calcule depuis le taux (API legacy) — 0 si rate=0.
                     build_customer_invoice_lines(
                         ht, vat_mode, rate, &vat_code, &ht_account, tp_id, &tp_code,
                     )
@@ -4238,6 +4322,11 @@ Total TTC                 120,00
             payload.get("vatMode").and_then(|v| v.as_str()),
             Some("autoliquidation_chantier")
         );
+        assert_eq!(
+            payload.get("vatCode").and_then(|v| v.as_str()),
+            Some("T20R"),
+            "chantier → code reverse, pas T20C/collectée"
+        );
         assert_eq!(payload.get("htCents").and_then(|v| v.as_i64()), Some(150_000));
         assert_eq!(payload.get("vatCents").and_then(|v| v.as_i64()), Some(0));
         assert_eq!(payload.get("ttcCents").and_then(|v| v.as_i64()), Some(150_000));
@@ -4484,6 +4573,134 @@ Total TTC 120,00 €
         let c: i64 = lines.iter().map(|l| l.credit_cents).sum();
         assert_eq!(d, c);
         assert_eq!(d, 12_000); // 100 HT + 20 TVA déductible
+        assert!(lines.iter().any(|l| l.account_number == "4452"));
+        assert!(!lines.iter().any(|l| l.account_number == "44571"));
+    }
+
+    #[test]
+    fn build_customer_autoliquidation_chantier_no_44571() {
+        let lines = build_customer_invoice_lines(
+            20_000,
+            "autoliquidation_chantier",
+            2000,
+            "T20C", // code collectée legacy → coercé reverse, pas de 44571
+            "706",
+            2,
+            "C001",
+        );
+        let d: i64 = lines.iter().map(|l| l.debit_cents).sum();
+        let c: i64 = lines.iter().map(|l| l.credit_cents).sum();
+        assert_eq!(d, c);
+        assert_eq!(d, 20_000);
+        assert!(!lines.iter().any(|l| l.account_number == "44571"));
+        assert!(!lines.iter().any(|l| l.account_number == "4452"));
+        let prod = lines.iter().find(|l| l.account_number == "706").unwrap();
+        assert_eq!(prod.vat_code.as_deref(), Some("T20R"));
+    }
+
+    #[test]
+    fn confirm_customer_autoliquidation_posts_without_44571() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let pdf = dir.path().join("fa-auto.pdf");
+        write_simple_pdf(
+            &pdf,
+            "FACTURE N° AL-1\nAutoliquidation art. 283\nClient Auto SA\nTotal HT 2000,00\nTVA 0,00\nTotal TTC 2000,00",
+        );
+        let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
+        let before = tax::vat_report(&conn, "2026-01-01", "2026-12-31").unwrap();
+        let confirmed = confirm_document_import(
+            &conn,
+            doc.id,
+            &ConfirmDocumentImportInput {
+                doc_type: "customer_invoice".into(),
+                entry_date: "2026-07-01".into(),
+                piece_ref: "AL-1".into(),
+                label: "Import AL-1".into(),
+                journal_code: "VTE".into(),
+                ht_cents: 200_000,
+                vat_cents: Some(0),
+                rate_bp: 2000,
+                vat_mode: "autoliquidation_chantier".into(),
+                vat_code: "T20C".into(), // volontairement mauvais code collectée
+                ht_account: "706".into(),
+                counterpart_account: Some("411".into()),
+                bank_direction: None,
+                third_party_id: None,
+                create_supplier_name: Some("CLIENT AUTO".into()),
+                create_supplier_code: Some("C950".into()),
+                create_supplier_siret: None,
+                is_credit_note: false,
+            },
+        )
+        .unwrap();
+        let entry_id = confirmed.entry_id.expect("posted entry");
+        let entry = ledger::get_entry(&conn, entry_id).unwrap();
+        assert_eq!(entry.status, "posted");
+        assert!(!entry.lines.iter().any(|l| l.account_number.starts_with("44571")));
+        assert!(!entry.lines.iter().any(|l| l.account_number.starts_with("4452")));
+        let prod = entry
+            .lines
+            .iter()
+            .find(|l| l.account_number.starts_with('7'))
+            .unwrap();
+        assert_eq!(prod.vat_code.as_deref(), Some("T20R"));
+        let after = tax::vat_report(&conn, "2026-01-01", "2026-12-31").unwrap();
+        assert_eq!(
+            after.collected_cents, before.collected_cents,
+            "autoliquidation VTE must not inflate TVA collectée"
+        );
+        let inv = billing::get_invoice(&conn, confirmed.invoice_id.unwrap()).unwrap();
+        assert_eq!(inv.vat_mode, "autoliquidation_chantier");
+        assert_eq!(inv.vat_cents, 0);
+    }
+
+    #[test]
+    fn confirm_normale_explicit_zero_vat_no_invented_44571() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let pdf = dir.path().join("fa-zero.pdf");
+        write_simple_pdf(
+            &pdf,
+            "FACTURE N° Z-1\nClient Zero SA\nTotal HT 1000,00\nTVA 0,00\nTotal TTC 1000,00",
+        );
+        let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
+        let confirmed = confirm_document_import(
+            &conn,
+            doc.id,
+            &ConfirmDocumentImportInput {
+                doc_type: "customer_invoice".into(),
+                entry_date: "2026-07-02".into(),
+                piece_ref: "Z-1".into(),
+                label: "Import Z-1".into(),
+                journal_code: "VTE".into(),
+                ht_cents: 100_000,
+                vat_cents: Some(0),
+                rate_bp: 2000,
+                vat_mode: "normale".into(),
+                vat_code: "T20C".into(),
+                ht_account: "706".into(),
+                counterpart_account: Some("411".into()),
+                bank_direction: None,
+                third_party_id: None,
+                create_supplier_name: Some("CLIENT ZERO".into()),
+                create_supplier_code: Some("C951".into()),
+                create_supplier_siret: None,
+                is_credit_note: false,
+            },
+        )
+        .unwrap();
+        let entry = ledger::get_entry(&conn, confirmed.entry_id.unwrap()).unwrap();
+        assert!(
+            !entry.lines.iter().any(|l| l.account_number.starts_with("44571")),
+            "explicit TVA 0 must not invent 44571 from rate"
+        );
     }
 
     fn write_simple_pdf(path: &Path, text: &str) {
