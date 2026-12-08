@@ -1244,27 +1244,377 @@ pub fn parse_supplier_name(text: &str) -> Option<String> {
         .collect();
     for line in &lines {
         let lower = line.to_lowercase();
-        if lower.contains("facture")
-            || lower.contains("total")
-            || lower.contains("tva")
-            || lower.contains("page")
-            || lower.contains("siret")
-            || lower.contains("siren")
-            || lower.starts_with("date")
-        {
+        if is_party_noise_line(&lower) {
             continue;
         }
         // Prefer lines with SAS / SARL / EURL etc.
-        if lower.contains("sas")
-            || lower.contains("sarl")
-            || lower.contains("eurl")
-            || lower.contains("sa ")
-            || lower.contains("sci")
-        {
+        if line_has_legal_form(&lower) {
             return Some((*line).to_string());
         }
     }
-    lines.first().map(|s| (*s).to_string())
+    lines
+        .into_iter()
+        .find(|l| !is_party_noise_line(&l.to_lowercase()))
+        .map(|s| s.to_string())
+}
+
+const BUYER_MARKERS: &[&str] = &[
+    "facturé à",
+    "facture a",
+    "client :",
+    "client:",
+    "destinataire",
+    "à l'attention",
+    "a l'attention",
+    "livré à",
+    "livre a",
+];
+
+fn is_party_noise_line(lower: &str) -> bool {
+    lower.contains("facture")
+        || lower.contains("total")
+        || lower.contains("tva")
+        || lower.contains("page")
+        || lower.contains("siret")
+        || lower.contains("siren")
+        || lower.starts_with("date")
+        || lower.starts_with("numéro")
+        || lower.starts_with("numero")
+        || lower.starts_with("n°")
+        || lower.starts_with("description")
+        || lower.starts_with("désignation")
+        || lower.starts_with("designation")
+        || lower.starts_with("qté")
+        || lower.starts_with("qte")
+        || lower.contains("échéance")
+        || lower.contains("echeance")
+        || lower.contains("émission")
+        || lower.contains("emission")
+        || lower.contains("bon de commande")
+        || lower.contains("devis associé")
+        || lower.contains("devis associe")
+        || lower.contains("type de transaction")
+        || lower.contains("net à payer")
+        || lower.contains("net a payer")
+        || lower.contains("montant")
+        || lower.contains("iban")
+        || lower.contains("swift")
+        || lower.contains("subrogation")
+        || lower.contains("affactur")
+        || lower.contains("bibby factor")
+        || lower.contains("bibby")
+        || lower.contains(" factor ")
+        || lower.ends_with(" factor")
+        || lower.starts_with("factor ")
+        || lower.contains("règlement")
+        || lower.contains("reglement")
+        || lower.contains("paiement")
+        || lower.contains("tel.")
+        || lower.contains("tél.")
+        || lower.contains("fax")
+        || lower.contains("@")
+}
+
+fn line_has_legal_form(lower: &str) -> bool {
+    lower.contains("sas")
+        || lower.contains("sarl")
+        || lower.contains("eurl")
+        || lower.contains(" sa ")
+        || lower.ends_with(" sa")
+        || lower.contains("sci")
+}
+
+fn looks_like_address_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let digits: String = line.chars().filter(|c| c.is_ascii_digit()).collect();
+    let non_ws: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if digits.len() >= 9 && digits.len() == non_ws.chars().filter(|c| c.is_ascii_digit()).count()
+        && digits.len() == non_ws.len()
+    {
+        return true; // SIRET/SIREN-only line
+    }
+    if lower.contains('@') {
+        return true;
+    }
+    // Code postal français en tête : « 44000 NANTES », « 75008 Paris, FR »
+    let trimmed = line.trim();
+    if trimmed.len() >= 5
+        && trimmed.chars().take(5).all(|c| c.is_ascii_digit())
+        && trimmed
+            .chars()
+            .nth(5)
+            .map(|c| c.is_whitespace() || c == '-')
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    if digits.len() >= 5 {
+        let has_place = lower.contains("cedex")
+            || lower.contains(", fr")
+            || lower.ends_with(" fr")
+            || lower.contains("france");
+        if has_place {
+            return true;
+        }
+    }
+    let street_tokens = [
+        "rue ",
+        "avenue ",
+        "av.",
+        "bd ",
+        "boulevard ",
+        "chemin ",
+        "impasse ",
+        "place ",
+        "allée ",
+        "allee ",
+        "route ",
+        "cs ",
+        "bp ",
+        "zone ",
+        "zi ",
+        "za ",
+    ];
+    if street_tokens.iter().any(|t| lower.contains(t)) {
+        return true;
+    }
+    false
+}
+
+fn looks_like_company_name_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.len() < 3 || trimmed.len() > 90 {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    if is_party_noise_line(&lower) || looks_like_address_line(trimmed) {
+        return false;
+    }
+    let letters = trimmed.chars().filter(|c| c.is_alphabetic()).count();
+    if letters < 3 {
+        return false;
+    }
+    // Pure meta like "ITM MONTBARTIER" after lines table can slip in — prefer multi-token
+    // or legal form; single ALL-CAPS word alone is weak unless legal form.
+    if line_has_legal_form(&lower) {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() >= 2 {
+        return true;
+    }
+    // Short brand-like issuer/buyer (e.g. « 3PSI ») — allowed when looking for org block.
+    letters >= 3 && tokens.len() == 1
+}
+
+fn siret_in_line(line: &str) -> Option<String> {
+    let digits: String = line.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() >= 14 {
+        Some(digits[..14].to_string())
+    } else if digits.len() == 9 {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+/// Si la ligne est « Client : ACME », renvoie Some("ACME") ; si seulement le marqueur, None.
+fn buyer_name_from_marked_line(line: &str) -> Option<String> {
+    let lower = line.to_lowercase();
+    for marker in BUYER_MARKERS {
+        if let Some(idx) = lower.find(marker) {
+            let after = line[idx + marker.len()..].trim();
+            let after = after
+                .trim_start_matches([':', '-', '–', '—', ' '])
+                .trim();
+            if after.is_empty() {
+                return None;
+            }
+            return Some(after.to_string());
+        }
+    }
+    None
+}
+
+fn party_from_lines_after(lines: &[&str], start: usize) -> (Option<String>, Option<String>) {
+    let mut name: Option<String> = None;
+    let mut siret: Option<String> = None;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        if i > start + 12 {
+            break;
+        }
+        let lower = line.to_lowercase();
+        if name.is_none() {
+            let candidate = if BUYER_MARKERS.iter().any(|m| lower.contains(m)) {
+                match buyer_name_from_marked_line(line) {
+                    Some(c) => c,
+                    None => continue, // marqueur seul → ligne suivante
+                }
+            } else {
+                line.to_string()
+            };
+            if looks_like_company_name_line(&candidate) {
+                name = Some(candidate);
+                if let Some(s) = siret_in_line(line) {
+                    // Name line rarely embeds SIRET; keep if present.
+                    if s.len() >= 9 {
+                        siret = Some(s);
+                    }
+                }
+                continue;
+            }
+            continue;
+        }
+        // After name: collect nearby SIRET, stop at table / totals.
+        if siret.is_none() {
+            if let Some(s) = siret_in_line(line) {
+                if s.len() >= 9 {
+                    siret = Some(s);
+                    break;
+                }
+            }
+        }
+        if lower.contains("description")
+            || lower.contains("désignation")
+            || lower.contains("designation")
+            || lower.contains("total ht")
+            || lower.contains("total ttc")
+            || lower.starts_with("tva")
+        {
+            break;
+        }
+        if looks_like_address_line(line) || lower.contains("siret") || lower.contains("siren") {
+            continue;
+        }
+        // Another company-like line after we already have a name → stop (factor block).
+        if looks_like_company_name_line(line) {
+            break;
+        }
+    }
+    (name, siret)
+}
+
+/// Client / destinataire sur une facture VTE (pas l’émetteur = Ma SAS).
+pub fn parse_customer_party(
+    text: &str,
+    org: Option<&Organization>,
+) -> (Option<String>, Option<String>) {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+
+    // 1) Bloc après marqueur acheteur (Client :, Facturé à, …).
+    for (i, line) in lines.iter().enumerate() {
+        let line_lower = line.to_lowercase();
+        if BUYER_MARKERS.iter().any(|m| line_lower.contains(m)) {
+            let (name, siret) = party_from_lines_after(&lines, i);
+            if name.is_some() {
+                return sanitize_customer_party(org, name, siret);
+            }
+        }
+    }
+
+    // 2) Mise en page sans libellé : après le bloc identité émetteur (Ma SAS), 2e bloc = client.
+    if let Some(org) = org {
+        let org_name = tax::normalize_party_name(&org.name);
+        let org_siret = org
+            .siret
+            .as_deref()
+            .map(normalize_digits)
+            .filter(|s| s.len() >= 9);
+        let mut issuer_idx: Option<usize> = None;
+        for (i, line) in lines.iter().enumerate() {
+            let norm = tax::normalize_party_name(line);
+            if !org_name.is_empty() && org_name.len() >= 2 && norm == org_name {
+                issuer_idx = Some(i);
+                break;
+            }
+            if let (Some(ref os), Some(ls)) = (&org_siret, siret_in_line(line)) {
+                if ls.starts_with(&os[..9.min(os.len())]) || os.starts_with(&ls[..9.min(ls.len())]) {
+                    // Prefer earlier name line if present just above.
+                    issuer_idx = Some(issuer_idx.unwrap_or(i));
+                    break;
+                }
+            }
+        }
+        if let Some(idx) = issuer_idx {
+            // Skip issuer address / email / SIRET, then take next company block.
+            let mut start = idx + 1;
+            while start < lines.len() && start <= idx + 8 {
+                let line = lines[start];
+                if looks_like_address_line(line) {
+                    start += 1;
+                    continue;
+                }
+                if let Some(ref os) = org_siret {
+                    if let Some(s) = siret_in_line(line) {
+                        if s.starts_with(&os[..9.min(os.len())]) {
+                            start += 1;
+                            continue;
+                        }
+                    }
+                }
+                let norm = tax::normalize_party_name(line);
+                if !org_name.is_empty() && norm == org_name {
+                    start += 1;
+                    continue;
+                }
+                break;
+            }
+            let (name, siret) = party_from_lines_after(&lines, start);
+            if name.is_some() {
+                return sanitize_customer_party(Some(org), name, siret);
+            }
+        }
+
+        // 3) Dernier recours : 2e SIRET du document (1er = émetteur), nom = ligne au-dessus.
+        let runs = siret_like_positions(text);
+        let buyer_siret = runs.iter().map(|(_, d)| d.clone()).find(|d| {
+            if let Some(ref os) = org_siret {
+                !(d.starts_with(&os[..9.min(os.len())]) || os.starts_with(&d[..9.min(d.len())]))
+            } else {
+                true
+            }
+        });
+        if let Some(ref siret) = buyer_siret {
+            for (i, line) in lines.iter().enumerate() {
+                if siret_in_line(line).as_ref() == Some(siret) {
+                    // Walk upward for company name.
+                    for j in (0..i).rev().take(6) {
+                        if looks_like_company_name_line(lines[j]) {
+                            return sanitize_customer_party(
+                                Some(org),
+                                Some(lines[j].to_string()),
+                                Some(siret.clone()),
+                            );
+                        }
+                        if !looks_like_address_line(lines[j]) && !is_party_noise_line(&lines[j].to_lowercase())
+                        {
+                            break;
+                        }
+                    }
+                    return sanitize_customer_party(Some(org), None, Some(siret.clone()));
+                }
+            }
+            return sanitize_customer_party(Some(org), None, Some(siret.clone()));
+        }
+    }
+
+    sanitize_customer_party(org, None, None)
+}
+
+/// Nom + SIRET du tiers selon le type de document (émetteur ACH / destinataire VTE).
+fn parse_party_for_doc(
+    text: &str,
+    doc_type: &str,
+    org: Option<&Organization>,
+) -> (Option<String>, Option<String>) {
+    if matches!(
+        doc_type,
+        "customer_invoice" | "customer_quote" | "customer_order"
+    ) {
+        parse_customer_party(text, org)
+    } else {
+        (parse_supplier_name(text), parse_siret(text))
+    }
 }
 
 fn is_franchise_vat_mention(lower: &str) -> bool {
@@ -1898,16 +2248,7 @@ fn build_extraction_payload(
     let amounts = parse_amounts(text);
     let date = parse_date(text);
     let number = parse_invoice_number(text);
-    let raw_siret = parse_siret(text);
-    let raw_party = parse_supplier_name(text);
-    let (party_name, siret) = if matches!(
-        doc_type,
-        "customer_invoice" | "customer_quote" | "customer_order"
-    ) {
-        sanitize_customer_party(org, raw_party, raw_siret)
-    } else {
-        (raw_party, raw_siret)
-    };
+    let (party_name, siret) = parse_party_for_doc(text, doc_type, org);
     let reverse = detect_reverse_charge_implicit(text, &amounts)
         && matches!(
             doc_type,
@@ -2318,14 +2659,8 @@ fn analyze_text_pipeline(
             confidence = confidence.max(0.72);
         }
     }
-    let raw_siret = parse_siret(text);
-    let raw_party = parse_supplier_name(text);
     let kind = party_kind_for_doc(&doc_type).unwrap_or("supplier");
-    let (party, siret) = if kind == "customer" {
-        sanitize_customer_party(org.as_ref(), raw_party, raw_siret)
-    } else {
-        (raw_party, raw_siret)
-    };
+    let (party, siret) = parse_party_for_doc(text, &doc_type, org.as_ref());
     let matched = match_third_party(conn, kind, party.as_deref(), siret.as_deref())?;
     let mut payload = build_extraction_payload(
         text,
@@ -2610,6 +2945,28 @@ pub fn scan_non_comptable_imports(
                         obj.insert(
                             "counterpartAccount".into(),
                             json!(default_counterpart_for(&new_type)),
+                        );
+                        // Re-extraire le tiers (client VTE / fournisseur ACH) depuis le texte.
+                        let (party, siret) =
+                            parse_party_for_doc(preview, &new_type, org.as_ref());
+                        let kind = party_kind_for_doc(&new_type).unwrap_or("supplier");
+                        let matched =
+                            match_third_party(conn, kind, party.as_deref(), siret.as_deref())
+                                .ok()
+                                .flatten();
+                        obj.insert("supplierName".into(), json!(party));
+                        obj.insert("supplierSiret".into(), json!(siret));
+                        obj.insert(
+                            "matchedThirdPartyId".into(),
+                            json!(matched.as_ref().map(|t| t.id)),
+                        );
+                        obj.insert(
+                            "matchedThirdPartyCode".into(),
+                            json!(matched.as_ref().map(|t| t.code.clone())),
+                        );
+                        obj.insert(
+                            "matchedThirdPartyName".into(),
+                            json!(matched.as_ref().map(|t| t.name.clone())),
                         );
                         obj.insert("hectorRechecked".into(), json!(true));
                     }
@@ -3886,20 +4243,135 @@ Total TTC                 120,00
         assert_eq!(payload.get("ttcCents").and_then(|v| v.as_i64()), Some(150_000));
         assert_eq!(payload.get("journalCode").and_then(|v| v.as_str()), Some("VTE"));
         assert_eq!(payload.get("reverseCharge").and_then(|v| v.as_bool()), Some(true));
-        // Émetteur = Ma SAS → ne pas préremplir « 3PSI » comme client.
+        // Émetteur = Ma SAS → lire le destinataire, pas « 3PSI ».
         let name = payload.get("supplierName").and_then(|v| v.as_str());
+        assert_eq!(
+            name,
+            Some("ATLANTIQUE AUTOMATISME INCENDIE"),
+            "VTE must prefill the buyer/client, got {name:?}"
+        );
         assert!(
             name.map(|n| !tax::party_matches_organization(&org, Some(n), None))
                 .unwrap_or(true),
             "supplierName must not be workspace self, got {name:?}"
         );
         let siret = payload.get("supplierSiret").and_then(|v| v.as_str());
+        assert_eq!(
+            siret,
+            Some("38762639300186"),
+            "VTE must prefill buyer SIRET, got {siret:?}"
+        );
         assert!(
             siret
                 .map(|s| !tax::party_matches_organization(&org, None, Some(s)))
                 .unwrap_or(true),
             "supplierSiret must not be workspace self, got {siret:?}"
         );
+    }
+
+    #[test]
+    fn parse_customer_party_from_labeled_buyer_block() {
+        let text = "\
+Facture F-2026-99
+Date : 01/02/2026
+3PSI
+60 rue François 1er
+SIRET 93362796000018
+
+Facturé à : CLIENT BETA SAS
+12 rue du Port
+44000 NANTES
+SIRET 11122233300044
+
+Total HT 100,00
+TVA 20 % 20,00
+Total TTC 120,00 €
+";
+        let org = Organization {
+            id: 1,
+            name: "3PSI".into(),
+            siren: "933627960".into(),
+            siret: Some("93362796000018".into()),
+            legal_form: "SAS".into(),
+            vat_regime: "reel_normal".into(),
+            address: None,
+            capital_cents: 0,
+            email: None,
+            iban: None,
+            bic: None,
+            invoice_billing_notes: None,
+            cfe_enabled: false,
+            cvae_enabled: false,
+        };
+        let (name, siret) = parse_customer_party(text, Some(&org));
+        assert_eq!(name.as_deref(), Some("CLIENT BETA SAS"));
+        assert_eq!(siret.as_deref(), Some("11122233300044"));
+        let payload =
+            build_extraction_payload(text, "pdf_text", "customer_invoice", 0.9, None, Some(&org));
+        assert_eq!(
+            payload.get("supplierName").and_then(|v| v.as_str()),
+            Some("CLIENT BETA SAS")
+        );
+        assert_eq!(
+            payload.get("supplierSiret").and_then(|v| v.as_str()),
+            Some("11122233300044")
+        );
+    }
+
+    #[test]
+    fn parse_customer_party_skips_factor_block() {
+        let text = include_str!("fixtures/import_ocr/2611-F-2026-1132-3PSI.txt");
+        let org = Organization {
+            id: 1,
+            name: "3PSI".into(),
+            siren: "933627960".into(),
+            siret: Some("93362796000018".into()),
+            legal_form: "SAS".into(),
+            vat_regime: "reel_normal".into(),
+            address: None,
+            capital_cents: 0,
+            email: None,
+            iban: None,
+            bic: None,
+            invoice_billing_notes: None,
+            cfe_enabled: false,
+            cvae_enabled: false,
+        };
+        let (name, siret) = parse_customer_party(text, Some(&org));
+        assert_eq!(name.as_deref(), Some("ATLANTIQUE AUTOMATISME INCENDIE"));
+        assert_eq!(siret.as_deref(), Some("38762639300186"));
+        assert!(
+            name.as_deref().map(|n| !n.to_lowercase().contains("bibby")).unwrap_or(false),
+            "must not pick factor block as client"
+        );
+    }
+
+    #[test]
+    fn supplier_invoice_still_reads_issuer_not_buyer() {
+        let text = include_str!("fixtures/import_ocr/supplier-normale.txt");
+        let (name, siret) = parse_party_for_doc(text, "supplier_invoice", None);
+        assert_eq!(name.as_deref(), Some("FOURNITURES DELTA SAS"));
+        assert_eq!(siret.as_deref(), Some("12345678900012"));
+        let org = Organization {
+            id: 1,
+            name: "3PSI".into(),
+            siren: "933627960".into(),
+            siret: Some("93362796000018".into()),
+            legal_form: "SAS".into(),
+            vat_regime: "reel_normal".into(),
+            address: None,
+            capital_cents: 0,
+            email: None,
+            iban: None,
+            bic: None,
+            invoice_billing_notes: None,
+            cfe_enabled: false,
+            cvae_enabled: false,
+        };
+        // Même PDF lu en VTE ne doit pas prendre l’émetteur fournisseur si org = buyer…
+        // Ici org apparaît comme acheteur → parse_customer_party via marqueur.
+        let (cname, _) = parse_customer_party(text, Some(&org));
+        assert_eq!(cname.as_deref(), Some("3PSI MAINTENANCE"));
     }
 
     #[test]
