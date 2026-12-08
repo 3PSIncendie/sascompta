@@ -505,6 +505,14 @@ pub fn reopen_fiscal_year(
     db::with_conn(&state, |c| db::closing::reopen_fiscal_year(c, fiscal_year_id)).map_err(map_err)
 }
 
+/// Crée / rouvre les exercices civils 2024→2027 pour rattrapage d’imports.
+#[tauri::command]
+pub fn ensure_catchup_fiscal_years(
+    state: State<'_, AppState>,
+) -> Result<Vec<FiscalYear>, String> {
+    db::with_conn(&state, db::closing::ensure_catchup_fiscal_years_open).map_err(map_err)
+}
+
 #[tauri::command]
 pub fn list_fiscal_years(state: State<'_, AppState>) -> Result<Vec<FiscalYear>, String> {
     db::with_conn(&state, |c| {

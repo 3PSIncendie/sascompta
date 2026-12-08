@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 34;
+pub const SCHEMA_VERSION: i32 = 35;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -241,6 +241,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v32 = sepa_outbound_run + match_bank (Phase E4 banque avancée)
     // v33 = l4_delegation (Phase F1 délégation L4 opt-in, gate only)
     // v34 = OFX/CSV multi-mouvements (SC-181) — parse dans extraction_json, pas de table
+    // v35 = rattrapage exercices 2024→2027 ouverts (SC-199) — create + reopen one-shot
     // v19 = devis client importé → fiche Commercial / Devis + liens import↔quote
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
     // v21 = (historique) stance temporaire « tous ouverts » — retirée en v31
@@ -249,6 +250,12 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v24 = cerveau chat (messages locaux + réglages LLM chiffrés)
     // v25 = exclusions import (anti-réimport après suppression) + filtre auto watch/compagnon
     // v31 = fin stance « tous ouverts » : réouverture HITL via reopen_fiscal_year (UI Clôture)
+
+    // v35 : débloque factures/imports 2024–2027 sur workspaces déjà existants
+    // (pas sur create neuf : version == 0, l’exercice choisi est inséré après).
+    if version > 0 && version < 35 {
+        let _ = closing::ensure_catchup_fiscal_years_open(conn)?;
+    }
 
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
     documents::backfill_imported_customer_invoices(conn)?;

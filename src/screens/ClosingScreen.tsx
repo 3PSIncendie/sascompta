@@ -173,6 +173,33 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
     }
   }
 
+  async function onEnsureCatchupYears() {
+    if (
+      !window.confirm(
+        "Ouvrir les exercices 2024 → 2027 pour rattrapage d’imports ?\n\n" +
+          "Les années manquantes seront créées (calendrier civil) et les années " +
+          "clôturées de cette plage seront rouvertes. Refermez-les une fois les factures rentrées.",
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const opened = await api.ensureCatchupFiscalYears();
+      const labels = opened.map((y) => y.label).join(", ");
+      setStatus(
+        `Exercices ouverts pour rattrapage : ${labels}. Imports et saisie 2026 possibles.`,
+      );
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onExportPack() {
     const y = years.find((x) => x.id === packYearId);
     const path = await save({
@@ -322,6 +349,16 @@ export function ClosingScreen({ workspace, onWorkspaceChange }: Props) {
             Un exercice clôturé peut être rouvert temporairement pour rattraper
             des imports de factures, puis refermé une fois tout rentré.
           </p>
+          <div className="btn-row" style={{ marginBottom: "0.75rem" }}>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => void onEnsureCatchupYears()}
+            >
+              Ouvrir 2024 → 2027 (rattrapage)
+            </button>
+          </div>
           {years.length === 0 && <p className="muted">Chargement…</p>}
           {years.length > 0 && (
             <div className="table-wrap">
