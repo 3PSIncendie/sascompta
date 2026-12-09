@@ -5,6 +5,10 @@ export type BillingDocumentPreviewProps = {
   model: BillingDocumentPreviewModel;
   /** Libellé accessibilité (ex. « Aperçu du devis »). */
   label?: string;
+  /** Badge chrome (défaut : aperçu live édition). */
+  badge?: string;
+  /** Texte d’aide sous le badge. */
+  hint?: string;
 };
 
 /**
@@ -13,12 +17,14 @@ export type BillingDocumentPreviewProps = {
 export function BillingDocumentPreview({
   model,
   label = "Aperçu du document",
+  badge = "Aperçu live",
+  hint = "Se met à jour à chaque saisie",
 }: BillingDocumentPreviewProps) {
   return (
     <aside className="billing-live-preview" aria-label={label}>
       <div className="billing-live-preview-chrome">
-        <span className="billing-live-preview-badge">Aperçu live</span>
-        <span className="muted small">Se met à jour à chaque saisie</span>
+        <span className="billing-live-preview-badge">{badge}</span>
+        {hint ? <span className="muted small">{hint}</span> : null}
       </div>
       <div className="billing-doc-sheet-scroll">
         <div className="billing-doc-a4-fit">

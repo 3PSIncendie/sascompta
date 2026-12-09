@@ -60,6 +60,7 @@ export function OrdersScreen({
   const [vatCodes, setVatCodes] = useState<VatCode[]>([]);
   const [mode, setMode] = useState<Mode>("list");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -403,6 +404,49 @@ export function OrdersScreen({
     return orders.find((o) => o.id === editingId)?.number ?? null;
   }, [editingId, orders]);
 
+  const selectedOrder = useMemo(
+    () => orders.find((o) => o.id === selectedId) ?? null,
+    [orders, selectedId],
+  );
+
+  useEffect(() => {
+    if (selectedId != null && !orders.some((o) => o.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [orders, selectedId]);
+
+  const selectedListPreview = useMemo(() => {
+    if (!selectedOrder) return null;
+    const party =
+      customers.find((c) => c.id === selectedOrder.thirdPartyId) ??
+      ({
+        id: selectedOrder.thirdPartyId,
+        code: selectedOrder.thirdPartyCode,
+        name: selectedOrder.thirdPartyName,
+        kind: "customer" as const,
+        accountNumber: "411",
+        active: true,
+      } satisfies ThirdParty);
+    const draft = orderToDraftLines(selectedOrder);
+    return buildBillingDocumentPreview({
+      docKind: "order",
+      title: "Commande",
+      number: draftPreviewNumber(
+        "CMD",
+        selectedOrder.issueDate,
+        selectedOrder.number,
+      ),
+      issueDate: selectedOrder.issueDate,
+      secondaryDate: "",
+      secondaryDateLabel: "",
+      org: organization,
+      client: party,
+      vatMode: selectedOrder.vatMode || "normale",
+      notes: selectedOrder.notes ?? "",
+      lines: draft.length ? draft : [emptyDraftLine()],
+    });
+  }, [customers, organization, selectedOrder]);
+
   const livePreview = useMemo(
     () =>
       buildBillingDocumentPreview({
@@ -592,155 +636,235 @@ export function OrdersScreen({
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
 
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>N°</th>
-              <th>Date</th>
-              <th>Client</th>
-              <th>Statut</th>
-              <th className="num">HT</th>
-              <th className="num">TTC</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {orders.length === 0 ? (
+      <div className="billing-list-layout">
+        <div className="table-wrap">
+          <table>
+            <thead>
               <tr>
-                <td colSpan={7} className="muted">
-                  Aucune commande — créez-en une ou confirmez un import PDF.
-                </td>
+                <th>N°</th>
+                <th>Date</th>
+                <th>Client</th>
+                <th>Statut</th>
+                <th className="num">HT</th>
+                <th className="num">TTC</th>
               </tr>
-            ) : (
-              orders.map((o) => (
-                <tr key={o.id}>
-                  <td>
-                    <button
-                      type="button"
-                      className="linkish"
-                      onClick={() => startEdit(o)}
-                    >
-                      {o.number}
-                    </button>
-                    {orderSourceHint(o.source) ? (
-                      <span
-                        className="muted"
-                        title="Commande importée depuis Import docs"
-                      >
-                        {" "}
-                        · {orderSourceHint(o.source)}
-                      </span>
-                    ) : null}
-                  </td>
-                  <td>{o.issueDate}</td>
-                  <td>
-                    {o.thirdPartyCode} — {o.thirdPartyName}
-                  </td>
-                  <td>
-                    <span className={`pill-status status-${o.status}`}>
-                      {statusLabel(o.status)}
-                    </span>
-                  </td>
-                  <td className="num">{formatEuros(o.htCents)}</td>
-                  <td className="num">{formatEuros(o.ttcCents)}</td>
-                  <td>
-                    <div className="btn-row tight">
-                      {(o.status === "draft" || o.status === "sent") && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          onClick={() => startEdit(o)}
-                        >
-                          Éditer
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={busy}
-                        onClick={() => void onPdf(o)}
-                        title="Enregistrer la commande en PDF"
-                      >
-                        Imprimer PDF
-                      </button>
-                      {o.status === "draft" && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          disabled={busy}
-                          onClick={() => void changeStatus(o.id, "sent")}
-                        >
-                          Marquer envoyée
-                        </button>
-                      )}
-                      {(o.status === "draft" || o.status === "sent") && (
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={busy}
-                          onClick={() => void changeStatus(o.id, "confirmed")}
-                        >
-                          Confirmer
-                        </button>
-                      )}
-                      {o.status !== "cancelled" && o.status !== "confirmed" && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          disabled={busy}
-                          onClick={() => void changeStatus(o.id, "cancelled")}
-                        >
-                          Annuler
-                        </button>
-                      )}
-                      {o.status === "confirmed" && !o.invoiceId && (
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={busy}
-                          onClick={() => void onConvert(o)}
-                          title="Crée une facture brouillon avec les mêmes lignes"
-                        >
-                          Facturer
-                        </button>
-                      )}
-                      {o.status === "confirmed" && o.invoiceId != null && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          onClick={() => onNavigate?.("factures")}
-                        >
-                          Voir facture
-                        </button>
-                      )}
-                      {o.status === "confirmed" && !o.invoiceId && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          disabled={busy}
-                          onClick={() => void changeStatus(o.id, "cancelled")}
-                        >
-                          Annuler
-                        </button>
-                      )}
-                      {o.status === "draft" && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          disabled={busy}
-                          onClick={() => void onDelete(o.id)}
-                        >
-                          Suppr.
-                        </button>
-                      )}
-                    </div>
+            </thead>
+            <tbody>
+              {orders.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="muted">
+                    Aucune commande — créez-en une ou confirmez un import PDF.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : (
+                orders.map((o) => (
+                  <tr
+                    key={o.id}
+                    className={`is-clickable${selectedId === o.id ? " selected" : ""}`}
+                    tabIndex={0}
+                    aria-selected={selectedId === o.id}
+                    onClick={() => setSelectedId(o.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedId(o.id);
+                      }
+                    }}
+                  >
+                    <td>
+                      {o.number}
+                      {orderSourceHint(o.source) ? (
+                        <span
+                          className="muted"
+                          title="Commande importée depuis Import docs"
+                        >
+                          {" "}
+                          · {orderSourceHint(o.source)}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td>{o.issueDate}</td>
+                    <td>
+                      {o.thirdPartyCode} — {o.thirdPartyName}
+                    </td>
+                    <td>
+                      <span className={`pill-status status-${o.status}`}>
+                        {statusLabel(o.status)}
+                      </span>
+                    </td>
+                    <td className="num">{formatEuros(o.htCents)}</td>
+                    <td className="num">{formatEuros(o.ttcCents)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {!selectedOrder ? (
+          <p className="muted billing-list-detail-empty">
+            Cliquez une commande pour afficher le détail, l’aperçu et les
+            actions à mener.
+          </p>
+        ) : (
+          <section
+            className="billing-list-detail"
+            aria-label={`Détail commande ${selectedOrder.number}`}
+          >
+            <div className="billing-list-detail-main">
+              <header className="billing-list-detail-head">
+                <h2>{selectedOrder.number}</h2>
+                <ul className="billing-list-detail-meta">
+                  <li>
+                    <strong>Client</strong> {selectedOrder.thirdPartyCode} —{" "}
+                    {selectedOrder.thirdPartyName}
+                  </li>
+                  <li>
+                    <strong>Date</strong> {selectedOrder.issueDate}
+                  </li>
+                  <li>
+                    <strong>Statut</strong>{" "}
+                    <span
+                      className={`pill-status status-${selectedOrder.status}`}
+                    >
+                      {statusLabel(selectedOrder.status)}
+                    </span>
+                  </li>
+                  <li>
+                    <strong>HT</strong> {formatEuros(selectedOrder.htCents)}
+                  </li>
+                  <li>
+                    <strong>TTC</strong> {formatEuros(selectedOrder.ttcCents)}
+                  </li>
+                  {selectedOrder.invoiceId != null ? (
+                    <li>
+                      <strong>Facture</strong> #{selectedOrder.invoiceId}
+                    </li>
+                  ) : null}
+                </ul>
+              </header>
+
+              <div className="billing-list-detail-actions">
+                <p className="muted small" style={{ margin: 0 }}>
+                  Actions à mener
+                </p>
+                <div className="btn-row tight">
+                  {(selectedOrder.status === "draft" ||
+                    selectedOrder.status === "sent") && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => startEdit(selectedOrder)}
+                    >
+                      Éditer
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => void onPdf(selectedOrder)}
+                    title="Enregistrer la commande en PDF"
+                  >
+                    Imprimer PDF
+                  </button>
+                  {selectedOrder.status === "draft" && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        void changeStatus(selectedOrder.id, "sent")
+                      }
+                    >
+                      Marquer envoyée
+                    </button>
+                  )}
+                  {(selectedOrder.status === "draft" ||
+                    selectedOrder.status === "sent") && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void changeStatus(selectedOrder.id, "confirmed")
+                      }
+                    >
+                      Confirmer
+                    </button>
+                  )}
+                  {selectedOrder.status !== "cancelled" &&
+                    selectedOrder.status !== "confirmed" && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          void changeStatus(selectedOrder.id, "cancelled")
+                        }
+                      >
+                        Annuler
+                      </button>
+                    )}
+                  {selectedOrder.status === "confirmed" &&
+                    !selectedOrder.invoiceId && (
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={busy}
+                        onClick={() => void onConvert(selectedOrder)}
+                        title="Crée une facture brouillon avec les mêmes lignes"
+                      >
+                        Facturer
+                      </button>
+                    )}
+                  {selectedOrder.status === "confirmed" &&
+                    selectedOrder.invoiceId != null && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => onNavigate?.("factures")}
+                      >
+                        Voir facture
+                      </button>
+                    )}
+                  {selectedOrder.status === "confirmed" &&
+                    !selectedOrder.invoiceId && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          void changeStatus(selectedOrder.id, "cancelled")
+                        }
+                      >
+                        Annuler
+                      </button>
+                    )}
+                  {selectedOrder.status === "draft" && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() => void onDelete(selectedOrder.id)}
+                    >
+                      Suppr.
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {selectedListPreview ? (
+              <BillingDocumentPreview
+                model={selectedListPreview}
+                label="Aperçu de la commande sélectionnée"
+                badge="Aperçu"
+                hint="Document sélectionné — une page A4"
+              />
+            ) : null}
+          </section>
+        )}
       </div>
     </PageChrome>
   );
