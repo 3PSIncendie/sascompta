@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { BillingDocumentPreview } from "../components/BillingDocumentPreview";
 import { BillingLinesEditor } from "../components/BillingLinesEditor";
@@ -120,6 +120,7 @@ export function InvoicesScreen({
   ]);
   const [depositHt, setDepositHt] = useState("500.00");
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const detailPanelRef = useRef<HTMLElement | null>(null);
   const [payInvoiceId, setPayInvoiceId] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState("virement");
@@ -1126,6 +1127,19 @@ export function InvoicesScreen({
     }
   }, [invoices, selectedId]);
 
+  function selectInvoiceRow(id: number) {
+    setSelectedId(id);
+  }
+
+  useEffect(() => {
+    if (selectedId == null) return;
+    // After commit: detail panel is mounted beside/above the list (not below the fold).
+    detailPanelRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  }, [selectedId]);
+
   const selectedListPreview = useMemo(() => {
     if (!selectedInvoice) return null;
     const party =
@@ -2012,11 +2026,11 @@ export function InvoicesScreen({
                     className={`is-clickable${selectedId === inv.id ? " selected" : ""}`}
                     tabIndex={0}
                     aria-selected={selectedId === inv.id}
-                    onClick={() => setSelectedId(inv.id)}
+                    onClick={() => selectInvoiceRow(inv.id)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        setSelectedId(inv.id);
+                        selectInvoiceRow(inv.id);
                       }
                     }}
                   >
@@ -2067,6 +2081,7 @@ export function InvoicesScreen({
           </p>
         ) : (
           <section
+            ref={detailPanelRef}
             className="billing-list-detail"
             aria-label={`Détail facture ${selectedInvoice.number ?? selectedInvoice.id}`}
           >
