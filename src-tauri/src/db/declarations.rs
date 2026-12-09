@@ -823,21 +823,8 @@ fn next_monthly_dsn_due(today: &str) -> String {
 }
 
 fn load_latest_fy(conn: &Connection) -> DbResult<FiscalYear> {
-    conn.query_row(
-        "SELECT id, label, start_date, end_date, status FROM fiscal_year
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(FiscalYear {
-                id: r.get(0)?,
-                label: r.get(1)?,
-                start_date: r.get(2)?,
-                end_date: r.get(3)?,
-                status: r.get(4)?,
-            })
-        },
-    )
-    .map_err(Into::into)
+    // Aligné sur Ma SAS : exercice courant (décalé préféré), pas le civil catch-up.
+    super::closing::current_fiscal_year(conn)
 }
 
 fn add_months_ymd(ymd: &str, months: i32) -> Option<String> {

@@ -559,20 +559,9 @@ pub fn set_invoice_billing_notes(
 
 pub fn load_workspace_info(conn: &Connection, path: &Path) -> DbResult<WorkspaceInfo> {
     let organization = load_organization(conn)?;
-    let fiscal_year = conn.query_row(
-        "SELECT id, label, start_date, end_date, status FROM fiscal_year
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(FiscalYear {
-                id: r.get(0)?,
-                label: r.get(1)?,
-                start_date: r.get(2)?,
-                end_date: r.get(3)?,
-                status: r.get(4)?,
-            })
-        },
-    )?;
+    // Même règle que Clôture / Ma SAS : ne pas laisser un civil catch-up
+    // (01/01–31/12) masquer l’exercice décalé déjà configuré (ex. fin 31/05).
+    let fiscal_year = closing::current_fiscal_year(conn)?;
     let profile = conn.query_row(
         "SELECT id, display_name FROM local_profile WHERE id = 1",
         [],
