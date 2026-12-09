@@ -227,7 +227,20 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
 
   async function send(text: string, mode: "text" | "voice") {
     const content = text.trim();
-    if (!content || busyRef.current) return;
+    if (!content || busyRef.current) {
+      // Early bail must not leave wake paused / conversation « active » sans micro.
+      if (
+        mode === "voice" &&
+        conversationRef.current &&
+        !listenStopRef.current &&
+        !busyRef.current
+      ) {
+        endConversation(null);
+      } else if (!busyRef.current) {
+        notifyHectorCommandListen(false);
+      }
+      return;
+    }
     setBusyState(true);
     setError(null);
     if (!(conversationRef.current && mode === "voice")) {
@@ -333,9 +346,14 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
       setError(
         "Reconnaissance vocale indisponible (Web Speech). Utilisez la saisie écrite.",
       );
+      // Wake may have paused itself — release so « bonjour Hector » recovers.
+      if (!conversationRef.current) notifyHectorCommandListen(false);
       return;
     }
-    if (busyRef.current) return;
+    if (busyRef.current) {
+      if (!conversationRef.current) notifyHectorCommandListen(false);
+      return;
+    }
     stopSpeaking();
     // Stop previous recognition without bumping gen twice — assign a fresh gen below.
     listenStopRef.current?.();
@@ -364,6 +382,9 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
           endConversation("Conversation terminée.");
           return;
         }
+        // Invalidate this recognition gen **before** send so a late onEnd cannot
+        // emit COMMAND_LISTEN_END (wake resume) while the voice turn is in flight.
+        listenGenRef.current += 1;
         // Keep wake paused during think/speak; beginListen re-asserts mic after.
         notifyHectorCommandListen(true);
         void send(t, "voice");
@@ -393,6 +414,11 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
         if (gen !== listenGenRef.current) return;
         listenStopRef.current = null;
         setListening(false);
+        // Do not resume wake if a voice turn just started (onFinal bumped gen).
+        if (busyRef.current) {
+          notifyHectorCommandListen(true);
+          return;
+        }
         notifyHectorCommandListen(false);
         // Web Speech sometimes ends the session (restart race). Keep free loop alive.
         if (conversationRef.current && !busyRef.current) {
@@ -426,29 +452,54 @@ export function BrainScreen({ workspace, onNavigate }: Props) {
     beginListen();
   }
 
+  // Escape hatch : conversation « active » sans micro ni busy = lock post-#167.
+  useEffect(() => {
+    if (!conversationActive || listening || busy) return;
+    const timer = window.setTimeout(() => {
+      if (
+        conversationRef.current &&
+        !busyRef.current &&
+        !listenStopRef.current
+      ) {
+        endConversation(
+          "Session vocale bloquée — relancez Parler ou dites « bonjour Hector ».",
+        );
+      }
+    }, 12_000);
+    return () => window.clearTimeout(timer);
+  }, [conversationActive, listening, busy]);
+
   // Wake word global → ouvrir Hector + conversation libre (reste de phrase éventuel).
   useEffect(() => {
     function handleWake(remainderRaw: string) {
       const remainder = remainderRaw.trim();
       stopSpeaking();
-      conversationRef.current = true;
-      setConversationActive(true);
       if (remainder) {
         if (matchHectorEndPhrase(remainder)) {
           endConversation("Conversation terminée.");
           return;
         }
+        if (busyRef.current) {
+          // Ne pas armer conversationActive si send ne pourra pas démarrer.
+          notifyHectorCommandListen(false);
+          setStatus("Hector est occupé — réessayez après la réponse en cours.");
+          return;
+        }
+        // Arm only when the voice turn can start (avoids lock if send bails).
+        conversationRef.current = true;
+        setConversationActive(true);
         // Keep wake paused while we think/speak (HectorWakeListener paused on wake
         // and only resumes on COMMAND_LISTEN_END — mark command listen during the turn).
         notifyHectorCommandListen(true);
         void send(remainder, "voice").finally(() => {
           // send → maybeSpeakAndContinue → beginListen will re-assert listen;
-          // if send bailed early, release wake pause so hotword recovers.
+          // if send bailed or conversation ended, release wake pause.
           if (!conversationRef.current) {
             notifyHectorCommandListen(false);
           }
         });
       } else {
+        // beginListen arms conversationActive only after STT checks pass.
         beginListen();
       }
     }
