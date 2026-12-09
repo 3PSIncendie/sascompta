@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   createActionLabel,
+  DEFAULT_CUSTOMER_CODE,
+  DEFAULT_CUSTOMER_NAME,
   excludeWorkspaceSelfCustomers,
   partyMatchesOrganization,
   submitActionLabel,
@@ -16,6 +18,11 @@ const org3psi = {
 };
 
 describe("thirdParty helpers", () => {
+  it("expose le client défaut Atlantique", () => {
+    expect(DEFAULT_CUSTOMER_NAME).toMatch(/Atlantique Automatisme Incendie/i);
+    expect(DEFAULT_CUSTOMER_CODE).toBe("CAAI");
+  });
+
   it("suggère le prochain code client / fournisseur", () => {
     expect(suggestThirdPartyCode([], "customer")).toBe("C001");
     expect(

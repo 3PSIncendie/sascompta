@@ -196,6 +196,11 @@ fn normalize_party_bic(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// Client par défaut quand la facture ne permet pas de reconnaître le tiers.
+pub const DEFAULT_CUSTOMER_NAME: &str = "Atlantique Automatisme Incendie";
+/// Code réservé (évite de voler C001/C002 démo au seed).
+pub const DEFAULT_CUSTOMER_CODE: &str = "CAAI";
+
 /// Désactive les clients qui sont en réalité la société du workspace (idempotent).
 pub fn purge_workspace_self_customers(conn: &Connection) -> DbResult<usize> {
     let org = match crate::db::load_organization(conn) {
@@ -218,6 +223,403 @@ pub fn purge_workspace_self_customers(conn: &Connection) -> DbResult<usize> {
         }
     }
     Ok(n)
+}
+
+fn load_third_party_by_id(conn: &Connection, id: i64) -> DbResult<ThirdParty> {
+    conn.query_row(
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
+         FROM third_party WHERE id = ?1",
+        params![id],
+        map_third_party_row,
+    )
+    .map_err(|_| "Tiers introuvable".into())
+}
+
+fn list_customers_raw(conn: &Connection, active_only: bool) -> DbResult<Vec<ThirdParty>> {
+    let sql = if active_only {
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
+         FROM third_party WHERE kind = 'customer' AND active = 1 ORDER BY id"
+    } else {
+        "SELECT id, code, name, kind, account_number, active, siret, email, address, routing_id, iban, bic
+         FROM third_party WHERE kind = 'customer' ORDER BY id"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], map_third_party_row)?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// Clé d’identité client : SIREN (9) si SIRET connu, sinon nom normalisé.
+pub fn customer_identity_key(name: &str, siret: Option<&str>) -> Option<String> {
+    if let Some(s) = siret {
+        let digits = digits_only(s);
+        if digits.len() >= 9 {
+            return Some(format!("siret:{}", &digits[..9]));
+        }
+    }
+    let norm = normalize_party_name(name);
+    if norm.len() >= 2 {
+        Some(format!("name:{norm}"))
+    } else {
+        None
+    }
+}
+
+fn customer_identity_of(tp: &ThirdParty) -> Option<String> {
+    customer_identity_key(&tp.name, tp.siret.as_deref())
+}
+
+/// True si nom/SIRET correspondent au même client (SIRET prioritaire, sinon nom).
+pub fn party_matches_customer(
+    tp: &ThirdParty,
+    name: Option<&str>,
+    siret: Option<&str>,
+) -> bool {
+    if tp.kind != "customer" {
+        return false;
+    }
+    if let Some(s) = siret {
+        let party = digits_only(s);
+        if let Some(ref tp_siret) = tp.siret {
+            let known = digits_only(tp_siret);
+            if party.len() >= 9 && known.len() >= 9 && party[..9] == known[..9] {
+                return true;
+            }
+        }
+    }
+    if let Some(n) = name {
+        let a = normalize_party_name(n);
+        let b = normalize_party_name(&tp.name);
+        if a.len() >= 2 && a == b {
+            return true;
+        }
+    }
+    false
+}
+
+/// Cherche un client actif déjà connu (SIRET puis nom normalisé).
+pub fn find_matching_customer(
+    conn: &Connection,
+    name: Option<&str>,
+    siret: Option<&str>,
+) -> DbResult<Option<ThirdParty>> {
+    let customers = list_customers_raw(conn, true)?;
+    if let Some(s) = siret {
+        let digits = digits_only(s);
+        if digits.len() >= 9 {
+            if let Some(hit) = customers.iter().find(|t| {
+                t.siret
+                    .as_deref()
+                    .map(|x| {
+                        let d = digits_only(x);
+                        d.len() >= 9 && d[..9] == digits[..9]
+                    })
+                    .unwrap_or(false)
+            }) {
+                return Ok(Some(hit.clone()));
+            }
+        }
+    }
+    if let Some(n) = name {
+        let needle = normalize_party_name(n);
+        if needle.len() >= 2 {
+            if let Some(hit) = customers
+                .into_iter()
+                .find(|t| normalize_party_name(&t.name) == needle)
+            {
+                return Ok(Some(hit));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn next_customer_code(conn: &Connection) -> DbResult<String> {
+    let mut stmt = conn.prepare(
+        "SELECT code FROM third_party WHERE kind = 'customer'",
+    )?;
+    let codes = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut max = 0i64;
+    for code in codes.filter_map(|r| r.ok()) {
+        let trimmed = code.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix('C')
+            .or_else(|| trimmed.strip_prefix('c'))
+        {
+            if let Ok(n) = rest.parse::<i64>() {
+                max = max.max(n);
+            }
+        }
+    }
+    Ok(format!("C{:03}", max + 1))
+}
+
+/// Crée ou réactive « Atlantique Automatisme Incendie » (un seul code).
+pub fn ensure_default_customer(conn: &Connection) -> DbResult<ThirdParty> {
+    if let Some(existing) =
+        find_matching_customer(conn, Some(DEFAULT_CUSTOMER_NAME), None)?
+    {
+        if !existing.active {
+            conn.execute(
+                "UPDATE third_party SET active = 1, name = ?1 WHERE id = ?2",
+                params![DEFAULT_CUSTOMER_NAME, existing.id],
+            )?;
+            return load_third_party_by_id(conn, existing.id);
+        }
+        // Harmonise le libellé canonique sans toucher au code.
+        if existing.name != DEFAULT_CUSTOMER_NAME {
+            conn.execute(
+                "UPDATE third_party SET name = ?1 WHERE id = ?2",
+                params![DEFAULT_CUSTOMER_NAME, existing.id],
+            )?;
+            return load_third_party_by_id(conn, existing.id);
+        }
+        return Ok(existing);
+    }
+    // Client inactif hors filtre active_only ?
+    let all = list_customers_raw(conn, false)?;
+    if let Some(inactive) = all.into_iter().find(|t| {
+        normalize_party_name(&t.name) == normalize_party_name(DEFAULT_CUSTOMER_NAME)
+    }) {
+        conn.execute(
+            "UPDATE third_party SET active = 1, name = ?1 WHERE id = ?2",
+            params![DEFAULT_CUSTOMER_NAME, inactive.id],
+        )?;
+        return load_third_party_by_id(conn, inactive.id);
+    }
+    // Préfère le code réservé CAAI s’il est libre, sinon prochain C###.
+    let code_taken: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM third_party WHERE code = ?1",
+        params![DEFAULT_CUSTOMER_CODE],
+        |r| r.get(0),
+    )?;
+    let code = if code_taken == 0 {
+        DEFAULT_CUSTOMER_CODE.to_string()
+    } else {
+        next_customer_code(conn)?
+    };
+    create_third_party(
+        conn,
+        &CreateThirdPartyInput {
+            code,
+            name: DEFAULT_CUSTOMER_NAME.into(),
+            kind: "customer".into(),
+            siret: None,
+            email: None,
+            address: None,
+            routing_id: None,
+            iban: None,
+            bic: None,
+        },
+    )
+}
+
+/// Client reconnu, sinon défaut Atlantique (crée si besoin).
+pub fn resolve_customer_or_default(
+    conn: &Connection,
+    name: Option<&str>,
+    siret: Option<&str>,
+) -> DbResult<ThirdParty> {
+    if let Some(hit) = find_matching_customer(conn, name, siret)? {
+        return Ok(hit);
+    }
+    // Nom vide / non reconnu → défaut.
+    ensure_default_customer(conn)
+}
+
+fn count_customer_refs(conn: &Connection, id: i64) -> DbResult<i64> {
+    let inv: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM invoice WHERE third_party_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let quotes: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM quote WHERE third_party_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let orders: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM customer_order WHERE third_party_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let lines: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM entry_line WHERE third_party_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    Ok(inv + quotes + orders + lines)
+}
+
+/// Réaffecte toutes les FK métier d’un tiers vers un autre (intégrité comptable).
+pub fn reassign_third_party_refs(
+    conn: &Connection,
+    from_id: i64,
+    to_id: i64,
+    to_code: &str,
+) -> DbResult<()> {
+    if from_id == to_id {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE invoice SET third_party_id = ?1 WHERE third_party_id = ?2",
+        params![to_id, from_id],
+    )?;
+    conn.execute(
+        "UPDATE quote SET third_party_id = ?1 WHERE third_party_id = ?2",
+        params![to_id, from_id],
+    )?;
+    conn.execute(
+        "UPDATE customer_order SET third_party_id = ?1 WHERE third_party_id = ?2",
+        params![to_id, from_id],
+    )?;
+    conn.execute(
+        "UPDATE entry_line SET third_party_id = ?1, comp_aux_num = ?2
+         WHERE third_party_id = ?3",
+        params![to_id, to_code, from_id],
+    )?;
+    Ok(())
+}
+
+fn prefer_customer_keeper(a: &ThirdParty, b: &ThirdParty, refs_a: i64, refs_b: i64) -> bool {
+    let a_default = normalize_party_name(&a.name) == normalize_party_name(DEFAULT_CUSTOMER_NAME);
+    let b_default = normalize_party_name(&b.name) == normalize_party_name(DEFAULT_CUSTOMER_NAME);
+    if a_default != b_default {
+        return a_default;
+    }
+    if a.active != b.active {
+        return a.active;
+    }
+    if refs_a != refs_b {
+        return refs_a > refs_b;
+    }
+    // Préfère un code C### « propre », puis le plus petit id.
+    let score = |tp: &ThirdParty| -> (i32, i64, i64) {
+        let c = tp.code.trim();
+        let is_c = c
+            .strip_prefix('C')
+            .or_else(|| c.strip_prefix('c'))
+            .and_then(|r| r.parse::<i64>().ok())
+            .map(|n| (0, n))
+            .unwrap_or((1, i64::MAX));
+        (is_c.0, is_c.1, tp.id)
+    };
+    score(a) <= score(b)
+}
+
+/// Fusionne les doublons clients (même SIREN / même nom) → un seul code actif.
+pub fn merge_duplicate_customers(conn: &Connection) -> DbResult<usize> {
+    let customers = list_customers_raw(conn, false)?;
+    use std::collections::HashMap;
+    let mut groups: HashMap<String, Vec<ThirdParty>> = HashMap::new();
+    for tp in customers {
+        if let Some(key) = customer_identity_of(&tp) {
+            groups.entry(key).or_default().push(tp);
+        }
+    }
+    let mut merged = 0usize;
+    for (_key, mut group) in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        // Choisit le keeper.
+        let mut keeper = group.remove(0);
+        let mut keeper_refs = count_customer_refs(conn, keeper.id)?;
+        let mut losers = Vec::new();
+        for cand in group {
+            let cand_refs = count_customer_refs(conn, cand.id)?;
+            if prefer_customer_keeper(&cand, &keeper, cand_refs, keeper_refs) {
+                losers.push(keeper);
+                keeper = cand;
+                keeper_refs = cand_refs;
+            } else {
+                losers.push(cand);
+            }
+        }
+        if !keeper.active {
+            conn.execute(
+                "UPDATE third_party SET active = 1 WHERE id = ?1",
+                params![keeper.id],
+            )?;
+            keeper.active = true;
+        }
+        for loser in losers {
+            reassign_third_party_refs(conn, loser.id, keeper.id, &keeper.code)?;
+            conn.execute(
+                "UPDATE third_party SET active = 0 WHERE id = ?1",
+                params![loser.id],
+            )?;
+            merged += 1;
+        }
+    }
+    Ok(merged)
+}
+
+/// Factures / devis / commandes encore pointées sur « moi » → client défaut.
+pub fn remap_self_customer_documents_to_default(conn: &Connection) -> DbResult<usize> {
+    let org = match crate::db::load_organization(conn) {
+        Ok(o) => o,
+        Err(_) => return Ok(0),
+    };
+    let default_tp = ensure_default_customer(conn)?;
+    let all = list_customers_raw(conn, false)?;
+    let mut n = 0usize;
+    for tp in all {
+        if !is_workspace_self_customer(&org, &tp) {
+            continue;
+        }
+        if tp.id == default_tp.id {
+            continue;
+        }
+        let before_inv: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM invoice WHERE third_party_id = ?1",
+            params![tp.id],
+            |r| r.get(0),
+        )?;
+        let before_q: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM quote WHERE third_party_id = ?1",
+            params![tp.id],
+            |r| r.get(0),
+        )?;
+        let before_o: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM customer_order WHERE third_party_id = ?1",
+            params![tp.id],
+            |r| r.get(0),
+        )?;
+        let before_el: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM entry_line WHERE third_party_id = ?1",
+            params![tp.id],
+            |r| r.get(0),
+        )?;
+        reassign_third_party_refs(conn, tp.id, default_tp.id, &default_tp.code)?;
+        n += (before_inv + before_q + before_o + before_el) as usize;
+    }
+    Ok(n)
+}
+
+/// Nettoyage idempotent à l’ouverture : un code par client + défaut Atlantique.
+pub fn cleanup_customer_codes(conn: &Connection) -> DbResult<CleanupCustomerCodesReport> {
+    let purged_self = purge_workspace_self_customers(conn)?;
+    let default_tp = ensure_default_customer(conn)?;
+    let remapped_self_docs = remap_self_customer_documents_to_default(conn)?;
+    let merged_duplicates = merge_duplicate_customers(conn)?;
+    // Re-ensure après merge (si Atlantique était un doublon absorbé ailleurs).
+    let default_tp = ensure_default_customer(conn).unwrap_or(default_tp);
+    Ok(CleanupCustomerCodesReport {
+        purged_self,
+        remapped_self_docs,
+        merged_duplicates,
+        default_customer_id: default_tp.id,
+        default_customer_code: default_tp.code,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct CleanupCustomerCodesReport {
+    pub purged_self: usize,
+    pub remapped_self_docs: usize,
+    pub merged_duplicates: usize,
+    pub default_customer_id: i64,
+    pub default_customer_code: String,
 }
 
 pub fn list_third_parties(conn: &Connection) -> DbResult<Vec<ThirdParty>> {
@@ -248,6 +650,16 @@ pub fn create_third_party(conn: &Connection, input: &CreateThirdPartyInput) -> D
             if party_matches_organization(&org, Some(&input.name), input.siret.as_deref()) {
                 return Err(SELF_AS_CUSTOMER_ERR.into());
             }
+        }
+        // Un code par client : refuse un doublon actif (SIRET / raison sociale).
+        if let Some(existing) =
+            find_matching_customer(conn, Some(&input.name), input.siret.as_deref())?
+        {
+            return Err(format!(
+                "Ce client existe déjà sous le code {} — un seul code par client.",
+                existing.code
+            )
+            .into());
         }
     }
     let iban = normalize_party_iban(input.iban.as_deref());
@@ -614,6 +1026,13 @@ mod tests {
         let path = dir.path().join("reverse.sascompta");
         create_demo_workspace(&path).unwrap();
         let conn = open_connection(&path).unwrap();
+        let supplier_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'F001'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
 
         let before = vat_report(&conn, "2026-01-01", "2026-12-31").unwrap();
 
@@ -659,7 +1078,7 @@ mod tests {
                     debit_cents: 0,
                     credit_cents: 10_000,
                     vat_code: None,
-                    third_party_id: Some(1),
+                    third_party_id: Some(supplier_id),
                     comp_aux_type: None,
                     comp_aux_num: None,
                 },
@@ -845,6 +1264,165 @@ mod tests {
             Some("3PSI SAS"),
             None,
         ));
+    }
+
+    #[test]
+    fn cleanup_ensures_atlantique_merges_duplicates_and_defaults() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("clients-clean.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        // Doublons même client (nom normalisé).
+        create_third_party(
+            &conn,
+            &CreateThirdPartyInput {
+                code: "C910".into(),
+                name: "Beta Client SAS".into(),
+                kind: "customer".into(),
+                siret: Some("11122233300012".into()),
+                email: None,
+                address: None,
+                routing_id: None,
+                iban: None,
+                bic: None,
+            },
+        )
+        .unwrap();
+        // Bypass create guard pour simuler un doublon legacy.
+        conn.execute(
+            "INSERT INTO third_party(code, name, kind, account_number, active, siret)
+             VALUES ('C911', 'Beta Client', 'customer', '411', 1, '11122233300099')",
+            [],
+        )
+        .unwrap();
+        let dup_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C911'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        // Facture pointée sur le doublon.
+        conn.execute(
+            "INSERT INTO invoice(
+                number, kind, third_party_id, status, issue_date, due_date,
+                ht_cents, vat_cents, ttc_cents, paid_cents, vat_mode, vat_code,
+                created_at, updated_at, source
+             ) VALUES (
+                'TEST-DUP-1', 'standard', ?1, 'issued', '2026-06-01', '2026-07-01',
+                1000, 200, 1200, 0, 'normale', 'T20C',
+                '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', 'native'
+             )",
+            params![dup_id],
+        )
+        .unwrap();
+
+        let report = cleanup_customer_codes(&conn).unwrap();
+        assert_eq!(report.default_customer_code, DEFAULT_CUSTOMER_CODE);
+        assert!(report.merged_duplicates >= 1);
+
+        let active_beta: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM third_party
+                 WHERE kind = 'customer' AND active = 1
+                   AND replace(coalesce(siret,''), ' ', '') LIKE '111222333%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active_beta, 1, "un seul code actif pour Beta");
+
+        let inv_tp: i64 = conn
+            .query_row(
+                "SELECT third_party_id FROM invoice WHERE number = 'TEST-DUP-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let keeper_active: i64 = conn
+            .query_row(
+                "SELECT active FROM third_party WHERE id = ?1",
+                params![inv_tp],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(keeper_active, 1);
+
+        // Non reconnu → Atlantique.
+        let fallback = resolve_customer_or_default(&conn, Some("Inconnu XYZ"), None).unwrap();
+        assert_eq!(fallback.name, DEFAULT_CUSTOMER_NAME);
+        assert_eq!(fallback.code, report.default_customer_code);
+
+        // Doublon refusé à la création.
+        let dup_create = create_third_party(
+            &conn,
+            &CreateThirdPartyInput {
+                code: "C999".into(),
+                name: "Atlantique Automatisme Incendie".into(),
+                kind: "customer".into(),
+                siret: None,
+                email: None,
+                address: None,
+                routing_id: None,
+                iban: None,
+                bic: None,
+            },
+        );
+        assert!(dup_create.is_err());
+    }
+
+    #[test]
+    fn cleanup_remaps_self_customer_invoices_to_atlantique() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("self-remap.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "UPDATE organization SET name = '3PSI', siren = '933627960', siret = '93362796000018'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO third_party(code, name, kind, account_number, active, siret)
+             VALUES ('C902', '3PSI SAS', 'customer', '411', 1, '93362796000018')",
+            [],
+        )
+        .unwrap();
+        let self_id: i64 = conn
+            .query_row(
+                "SELECT id FROM third_party WHERE code = 'C902'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO invoice(
+                number, kind, third_party_id, status, issue_date, due_date,
+                ht_cents, vat_cents, ttc_cents, paid_cents, vat_mode, vat_code,
+                created_at, updated_at, source
+             ) VALUES (
+                'SELF-1', 'standard', ?1, 'issued', '2026-06-01', '2026-07-01',
+                1000, 0, 1000, 0, 'sans', 'TEX',
+                '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', 'native'
+             )",
+            params![self_id],
+        )
+        .unwrap();
+
+        let report = cleanup_customer_codes(&conn).unwrap();
+        assert!(report.purged_self >= 1 || report.remapped_self_docs >= 1);
+        let inv_name: String = conn
+            .query_row(
+                "SELECT tp.name FROM invoice i
+                 JOIN third_party tp ON tp.id = i.third_party_id
+                 WHERE i.number = 'SELF-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(inv_name, DEFAULT_CUSTOMER_NAME);
     }
 
     #[test]

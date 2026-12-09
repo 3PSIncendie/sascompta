@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 36;
+pub const SCHEMA_VERSION: i32 = 37;
 pub const DEMO_PASSWORD: &str = "SecretPass1";
 
 #[derive(Debug, Error)]
@@ -243,6 +243,7 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // v34 = OFX/CSV multi-mouvements (SC-181) — parse dans extraction_json, pas de table
     // v35 = rattrapage exercices 2024→2027 ouverts (SC-199) — create + reopen one-shot
     // v36 = réalignement écritures / imports sur exercice de la date d’émission (SC-203)
+    // v37 = codes clients uniques + défaut Atlantique Automatisme Incendie (SC-209)
     // v19 = devis client importé → fiche Commercial / Devis + liens import↔quote
     // v20 = commandes clients (Commercial → Commandes) + import customer_order
     // v21 = (historique) stance temporaire « tous ouverts » — retirée en v31
@@ -267,8 +268,9 @@ pub fn migrate(conn: &Connection) -> DbResult<()> {
     // Idempotent : à chaque ouverture, recrée les fiches manquantes (no-op si déjà liées).
     documents::backfill_imported_customer_invoices(conn)?;
 
-    // Mono-SAS : la société du workspace n’est pas un client — désactive les « moi » déjà créés.
-    let _ = tax::purge_workspace_self_customers(conn)?;
+    // Mono-SAS : purge « moi » + un code par client + défaut Atlantique (idempotent).
+    // Remplace l’ancien purge_workspace_self_customers seul (toujours exécuté à l’ouverture).
+    let _ = tax::cleanup_customer_codes(conn)?;
 
     if version < SCHEMA_VERSION {
         conn.execute(
