@@ -7,6 +7,11 @@ import type {
 
 export type ThirdPartyKind = "customer" | "supplier";
 
+/** Client par défaut si la facture ne permet pas de reconnaître le tiers. */
+export const DEFAULT_CUSTOMER_NAME = "Atlantique Automatisme Incendie";
+/** Code réservé côté workspace (migration / ensure). */
+export const DEFAULT_CUSTOMER_CODE = "CAAI";
+
 /** Chiffres seuls (SIREN/SIRET). */
 export function digitsOnly(value: string): string {
   return value.replace(/\D/g, "");

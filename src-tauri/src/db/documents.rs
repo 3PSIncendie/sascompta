@@ -2228,12 +2228,16 @@ fn match_third_party(
     name: Option<&str>,
     siret: Option<&str>,
 ) -> DbResult<Option<ThirdParty>> {
+    // Clients : un code par client ; non reconnu → Atlantique Automatisme Incendie.
+    if kind == "customer" {
+        return Ok(Some(tax::resolve_customer_or_default(conn, name, siret)?));
+    }
     if let Some(s) = siret {
         let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
         if digits.len() >= 9 {
             let found = conn
                 .query_row(
-                    "SELECT id FROM third_party WHERE kind = ?1
+                    "SELECT id FROM third_party WHERE kind = ?1 AND active = 1
                      AND replace(coalesce(siret,''), ' ', '') LIKE ?2 || '%'
                      LIMIT 1",
                     params![kind, digits],
@@ -2248,13 +2252,15 @@ fn match_third_party(
         }
     }
     if let Some(n) = name {
-        let needle = n.trim().to_lowercase();
-        if needle.len() >= 3 {
+        let needle = tax::normalize_party_name(n);
+        if needle.len() >= 2 {
             let parties = tax::list_third_parties(conn)?;
             let hit = parties.into_iter().find(|t| {
                 t.kind == kind
-                    && (t.name.to_lowercase().contains(&needle)
-                        || needle.contains(&t.name.to_lowercase()))
+                    && t.active
+                    && (tax::normalize_party_name(&t.name) == needle
+                        || t.name.to_lowercase().contains(&needle)
+                        || needle.contains(&tax::normalize_party_name(&t.name)))
             });
             return Ok(hit);
         }
@@ -3130,33 +3136,51 @@ fn ensure_party_for_confirm(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+
+    // Clients : reconnus → code existant ; sinon défaut Atlantique (pas de nouveau code Import).
+    if kind == "customer" {
+        if let Some(n) = name {
+            if let Ok(org) = super::load_organization(conn) {
+                if tax::party_matches_organization(
+                    &org,
+                    Some(n),
+                    input.create_supplier_siret.as_deref(),
+                ) {
+                    return Err(
+                        "La société du workspace (Ma SAS) ne peut pas être un client — c’est vous."
+                            .into(),
+                    );
+                }
+            }
+        } else if !required {
+            return Ok(None);
+        }
+        let tp = tax::resolve_customer_or_default(
+            conn,
+            name,
+            input.create_supplier_siret.as_deref(),
+        )?;
+        return Ok(Some((tp.id, tp.code)));
+    }
+
     if name.is_none() {
         if required {
-            let label = if kind == "customer" {
-                "Choisissez un client ou indiquez un nom pour en créer un"
-            } else {
-                "Choisissez un fournisseur ou indiquez un nom pour en créer un"
-            };
-            return Err(label.into());
+            return Err(
+                "Choisissez un fournisseur ou indiquez un nom pour en créer un".into(),
+            );
         }
         return Ok(None);
     }
     let name = name.unwrap();
-    if kind == "customer" {
-        if let Ok(org) = super::load_organization(conn) {
-            if tax::party_matches_organization(
-                &org,
-                Some(name),
-                input.create_supplier_siret.as_deref(),
-            ) {
-                return Err(
-                    "La société du workspace (Ma SAS) ne peut pas être un client — c’est vous."
-                        .into(),
-                );
-            }
-        }
+    // Fournisseur : réutilise un match SIRET/nom si possible, sinon crée.
+    if let Some(hit) = match_third_party(
+        conn,
+        "supplier",
+        Some(name),
+        input.create_supplier_siret.as_deref(),
+    )? {
+        return Ok(Some((hit.id, hit.code)));
     }
-    let prefix = if kind == "customer" { "C" } else { "F" };
     let code = input
         .create_supplier_code
         .clone()
@@ -3169,14 +3193,14 @@ fn ensure_party_for_confirm(
                     |r| r.get::<_, i64>(0),
                 )
                 .unwrap_or(1);
-            format!("{prefix}{next}")
+            format!("F{next}")
         });
     let tp = tax::create_third_party(
         conn,
         &CreateThirdPartyInput {
             code: code.clone(),
             name: name.to_string(),
-            kind: kind.into(),
+            kind: "supplier".into(),
             siret: input.create_supplier_siret.clone(),
             email: None,
             address: None,
@@ -4719,6 +4743,74 @@ Total TTC 120,00 €
         assert!(!lines.iter().any(|l| l.account_number == "4452"));
         let prod = lines.iter().find(|l| l.account_number == "706").unwrap();
         assert_eq!(prod.vat_code.as_deref(), Some("T20R"));
+    }
+
+    #[test]
+    fn unrecognized_customer_resolves_to_atlantique_default() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("demo.sascompta");
+        let info = db::create_demo_workspace(&ws).unwrap();
+        let (conn, _) = db::open_workspace(&info.path, db::DEMO_PASSWORD).unwrap();
+
+        let matched = match_third_party(
+            &conn,
+            "customer",
+            Some("Société Inconnue Completement"),
+            None,
+        )
+        .unwrap()
+        .expect("default customer");
+        assert_eq!(matched.name, tax::DEFAULT_CUSTOMER_NAME);
+        assert_eq!(matched.code, tax::DEFAULT_CUSTOMER_CODE);
+
+        let pdf = dir.path().join("fa-inconnu.pdf");
+        write_simple_pdf(
+            &pdf,
+            "FACTURE N° INC-1\n3PSI SAS\nSIRET 93362796000018\nFacturé à : Société Inconnue Completement\nTotal HT 100,00\nTVA 20,00\nTotal TTC 120,00",
+        );
+        conn.execute(
+            "UPDATE organization SET name = '3PSI', siren = '933627960', siret = '93362796000018'",
+            [],
+        )
+        .unwrap();
+        let doc = analyze_document(&conn, Path::new(&info.path), &pdf).unwrap();
+        let confirmed = confirm_document_import(
+            &conn,
+            doc.id,
+            &ConfirmDocumentImportInput {
+                doc_type: "customer_invoice".into(),
+                entry_date: "2026-07-10".into(),
+                piece_ref: "INC-1".into(),
+                label: "Import INC-1".into(),
+                journal_code: "VTE".into(),
+                ht_cents: 10_000,
+                vat_cents: Some(2_000),
+                rate_bp: 2000,
+                vat_mode: "normale".into(),
+                vat_code: "T20C".into(),
+                ht_account: "706".into(),
+                counterpart_account: Some("411".into()),
+                bank_direction: None,
+                third_party_id: None,
+                create_supplier_name: Some("Société Inconnue Completement".into()),
+                create_supplier_code: Some("C777".into()),
+                create_supplier_siret: None,
+                is_credit_note: false,
+            },
+        )
+        .unwrap();
+        let inv = billing::get_invoice(&conn, confirmed.invoice_id.unwrap()).unwrap();
+        assert_eq!(inv.third_party_name, tax::DEFAULT_CUSTOMER_NAME);
+        assert_eq!(inv.third_party_code, tax::DEFAULT_CUSTOMER_CODE);
+        // Pas de nouveau code client créé pour l’inconnu.
+        let weird: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM third_party WHERE code = 'C777'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(weird, 0);
     }
 
     #[test]
