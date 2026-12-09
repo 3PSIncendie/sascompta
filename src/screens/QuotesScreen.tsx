@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { BillingDocumentPreview } from "../components/BillingDocumentPreview";
 import { BillingLinesEditor } from "../components/BillingLinesEditor";
@@ -66,6 +66,7 @@ export function QuotesScreen({
   const [mode, setMode] = useState<Mode>(PREVIEW_EDIT ? "edit" : "list");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const detailPanelRef = useRef<HTMLElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -484,6 +485,18 @@ export function QuotesScreen({
     }
   }, [quotes, selectedId]);
 
+  function selectQuoteRow(id: number) {
+    setSelectedId(id);
+  }
+
+  useEffect(() => {
+    if (selectedId == null) return;
+    detailPanelRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  }, [selectedId]);
+
   const selectedListPreview = useMemo(() => {
     if (!selectedQuote) return null;
     const party =
@@ -713,11 +726,11 @@ export function QuotesScreen({
                     className={`is-clickable${selectedId === q.id ? " selected" : ""}`}
                     tabIndex={0}
                     aria-selected={selectedId === q.id}
-                    onClick={() => setSelectedId(q.id)}
+                    onClick={() => selectQuoteRow(q.id)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        setSelectedId(q.id);
+                        selectQuoteRow(q.id);
                       }
                     }}
                   >
@@ -758,6 +771,7 @@ export function QuotesScreen({
           </p>
         ) : (
           <section
+            ref={detailPanelRef}
             className="billing-list-detail"
             aria-label={`Détail devis ${selectedQuote.number}`}
           >

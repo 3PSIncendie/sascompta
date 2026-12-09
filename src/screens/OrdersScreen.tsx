@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { BillingDocumentPreview } from "../components/BillingDocumentPreview";
 import { BillingLinesEditor } from "../components/BillingLinesEditor";
@@ -61,6 +61,7 @@ export function OrdersScreen({
   const [mode, setMode] = useState<Mode>("list");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const detailPanelRef = useRef<HTMLElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -415,6 +416,18 @@ export function OrdersScreen({
     }
   }, [orders, selectedId]);
 
+  function selectOrderRow(id: number) {
+    setSelectedId(id);
+  }
+
+  useEffect(() => {
+    if (selectedId == null) return;
+    detailPanelRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  }, [selectedId]);
+
   const selectedListPreview = useMemo(() => {
     if (!selectedOrder) return null;
     const party =
@@ -663,11 +676,11 @@ export function OrdersScreen({
                     className={`is-clickable${selectedId === o.id ? " selected" : ""}`}
                     tabIndex={0}
                     aria-selected={selectedId === o.id}
-                    onClick={() => setSelectedId(o.id)}
+                    onClick={() => selectOrderRow(o.id)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        setSelectedId(o.id);
+                        selectOrderRow(o.id);
                       }
                     }}
                   >
@@ -708,6 +721,7 @@ export function OrdersScreen({
           </p>
         ) : (
           <section
+            ref={detailPanelRef}
             className="billing-list-detail"
             aria-label={`Détail commande ${selectedOrder.number}`}
           >
