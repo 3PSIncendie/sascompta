@@ -65,6 +65,7 @@ export function QuotesScreen({
   const [vatCodes, setVatCodes] = useState<VatCode[]>([]);
   const [mode, setMode] = useState<Mode>(PREVIEW_EDIT ? "edit" : "list");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -472,6 +473,49 @@ export function QuotesScreen({
     ],
   );
 
+  const selectedQuote = useMemo(
+    () => quotes.find((q) => q.id === selectedId) ?? null,
+    [quotes, selectedId],
+  );
+
+  useEffect(() => {
+    if (selectedId != null && !quotes.some((q) => q.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [quotes, selectedId]);
+
+  const selectedListPreview = useMemo(() => {
+    if (!selectedQuote) return null;
+    const party =
+      customers.find((c) => c.id === selectedQuote.thirdPartyId) ??
+      ({
+        id: selectedQuote.thirdPartyId,
+        code: selectedQuote.thirdPartyCode,
+        name: selectedQuote.thirdPartyName,
+        kind: "customer" as const,
+        accountNumber: "411",
+        active: true,
+      } satisfies ThirdParty);
+    const draft = quoteToDraftLines(selectedQuote);
+    return buildBillingDocumentPreview({
+      docKind: "quote",
+      title: "Devis",
+      number: draftPreviewNumber(
+        "DEV",
+        selectedQuote.issueDate,
+        selectedQuote.number,
+      ),
+      issueDate: selectedQuote.issueDate,
+      secondaryDate: selectedQuote.validUntil ?? "",
+      secondaryDateLabel: "Date d'expiration",
+      org: organization,
+      client: party,
+      vatMode: selectedQuote.vatMode || "normale",
+      notes: selectedQuote.notes ?? "",
+      lines: draft.length ? draft : [emptyDraftLine()],
+    });
+  }, [customers, organization, selectedQuote]);
+
   if (mode === "edit") {
     return (
       <PageChrome
@@ -642,136 +686,205 @@ export function QuotesScreen({
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
 
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>N°</th>
-              <th>Date</th>
-              <th>Client</th>
-              <th>Statut</th>
-              <th className="num">HT</th>
-              <th className="num">TTC</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {quotes.length === 0 ? (
+      <div className="billing-list-layout">
+        <div className="table-wrap">
+          <table>
+            <thead>
               <tr>
-                <td colSpan={7} className="muted">
-                  Aucun devis — créez votre première proposition.
-                </td>
+                <th>N°</th>
+                <th>Date</th>
+                <th>Client</th>
+                <th>Statut</th>
+                <th className="num">HT</th>
+                <th className="num">TTC</th>
               </tr>
-            ) : (
-              quotes.map((q) => (
-                <tr key={q.id}>
-                  <td>
-                    <button
-                      type="button"
-                      className="linkish"
-                      onClick={() => startEdit(q)}
-                    >
-                      {q.number}
-                    </button>
-                    {quoteSourceHint(q.source) ? (
-                      <span
-                        className="muted"
-                        title="Devis importé depuis Import docs"
-                      >
-                        {" "}
-                        · {quoteSourceHint(q.source)}
-                      </span>
-                    ) : null}
-                  </td>
-                  <td>{q.issueDate}</td>
-                  <td>
-                    {q.thirdPartyCode} — {q.thirdPartyName}
-                  </td>
-                  <td>
-                    <span className={`pill-status status-${q.status}`}>
-                      {statusLabel(q.status)}
-                    </span>
-                  </td>
-                  <td className="num">{formatEuros(q.htCents)}</td>
-                  <td className="num">{formatEuros(q.ttcCents)}</td>
-                  <td>
-                    <div className="btn-row tight">
-                      {isQuoteEditable(q.status) && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          onClick={() => startEdit(q)}
-                        >
-                          Éditer
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={busy}
-                        onClick={() => void onPdf(q)}
-                        title="Enregistrer le devis en PDF"
-                      >
-                        Imprimer PDF
-                      </button>
-                      {q.status === "draft" && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          disabled={busy}
-                          onClick={() => void changeStatus(q.id, "sent")}
-                        >
-                          Marquer envoyé
-                        </button>
-                      )}
-                      {(q.status === "draft" || q.status === "sent") && (
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={busy}
-                          onClick={() => void changeStatus(q.id, "accepted")}
-                          title="Passe le devis en statut Accepté (validé)"
-                        >
-                          Valider
-                        </button>
-                      )}
-                      {q.status === "accepted" && (
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={busy}
-                          onClick={() => void onConvert(q)}
-                          title="Crée une facture brouillon et ouvre Factures"
-                        >
-                          Transformer en facture
-                        </button>
-                      )}
-                      {q.status === "invoiced" && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          onClick={() => onNavigate?.("factures")}
-                        >
-                          Voir factures
-                        </button>
-                      )}
-                      {q.status === "draft" && (
-                        <button
-                          type="button"
-                          className="ghost"
-                          disabled={busy}
-                          onClick={() => void onDelete(q.id)}
-                        >
-                          Suppr.
-                        </button>
-                      )}
-                    </div>
+            </thead>
+            <tbody>
+              {quotes.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="muted">
+                    Aucun devis — créez votre première proposition.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : (
+                quotes.map((q) => (
+                  <tr
+                    key={q.id}
+                    className={`is-clickable${selectedId === q.id ? " selected" : ""}`}
+                    tabIndex={0}
+                    aria-selected={selectedId === q.id}
+                    onClick={() => setSelectedId(q.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedId(q.id);
+                      }
+                    }}
+                  >
+                    <td>
+                      {q.number}
+                      {quoteSourceHint(q.source) ? (
+                        <span
+                          className="muted"
+                          title="Devis importé depuis Import docs"
+                        >
+                          {" "}
+                          · {quoteSourceHint(q.source)}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td>{q.issueDate}</td>
+                    <td>
+                      {q.thirdPartyCode} — {q.thirdPartyName}
+                    </td>
+                    <td>
+                      <span className={`pill-status status-${q.status}`}>
+                        {statusLabel(q.status)}
+                      </span>
+                    </td>
+                    <td className="num">{formatEuros(q.htCents)}</td>
+                    <td className="num">{formatEuros(q.ttcCents)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {!selectedQuote ? (
+          <p className="muted billing-list-detail-empty">
+            Cliquez un devis pour afficher le détail, l’aperçu et les actions à
+            mener.
+          </p>
+        ) : (
+          <section
+            className="billing-list-detail"
+            aria-label={`Détail devis ${selectedQuote.number}`}
+          >
+            <div className="billing-list-detail-main">
+              <header className="billing-list-detail-head">
+                <h2>{selectedQuote.number}</h2>
+                <ul className="billing-list-detail-meta">
+                  <li>
+                    <strong>Client</strong> {selectedQuote.thirdPartyCode} —{" "}
+                    {selectedQuote.thirdPartyName}
+                  </li>
+                  <li>
+                    <strong>Date</strong> {selectedQuote.issueDate}
+                  </li>
+                  {selectedQuote.validUntil ? (
+                    <li>
+                      <strong>Validité</strong> {selectedQuote.validUntil}
+                    </li>
+                  ) : null}
+                  <li>
+                    <strong>Statut</strong>{" "}
+                    <span
+                      className={`pill-status status-${selectedQuote.status}`}
+                    >
+                      {statusLabel(selectedQuote.status)}
+                    </span>
+                  </li>
+                  <li>
+                    <strong>HT</strong> {formatEuros(selectedQuote.htCents)}
+                  </li>
+                  <li>
+                    <strong>TTC</strong> {formatEuros(selectedQuote.ttcCents)}
+                  </li>
+                </ul>
+              </header>
+
+              <div className="billing-list-detail-actions">
+                <p className="muted small" style={{ margin: 0 }}>
+                  Actions à mener
+                </p>
+                <div className="btn-row tight">
+                  {isQuoteEditable(selectedQuote.status) && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => startEdit(selectedQuote)}
+                    >
+                      Éditer
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => void onPdf(selectedQuote)}
+                    title="Enregistrer le devis en PDF"
+                  >
+                    Imprimer PDF
+                  </button>
+                  {selectedQuote.status === "draft" && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() => void changeStatus(selectedQuote.id, "sent")}
+                    >
+                      Marquer envoyé
+                    </button>
+                  )}
+                  {(selectedQuote.status === "draft" ||
+                    selectedQuote.status === "sent") && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void changeStatus(selectedQuote.id, "accepted")
+                      }
+                      title="Passe le devis en statut Accepté (validé)"
+                    >
+                      Valider
+                    </button>
+                  )}
+                  {selectedQuote.status === "accepted" && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy}
+                      onClick={() => void onConvert(selectedQuote)}
+                      title="Crée une facture brouillon et ouvre Factures"
+                    >
+                      Transformer en facture
+                    </button>
+                  )}
+                  {selectedQuote.status === "invoiced" && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => onNavigate?.("factures")}
+                    >
+                      Voir factures
+                    </button>
+                  )}
+                  {selectedQuote.status === "draft" && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() => void onDelete(selectedQuote.id)}
+                    >
+                      Suppr.
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {selectedListPreview ? (
+              <BillingDocumentPreview
+                model={selectedListPreview}
+                label="Aperçu du devis sélectionné"
+                badge="Aperçu"
+                hint="Document sélectionné — une page A4"
+              />
+            ) : null}
+          </section>
+        )}
       </div>
     </PageChrome>
   );

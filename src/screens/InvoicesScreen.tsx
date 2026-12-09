@@ -119,6 +119,7 @@ export function InvoicesScreen({
     emptyDraftLine(2000, "T20C"),
   ]);
   const [depositHt, setDepositHt] = useState("500.00");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [payInvoiceId, setPayInvoiceId] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState("virement");
@@ -1114,6 +1115,65 @@ export function InvoicesScreen({
     }
   }
 
+  const selectedInvoice = useMemo(
+    () => invoices.find((i) => i.id === selectedId) ?? null,
+    [invoices, selectedId],
+  );
+
+  useEffect(() => {
+    if (selectedId != null && !invoices.some((i) => i.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [invoices, selectedId]);
+
+  const selectedListPreview = useMemo(() => {
+    if (!selectedInvoice) return null;
+    const party =
+      customers.find((c) => c.id === selectedInvoice.thirdPartyId) ??
+      ({
+        id: selectedInvoice.thirdPartyId,
+        code: selectedInvoice.thirdPartyCode,
+        name: selectedInvoice.thirdPartyName,
+        kind: "customer" as const,
+        accountNumber: "411",
+        active: true,
+      } satisfies ThirdParty);
+    const draft = invoiceToDraftLines(selectedInvoice);
+    const extraMeta: { label: string; value: string }[] = [];
+    if (selectedInvoice.purchaseOrderNumber?.trim()) {
+      extraMeta.push({
+        label: "Numéro de bon de commande",
+        value: selectedInvoice.purchaseOrderNumber.trim(),
+      });
+    }
+    if (selectedInvoice.parentInvoiceId != null) {
+      extraMeta.push({
+        label: "Document lié",
+        value: `#${selectedInvoice.parentInvoiceId}`,
+      });
+    }
+    return buildBillingDocumentPreview({
+      docKind: "invoice",
+      title: invoiceTitleForKind(selectedInvoice.kind),
+      number: draftPreviewNumber(
+        "FACT",
+        selectedInvoice.issueDate,
+        selectedInvoice.number,
+      ),
+      issueDate: selectedInvoice.issueDate,
+      secondaryDate: selectedInvoice.dueDate ?? "",
+      secondaryDateLabel: "Date d'échéance",
+      org: organization,
+      client: party,
+      vatMode: selectedInvoice.vatMode || "normale",
+      notes: selectedInvoice.notes ?? "",
+      lines: draft.length
+        ? draft
+        : [emptyDraftLine(0, selectedInvoice.vatCode ?? "T20C")],
+      extraMeta: extraMeta.length ? extraMeta : undefined,
+    });
+  }, [customers, organization, selectedInvoice]);
+
   const pieceInvoice =
     mode === "piece" && editingId != null
       ? invoices.find((i) => i.id === editingId) ?? null
@@ -1922,229 +1982,323 @@ export function InvoicesScreen({
         </div>
       ) : null}
 
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>N°</th>
-              <th>Type</th>
-              <th>Date</th>
-              <th>Client</th>
-              <th>Statut</th>
-              <th className="num">TTC</th>
-              <th className="num">Payé</th>
-              <th>VTE</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {invoices.length === 0 ? (
+      <div className="billing-list-layout">
+        <div className="table-wrap">
+          <table>
+            <thead>
               <tr>
-                <td colSpan={9} className="muted">
-                  Aucune facture — créez-en une ou transformez un devis accepté.
-                </td>
+                <th>N°</th>
+                <th>Type</th>
+                <th>Date</th>
+                <th>Client</th>
+                <th>Statut</th>
+                <th className="num">TTC</th>
+                <th className="num">Payé</th>
+                <th>VTE</th>
               </tr>
-            ) : (
-              invoices.map((inv) => (
-                <tr key={inv.id}>
-                  <td>
-                    {inv.number ?? (
-                      <span className="muted">brouillon #{inv.id}</span>
-                    )}
-                    {invoiceSourceHint(inv.source) ? (
-                      <span className="muted" title="Facture client importée">
-                        {" "}
-                        · {invoiceSourceHint(inv.source)}
+            </thead>
+            <tbody>
+              {invoices.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="muted">
+                    Aucune facture — créez-en une ou transformez un devis
+                    accepté.
+                  </td>
+                </tr>
+              ) : (
+                invoices.map((inv) => (
+                  <tr
+                    key={inv.id}
+                    className={`is-clickable${selectedId === inv.id ? " selected" : ""}`}
+                    tabIndex={0}
+                    aria-selected={selectedId === inv.id}
+                    onClick={() => setSelectedId(inv.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedId(inv.id);
+                      }
+                    }}
+                  >
+                    <td>
+                      {inv.number ?? (
+                        <span className="muted">brouillon #{inv.id}</span>
+                      )}
+                      {invoiceSourceHint(inv.source) ? (
+                        <span
+                          className="muted"
+                          title="Facture client importée"
+                        >
+                          {" "}
+                          · {invoiceSourceHint(inv.source)}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td>{kindLabel(inv.kind)}</td>
+                    <td>{inv.issueDate}</td>
+                    <td>
+                      {inv.thirdPartyCode} — {inv.thirdPartyName}
+                    </td>
+                    <td>
+                      <span className={`pill-status status-${inv.status}`}>
+                        {statusLabel(inv.status)}
                       </span>
-                    ) : null}
-                  </td>
-                  <td>{kindLabel(inv.kind)}</td>
-                  <td>{inv.issueDate}</td>
-                  <td>
-                    {inv.thirdPartyCode} — {inv.thirdPartyName}
-                  </td>
-                  <td>
-                    <span className={`pill-status status-${inv.status}`}>
-                      {statusLabel(inv.status)}
+                    </td>
+                    <td className="num">{formatEuros(inv.ttcCents)}</td>
+                    <td className="num">{formatEuros(inv.paidCents)}</td>
+                    <td>
+                      {inv.entryId ? (
+                        <span className="hint">#{inv.entryId}</span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {!selectedInvoice ? (
+          <p className="muted billing-list-detail-empty">
+            Cliquez une facture pour afficher le détail, l’aperçu et les actions
+            à mener.
+          </p>
+        ) : (
+          <section
+            className="billing-list-detail"
+            aria-label={`Détail facture ${selectedInvoice.number ?? selectedInvoice.id}`}
+          >
+            <div className="billing-list-detail-main">
+              <header className="billing-list-detail-head">
+                <h2>
+                  {selectedInvoice.number ??
+                    `Brouillon #${selectedInvoice.id}`}{" "}
+                  · {kindLabel(selectedInvoice.kind)}
+                </h2>
+                <ul className="billing-list-detail-meta">
+                  <li>
+                    <strong>Client</strong> {selectedInvoice.thirdPartyCode} —{" "}
+                    {selectedInvoice.thirdPartyName}
+                  </li>
+                  <li>
+                    <strong>Date</strong> {selectedInvoice.issueDate}
+                  </li>
+                  {selectedInvoice.dueDate ? (
+                    <li>
+                      <strong>Échéance</strong> {selectedInvoice.dueDate}
+                    </li>
+                  ) : null}
+                  <li>
+                    <strong>Statut</strong>{" "}
+                    <span
+                      className={`pill-status status-${selectedInvoice.status}`}
+                    >
+                      {statusLabel(selectedInvoice.status)}
                     </span>
-                  </td>
-                  <td className="num">{formatEuros(inv.ttcCents)}</td>
-                  <td className="num">{formatEuros(inv.paidCents)}</td>
-                  <td>
-                    {inv.entryId ? (
-                      <span className="hint">#{inv.entryId}</span>
-                    ) : (
-                      <span className="muted">—</span>
-                    )}
-                  </td>
-                  <td>
-                    <div className="btn-row tight">
-                      {canEditImportedInvoice(inv) ? (
+                  </li>
+                  <li>
+                    <strong>TTC</strong>{" "}
+                    {formatEuros(selectedInvoice.ttcCents)}
+                  </li>
+                  <li>
+                    <strong>Payé</strong>{" "}
+                    {formatEuros(selectedInvoice.paidCents)}
+                  </li>
+                  <li>
+                    <strong>VTE</strong>{" "}
+                    {selectedInvoice.entryId
+                      ? `#${selectedInvoice.entryId}`
+                      : "—"}
+                  </li>
+                </ul>
+              </header>
+
+              <div className="billing-list-detail-actions">
+                <p className="muted small" style={{ margin: 0 }}>
+                  Actions à mener
+                </p>
+                <div className="btn-row tight">
+                  {canEditImportedInvoice(selectedInvoice) ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => void startPiece(selectedInvoice)}
+                      title="Aperçu pièce + correction import (tiers, montants/TVA, dates, classification) — y compris payée"
+                    >
+                      Corriger import
+                    </button>
+                  ) : null}
+                  {selectedInvoice.status === "draft" && (
+                    <>
+                      {!canEditImportedInvoice(selectedInvoice) ? (
                         <button
                           type="button"
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => void startPiece(inv)}
-                          title="Aperçu pièce + correction import (tiers, montants/TVA, dates, classification) — y compris payée"
+                          className="ghost"
+                          onClick={() => startEdit(selectedInvoice)}
                         >
-                          Corriger import
+                          Éditer
                         </button>
                       ) : null}
-                      {inv.status === "draft" && (
-                        <>
-                          {!canEditImportedInvoice(inv) ? (
-                            <button
-                              type="button"
-                              className="ghost"
-                              onClick={() => startEdit(inv)}
-                            >
-                              Éditer
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="primary"
-                            disabled={busy}
-                            onClick={() => void onIssue(inv)}
-                          >
-                            {inv.number ? "Réémettre" : "Émettre"}
-                          </button>
-                          {!inv.number ? (
-                            <button
-                              type="button"
-                              className="ghost"
-                              disabled={busy}
-                              onClick={() => void onDelete(inv.id)}
-                            >
-                              Suppr.
-                            </button>
-                          ) : null}
-                        </>
-                      )}
-                      {inv.status !== "draft" && inv.status !== "cancelled" && (
-                        <>
-                          {!isImportedInvoice(inv) ? (
-                            inv.entryId ? (
-                              <button
-                                type="button"
-                                className="secondary"
-                                disabled={busy}
-                                onClick={() =>
-                                  void onPostEntry(inv.entryId!, "VTE")
-                                }
-                                title="Valide le brouillon VTE en écriture postée"
-                              >
-                                Valider VTE
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="ghost"
-                                disabled={busy}
-                                onClick={() => void onRebuildVte(inv)}
-                              >
-                                Créer VTE
-                              </button>
-                            )
-                          ) : inv.entryId ? (
-                            <span
-                              className="hint"
-                              title="VTE déjà postée à la confirmation Import"
-                            >
-                              VTE postée
-                            </span>
-                          ) : null}
-                          {canUnvalidateInvoice(inv) ? (
-                            <button
-                              type="button"
-                              className="ghost"
-                              disabled={busy}
-                              onClick={() => void onUnvalidate(inv)}
-                              title="Remet en brouillon éditable (numéro conservé ; VTE draft supprimée ou VTE postée contrepassée)"
-                            >
-                              Dévalider
-                            </button>
-                          ) : null}
-                          {inv.kind !== "credit_note" &&
-                            inv.paidCents < inv.ttcCents && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="primary"
-                                  disabled={busy}
-                                  onClick={() => openPayment(inv)}
-                                >
-                                  Encaisser
-                                </button>
-                                <button
-                                  type="button"
-                                  className="secondary"
-                                  disabled={busy}
-                                  onClick={() => openFactoring(inv)}
-                                  title="Cession factor : OD 467/411 + BQ net et commission"
-                                >
-                                  Affacturage
-                                </button>
-                              </>
-                            )}
-                          {inv.status === "paid" ||
-                          inv.status === "partially_paid" ? (
-                            <button
-                              type="button"
-                              className="ghost"
-                              onClick={() => onNavigate?.("ecritures")}
-                              title="Ouvre Écritures pour consulter la BQ postée"
-                            >
-                              Voir BQ / compta
-                            </button>
-                          ) : null}
-                          {inv.kind !== "credit_note" && (
-                            <button
-                              type="button"
-                              className="ghost"
-                              disabled={busy}
-                              onClick={() => void onCreditNote(inv)}
-                            >
-                              Avoir
-                            </button>
-                          )}
-                          {inv.kind !== "credit_note" && (
-                            <button
-                              type="button"
-                              className="ghost"
-                              disabled={busy}
-                              onClick={() => void onDeposit(inv)}
-                            >
-                              Acompte
-                            </button>
-                          )}
-                        </>
-                      )}
                       <button
                         type="button"
-                        className="secondary"
-                        onClick={() => void onPdf(inv)}
-                        title="Enregistrer la facture en PDF"
+                        className="primary"
+                        disabled={busy}
+                        onClick={() => void onIssue(selectedInvoice)}
                       >
-                        Imprimer PDF
+                        {selectedInvoice.number ? "Réémettre" : "Émettre"}
                       </button>
-                      {inv.status !== "draft" && inv.status !== "cancelled" && (
+                      {!selectedInvoice.number ? (
                         <button
                           type="button"
                           className="ghost"
                           disabled={busy}
-                          onClick={() => void onFacturx(inv)}
+                          onClick={() => void onDelete(selectedInvoice.id)}
                         >
-                          Factur-X
+                          Suppr.
                         </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+                      ) : null}
+                    </>
+                  )}
+                  {selectedInvoice.status !== "draft" &&
+                    selectedInvoice.status !== "cancelled" && (
+                      <>
+                        {!isImportedInvoice(selectedInvoice) ? (
+                          selectedInvoice.entryId ? (
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={busy}
+                              onClick={() =>
+                                void onPostEntry(
+                                  selectedInvoice.entryId!,
+                                  "VTE",
+                                )
+                              }
+                              title="Valide le brouillon VTE en écriture postée"
+                            >
+                              Valider VTE
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={busy}
+                              onClick={() => void onRebuildVte(selectedInvoice)}
+                            >
+                              Créer VTE
+                            </button>
+                          )
+                        ) : selectedInvoice.entryId ? (
+                          <span
+                            className="hint"
+                            title="VTE déjà postée à la confirmation Import"
+                          >
+                            VTE postée
+                          </span>
+                        ) : null}
+                        {canUnvalidateInvoice(selectedInvoice) ? (
+                          <button
+                            type="button"
+                            className="ghost"
+                            disabled={busy}
+                            onClick={() => void onUnvalidate(selectedInvoice)}
+                            title="Remet en brouillon éditable (numéro conservé ; VTE draft supprimée ou VTE postée contrepassée)"
+                          >
+                            Dévalider
+                          </button>
+                        ) : null}
+                        {selectedInvoice.kind !== "credit_note" &&
+                          selectedInvoice.paidCents <
+                            selectedInvoice.ttcCents && (
+                            <>
+                              <button
+                                type="button"
+                                className="primary"
+                                disabled={busy}
+                                onClick={() => openPayment(selectedInvoice)}
+                              >
+                                Encaisser
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary"
+                                disabled={busy}
+                                onClick={() => openFactoring(selectedInvoice)}
+                                title="Cession factor : OD 467/411 + BQ net et commission"
+                              >
+                                Affacturage
+                              </button>
+                            </>
+                          )}
+                        {selectedInvoice.status === "paid" ||
+                        selectedInvoice.status === "partially_paid" ? (
+                          <button
+                            type="button"
+                            className="ghost"
+                            onClick={() => onNavigate?.("ecritures")}
+                            title="Ouvre Écritures pour consulter la BQ postée"
+                          >
+                            Voir BQ / compta
+                          </button>
+                        ) : null}
+                        {selectedInvoice.kind !== "credit_note" && (
+                          <button
+                            type="button"
+                            className="ghost"
+                            disabled={busy}
+                            onClick={() => void onCreditNote(selectedInvoice)}
+                          >
+                            Avoir
+                          </button>
+                        )}
+                        {selectedInvoice.kind !== "credit_note" && (
+                          <button
+                            type="button"
+                            className="ghost"
+                            disabled={busy}
+                            onClick={() => void onDeposit(selectedInvoice)}
+                          >
+                            Acompte
+                          </button>
+                        )}
+                      </>
+                    )}
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void onPdf(selectedInvoice)}
+                    title="Enregistrer la facture en PDF"
+                  >
+                    Imprimer PDF
+                  </button>
+                  {selectedInvoice.status !== "draft" &&
+                    selectedInvoice.status !== "cancelled" && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={busy}
+                        onClick={() => void onFacturx(selectedInvoice)}
+                      >
+                        Factur-X
+                      </button>
+                    )}
+                </div>
+              </div>
+            </div>
+
+            {selectedListPreview ? (
+              <BillingDocumentPreview
+                model={selectedListPreview}
+                label="Aperçu de la facture sélectionnée"
+                badge="Aperçu"
+                hint="Document sélectionné — une page A4"
+              />
+            ) : null}
+          </section>
+        )}
       </div>
     </PageChrome>
   );
