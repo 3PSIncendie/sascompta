@@ -6,7 +6,7 @@ use super::reporting::{balance_report, write_text_file};
 use super::statements;
 use super::DbResult;
 use crate::models::*;
-use chrono::{Datelike, Utc};
+use chrono::{Datelike, Local, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -40,14 +40,44 @@ pub fn reopen_all_fiscal_years(conn: &Connection) -> DbResult<usize> {
     Ok(n)
 }
 
+/// Exercice civil calendaire `YYYY-01-01` → `YYYY-12-31` (même année).
+fn is_civil_calendar_year(fy: &FiscalYear) -> bool {
+    let start = fy.start_date.as_str();
+    let end = fy.end_date.as_str();
+    start.len() == 10
+        && end.len() == 10
+        && &start[5..] == "01-01"
+        && &end[5..] == "12-31"
+        && start.as_bytes()[0..4] == end.as_bytes()[0..4]
+}
+
+fn rank_current_fiscal_years(a: &FiscalYear, b: &FiscalYear) -> std::cmp::Ordering {
+    // Décalé (non civil) avant civil catch-up — sans toucher aux bornes stockées.
+    is_civil_calendar_year(a)
+        .cmp(&is_civil_calendar_year(b))
+        .then_with(|| b.end_date.cmp(&a.end_date))
+        .then_with(|| b.start_date.cmp(&a.start_date))
+        .then_with(|| b.id.cmp(&a.id))
+}
+
+/// Exercice « courant » pour Ma SAS / Accueil / clôture (pas le rattachement import).
+///
+/// Le rattrapage peut créer des exercices civils `01/01–31/12` avec un
+/// `start_date` plus récent que l’exercice décalé de la société (ex. fin 31/05).
+/// `ORDER BY start_date DESC` affichait alors janv.–déc. à tort. On préfère un
+/// exercice **ouvert qui couvre aujourd’hui**, et parmi eux un **décalé**.
 pub fn current_fiscal_year(conn: &Connection) -> DbResult<FiscalYear> {
-    // Préférer l’exercice le plus récent par dates (pas par id) : les imports
-    // peuvent créer des exercices antérieurs ouverts avec un id plus élevé.
-    conn.query_row(
-        "SELECT id, label, start_date, end_date, status FROM fiscal_year
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        [],
-        |r| {
+    let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+    current_fiscal_year_on(conn, &today)
+}
+
+/// Variante testable de [`current_fiscal_year`] (date de référence fixe).
+pub fn current_fiscal_year_on(conn: &Connection, on_date: &str) -> DbResult<FiscalYear> {
+    let mut stmt = conn.prepare(
+        "SELECT id, label, start_date, end_date, status FROM fiscal_year",
+    )?;
+    let all: Vec<FiscalYear> = stmt
+        .query_map([], |r| {
             Ok(FiscalYear {
                 id: r.get(0)?,
                 label: r.get(1)?,
@@ -55,9 +85,33 @@ pub fn current_fiscal_year(conn: &Connection) -> DbResult<FiscalYear> {
                 end_date: r.get(3)?,
                 status: r.get(4)?,
             })
-        },
-    )
-    .map_err(|e| e.into())
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if all.is_empty() {
+        return Err("Aucun exercice".into());
+    }
+
+    let pick = |cands: &[FiscalYear]| -> Option<FiscalYear> {
+        cands.iter().min_by(|a, b| rank_current_fiscal_years(a, b)).cloned()
+    };
+
+    let open: Vec<FiscalYear> = all
+        .iter()
+        .filter(|y| y.status == "open")
+        .cloned()
+        .collect();
+    let covering: Vec<FiscalYear> = open
+        .iter()
+        .filter(|y| y.start_date.as_str() <= on_date && y.end_date.as_str() >= on_date)
+        .cloned()
+        .collect();
+    if let Some(fy) = pick(&covering) {
+        return Ok(fy);
+    }
+    if let Some(fy) = pick(&open) {
+        return Ok(fy);
+    }
+    pick(&all).ok_or_else(|| "Aucun exercice".into())
 }
 
 /// Plancher produit pour l’auto-création d’exercices à l’import (« depuis 2024 »).
@@ -1498,5 +1552,64 @@ mod tests {
             )
             .unwrap();
         assert_eq!(closed, 0);
+    }
+
+    /// SC-215 : catch-up civil 2027 (01/01–31/12) ne doit pas masquer l’exercice
+    /// décalé fin 31/05 déjà configuré dans Ma SAS / workspace.
+    #[test]
+    fn current_fy_prefers_may_end_offset_over_catchup_civil() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fy-may-end-current.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        let cur = current_fiscal_year(&conn).unwrap();
+        // Société : exercice « 2027 » se terminant au 31/05/2027 (déjà indiqué).
+        conn.execute(
+            "UPDATE fiscal_year SET label = '2027', start_date = '2026-06-01', end_date = '2027-05-31'
+             WHERE id = ?1",
+            params![cur.id],
+        )
+        .unwrap();
+        let offset_id = cur.id;
+
+        let years = ensure_catchup_fiscal_years_open(&conn).unwrap();
+        assert!(
+            years
+                .iter()
+                .any(|y| y.start_date == "2027-01-01" && y.end_date == "2027-12-31"),
+            "précondition : civil 2027 créé par catch-up"
+        );
+
+        // Ancien bug : ORDER BY start_date DESC → civil 2027 (01/01).
+        let shown = current_fiscal_year_on(&conn, "2026-12-09").unwrap();
+        assert_eq!(shown.id, offset_id);
+        assert_eq!(shown.start_date, "2026-06-01");
+        assert_eq!(shown.end_date, "2027-05-31");
+        assert_eq!(shown.label, "2027");
+
+        // Les bornes décalées restent intactes (pas de rewrite).
+        let stored = fiscal_year_by_id(&conn, offset_id).unwrap();
+        assert_eq!(stored.start_date, "2026-06-01");
+        assert_eq!(stored.end_date, "2027-05-31");
+
+        // Import continue de préférer le civil pour la date pièce.
+        let attach = open_fy_covering_date(&conn, "2027-02-15").unwrap().unwrap();
+        assert_eq!(attach.start_date, "2027-01-01");
+        assert_eq!(attach.end_date, "2027-12-31");
+    }
+
+    #[test]
+    fn current_fy_after_catchup_stays_on_covering_civil_not_future() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fy-catchup-current-not-future.sascompta");
+        create_demo_workspace(&path).unwrap();
+        let conn = open_connection(&path).unwrap();
+
+        ensure_catchup_fiscal_years_open(&conn).unwrap();
+        let shown = current_fiscal_year_on(&conn, "2026-12-09").unwrap();
+        assert_eq!(shown.start_date, "2026-01-01");
+        assert_eq!(shown.end_date, "2026-12-31");
+        assert_ne!(shown.start_date, "2027-01-01");
     }
 }

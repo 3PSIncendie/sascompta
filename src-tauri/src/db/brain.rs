@@ -406,19 +406,13 @@ pub fn build_workspace_context(conn: &Connection) -> DbResult<BrainWorkspaceCont
             ))
         },
     )?;
-    let fy = conn.query_row(
-        "SELECT label, start_date, end_date, status FROM fiscal_year
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        },
-    )?;
+    let fy_row = super::closing::current_fiscal_year(conn)?;
+    let fy = (
+        fy_row.label,
+        fy_row.start_date,
+        fy_row.end_date,
+        fy_row.status,
+    );
     let autonomy = proposals::get_autonomy_level(conn)?;
     let health = proposals::ledger_health_public(conn)?;
 

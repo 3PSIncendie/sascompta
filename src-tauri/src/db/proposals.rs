@@ -952,20 +952,7 @@ fn sync_payroll_od_proposals(conn: &Connection, active: &mut Vec<String>) -> DbR
 
 fn sync_deadline_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
     let org = super::load_organization(conn)?;
-    let fy = conn.query_row(
-        "SELECT id, label, start_date, end_date, status FROM fiscal_year
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(FiscalYear {
-                id: r.get(0)?,
-                label: r.get(1)?,
-                start_date: r.get(2)?,
-                end_date: r.get(3)?,
-                status: r.get(4)?,
-            })
-        },
-    )?;
+    let fy = super::closing::current_fiscal_year(conn)?;
     let today = today_ymd();
     // Phase C / E : dossiers fisc + banque-calendrier générés à J−N (idempotent).
     let _ = declarations::ensure_ca3_dossiers(conn, &today)?;
@@ -1418,20 +1405,7 @@ fn add_months(y: i32, m: u32, d: u32, n: i32) -> (i32, u32, u32) {
 }
 
 fn sync_integrity_proposals(conn: &Connection, active: &mut Vec<String>) -> DbResult<()> {
-    let fy = conn.query_row(
-        "SELECT id, label, start_date, end_date, status FROM fiscal_year
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(FiscalYear {
-                id: r.get(0)?,
-                label: r.get(1)?,
-                start_date: r.get(2)?,
-                end_date: r.get(3)?,
-                status: r.get(4)?,
-            })
-        },
-    )?;
+    let fy = super::closing::current_fiscal_year(conn)?;
     let filter = LedgerFilter {
         from_date: Some(fy.start_date.clone()),
         to_date: Some(today_ymd()),
@@ -1583,24 +1557,13 @@ fn ledger_health(conn: &Connection) -> DbResult<LedgerHealth> {
         [],
         |r| r.get(0),
     )?;
-    let fy = conn.query_row(
-        "SELECT id, start_date, end_date FROM fiscal_year
-         ORDER BY start_date DESC, id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        },
-    )?;
+    let fy = super::closing::current_fiscal_year(conn)?;
     let filter = LedgerFilter {
-        from_date: Some(fy.1),
+        from_date: Some(fy.start_date.clone()),
         to_date: Some(today_ymd()),
         journal_code: None,
         account_number: None,
-        fiscal_year_id: Some(fy.0),
+        fiscal_year_id: Some(fy.id),
     };
     let bilan_ecart_cents = statements::build_annual_pack(conn, &filter)
         .map(|p| p.bilan.ecart_cents)
