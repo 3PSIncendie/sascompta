@@ -19,7 +19,11 @@ const META_TTS: &str = "brain_tts_enabled";
 pub const DEFAULT_API_BASE: &str = "https://api.anthropic.com/v1";
 /// Modèle Claude par défaut — jamais `gpt-*-mini` / ChatGPT.
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// Version Messages API courante (Sonnet 5.5+ / docs Anthropic).
+/// `2023-06-01` reste accepté, mais `2026-10-21` est la cible officielle
+/// (effort / pas de sampling) — évite les 400 « opaque » qui renvoyaient
+/// Hector en mode local + accueil répété.
+const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Requis pour `Authorization: Bearer` (token OAuth `ant auth login` / Claude Code).
 /// Sans ce beta, Messages API rejette le Bearer même si le token est valide.
 const ANTHROPIC_OAUTH_BETA: &str = "oauth-2025-04-20";
@@ -29,8 +33,11 @@ const ANTHROPIC_OAUTH_BETA: &str = "oauth-2025-04-20";
 const CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY: &str =
     "You are Claude Code, Anthropic's official CLI for Claude.";
 /// Effort chat Hector (Sonnet 5.5+ : plus de `temperature` / sampling — 400 sinon).
-const ANTHROPIC_CHAT_EFFORT: &str = "medium";
+/// `low`/`medium` : latence vocale ; évite de consumer max_tokens en thinking seul.
+const ANTHROPIC_CHAT_EFFORT: &str = "low";
 const KEY_CONTEXT: &[u8] = b"sascompta-brain-v1";
+/// Marqueur d’accueil local — une seule fois par fil (anti-boucle greeting).
+const LOCAL_WELCOME_MARKER: &str = "Je vous écoute — pour";
 
 fn is_anthropic_base(base: &str) -> bool {
     let b = base.to_lowercase();
@@ -712,6 +719,162 @@ fn looks_like_follow_up(q: &str) -> bool {
         || t.contains("plus précis")
 }
 
+/// Salut / wake seul — déclenche l’accueil local **une fois**.
+fn looks_like_greeting(q: &str) -> bool {
+    let mut t = q.trim().to_lowercase();
+    for wake in [
+        "bonjour hector",
+        "salut hector",
+        "hey hector",
+        "allo hector",
+        "allô hector",
+        "hello hector",
+    ] {
+        t = t.replace(wake, " ");
+    }
+    let t = t
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+        .collect::<String>();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    matches!(
+        t.as_str(),
+        "" | "bonjour" | "salut" | "hello" | "hey" | "allo" | "allô" | "hector" | "bonsoir"
+    )
+}
+
+fn already_local_greeted(history: &[(String, String)]) -> bool {
+    history.iter().any(|(role, content)| {
+        role == "assistant" && content.contains(LOCAL_WELCOME_MARKER)
+    })
+}
+
+fn looks_like_auth_failure(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("http 401")
+        || e.contains("http 403")
+        || e.contains("authentication")
+        || e.contains("invalid x-api-key")
+        || e.contains("invalid api key")
+        || e.contains("oauth") && (e.contains("401") || e.contains("403") || e.contains("expired"))
+        || e.contains("unauthorized")
+        || e.contains("forbidden")
+}
+
+fn claude_reconnect_reply(ctx: &BrainWorkspaceContext, err: &str) -> String {
+    format!(
+        "Je n’arrive pas à joindre Claude pour {org} (exercice {fy}). \
+         Ouvrez Ma SAS → Hector : Connecter Claude (ou collez une clé sk-ant-api…), \
+         puis Détecter → Importer / Enregistrer. Ensuite renvoyez votre question — \
+         je ne répète pas l’accueil en boucle.\n\n\
+         Détail : {err}",
+        org = ctx.organization_name,
+        fy = ctx.fiscal_year_label,
+        err = if err.len() > 220 {
+            format!("{}…", &err[..220])
+        } else {
+            err.to_string()
+        }
+    )
+}
+
+/// Réponse locale hors intents connus : s’appuie sur le résumé workspace et
+/// **varie** selon l’énoncé (jamais le même intro canned).
+fn local_contextual_reply(user: &str, ctx: &BrainWorkspaceContext) -> String {
+    let raw = user.trim();
+    let snippet = if raw.chars().count() > 120 {
+        let cut: String = raw.chars().take(117).collect();
+        format!("{cut}…")
+    } else {
+        raw.to_string()
+    };
+    let mut parts = Vec::new();
+    parts.push(format!(
+        "Pour « {snippet} » — mode local (sans Claude ou fournisseur indisponible), \
+         je m’appuie sur le résumé workspace de {org} (exercice {fy}, autonomie {auto}), \
+         sans inventer de soldes.",
+        snippet = snippet,
+        org = ctx.organization_name,
+        fy = ctx.fiscal_year_label,
+        auto = ctx.autonomy_level
+    ));
+
+    let health = &ctx.health;
+    parts.push(format!(
+        "État ledger : {posted} écriture(s) postée(s), {drafts} brouillon(s), \
+         {imports} import(s) en revue{ecart}.",
+        posted = health.posted_count,
+        drafts = health.draft_count,
+        imports = health.pending_imports,
+        ecart = if health.ok {
+            String::new()
+        } else {
+            format!(
+                ", écart bilan {} à investiguer",
+                euros(health.bilan_ecart_cents)
+            )
+        }
+    ));
+
+    if ctx.open_proposal_count > 0 {
+        parts.push(format!(
+            "Inbox Accueil : {} élément(s) ouvert(s) — Accepter / Modifier / Reporter / Ignorer restent à vous (HITL).",
+            ctx.open_proposal_count
+        ));
+    } else {
+        parts.push(
+            "Inbox Accueil : aucune proposition ouverte pour l’instant.".into(),
+        );
+    }
+
+    let q = raw.to_lowercase();
+    if q.contains("cherche")
+        || q.contains("recherche")
+        || q.contains("trouve")
+        || q.contains("où est")
+        || q.contains("ou est")
+        || q.contains("liste")
+    {
+        parts.push(
+            "Pour chercher dans les imports / le bruit non comptable : dites « recontrôler les imports » \
+             (ou le bouton ici). Pour un écran précis : « ouvre Factures / TVA / Import docs… »."
+                .into(),
+        );
+    } else {
+        parts.push(
+            "Précisez TVA, facture client/fournisseur, import, inbox, clôture, ou « ouvre … » — \
+             je réponds et j’exécute les actions UI sûres ; le ledger reste HITL. \
+             Pour des réponses fines : Ma SAS → Hector → clé Claude."
+                .into(),
+        );
+    }
+
+    parts.join("\n\n")
+}
+
+fn local_welcome_reply(ctx: &BrainWorkspaceContext) -> String {
+    let mut text = format!(
+        "{marker} {org} (exercice {fy}, autonomie {auto}), \
+         je peux répondre à vos questions comptables ou sur l’app, et exécuter des actions sûres \
+         (ouvrir un écran, préparer un dossier, recontrôler les imports, lancer la surveillance). \
+         En mode local sans clé API (Ma SAS → Hector), je m’appuie sur le résumé workspace sans inventer \
+         de soldes ; avec une clé API Claude (Ma SAS → Hector), les réponses deviennent encore plus fines.\n\n\
+         Dites « bonjour Hector » à tout moment pour m’appeler — \
+         je n’écris jamais au ledger sans votre OK via les propositions.",
+        marker = LOCAL_WELCOME_MARKER,
+        org = ctx.organization_name,
+        fy = ctx.fiscal_year_label,
+        auto = ctx.autonomy_level
+    );
+    if ctx.open_proposal_count > 0 {
+        text.push_str(&format!(
+            "\n\nAu passage : {} élément(s) attendent dans l’inbox Accueil, si vous voulez qu’on regarde ça ensemble.",
+            ctx.open_proposal_count
+        ));
+    }
+    text
+}
+
 fn degraded_reply(
     conn: &Connection,
     user: &str,
@@ -1062,33 +1225,23 @@ fn degraded_reply(
                  (expliquer, préparer, recontrôler…) ; je n’écris jamais au ledger sans votre OK."
             ));
             ui_actions.push(nav_action(nav));
+        } else if looks_like_greeting(&q) && !already_local_greeted(history) {
+            // Accueil canned : **une seule fois** par fil (évite la boucle vocale).
+            text.push_str(&local_welcome_reply(ctx));
         } else {
-            text.push_str(&format!(
-                "Je vous écoute — pour {org} (exercice {fy}, autonomie {auto}), \
-                 je peux répondre à vos questions comptables ou sur l’app, et exécuter des actions sûres \
-                 (ouvrir un écran, préparer un dossier, recontrôler les imports, lancer la surveillance). \
-                 En mode local sans clé API (Ma SAS → Hector), je m’appuie sur le résumé workspace sans inventer \
-                 de soldes ; avec une clé API Claude (Ma SAS → Hector), les réponses deviennent encore plus fines.\n\n\
-                 Dites « bonjour Hector » à tout moment pour m’appeler — \
-                 je n’écris jamais au ledger sans votre OK via les propositions.",
-                org = ctx.organization_name,
-                fy = ctx.fiscal_year_label,
-                auto = ctx.autonomy_level
-            ));
-            if ctx.open_proposal_count > 0 {
-                text.push_str(&format!(
-                    "\n\nAu passage : {} élément(s) attendent dans l’inbox Accueil, si vous voulez qu’on regarde ça ensemble.",
-                    ctx.open_proposal_count
-                ));
-            }
+            // Toute autre phrase → réponse workspace distincte (même sans clé API).
+            text.push_str(&local_contextual_reply(user, ctx));
         }
     }
 
+    // Ne pas rattacher un tip inbox générique sur l’accueil / la réponse contextuelle
+    // (elles mentionnent déjà l’inbox) — évite un second paragraphe identique à chaque tour.
     if ctx.open_proposal_count > 0
         && !topic.contains("propos")
         && !topic.contains("inbox")
         && !topic.contains("à traiter")
         && !topic.contains("a traiter")
+        && !text.contains(LOCAL_WELCOME_MARKER)
         && !text.to_lowercase().contains("inbox")
         && !text.to_lowercase().contains("proposition")
     {
@@ -1433,7 +1586,8 @@ fn anthropic_messages_body(
 ) -> Value {
     json!({
         "model": settings.api_model,
-        "max_tokens": 4096,
+        // Marge pour thinking adaptatif Sonnet 5.5 + réponse texte (évite « Réponse Claude vide »).
+        "max_tokens": 8192,
         "output_config": { "effort": ANTHROPIC_CHAT_EFFORT },
         "system": anthropic_system_param(ctx_summary, oauth_bearer),
         "messages": anthropic_messages(history, user),
@@ -1699,26 +1853,40 @@ pub fn send_brain_message(
                             (clean, created, ui, false, None)
                         }
                         Err(e) => {
-                            let (fallback, c, ui) =
-                                degraded_reply(conn, text, &ctx, &history);
-                            (
-                                format!(
-                                    "{fallback}\n\n(Le fournisseur LLM a échoué : {e})"
-                                ),
-                                c,
-                                ui,
-                                true,
-                                Some(e),
-                            )
+                            // Auth / vault : message de reconnexion — pas l’accueil canned
+                            // (sinon boucle vocale « Je vous écoute… » à chaque tour).
+                            if looks_like_auth_failure(&e) {
+                                (
+                                    format!(
+                                        "{}\n\n(Le fournisseur LLM a échoué : {e})",
+                                        claude_reconnect_reply(&ctx, &e)
+                                    ),
+                                    Vec::new(),
+                                    Vec::new(),
+                                    true,
+                                    Some(e),
+                                )
+                            } else {
+                                let (fallback, c, ui) =
+                                    degraded_reply(conn, text, &ctx, &history);
+                                (
+                                    format!(
+                                        "{fallback}\n\n(Le fournisseur LLM a échoué : {e})"
+                                    ),
+                                    c,
+                                    ui,
+                                    true,
+                                    Some(e),
+                                )
+                            }
                         }
                     },
                     Err(e) => {
-                        let (fallback, c, ui) =
-                            degraded_reply(conn, text, &ctx, &history);
+                        let msg = claude_reconnect_reply(&ctx, &e.to_string());
                         (
-                            format!("{fallback}\n\n(Clé API illisible : {e})"),
-                            c,
-                            ui,
+                            format!("{msg}\n\n(Clé API illisible : {e})"),
+                            Vec::new(),
+                            Vec::new(),
                             true,
                             Some(e.to_string()),
                         )
@@ -1941,8 +2109,53 @@ mod tests {
     fn oauth_bearer_requires_anthropic_beta_header() {
         // Contrat Messages API : Bearer OAuth sans oauth-2025-04-20 est rejeté.
         assert_eq!(ANTHROPIC_OAUTH_BETA, "oauth-2025-04-20");
+        assert_eq!(ANTHROPIC_VERSION, "2026-10-21");
         assert!(anthropic_uses_bearer("sk-ant-oat01-from-ant-auth-login"));
         assert!(!anthropic_uses_bearer("sk-ant-api03-console-key"));
+    }
+
+    #[test]
+    fn degraded_greeting_only_once_then_contextual() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        let first = send_brain_message(&conn, "Bonjour Hector", "voice").unwrap();
+        assert!(first.degraded);
+        assert!(
+            first.assistant_message.content.contains(LOCAL_WELCOME_MARKER),
+            "first turn should welcome: {}",
+            first.assistant_message.content
+        );
+        let second = send_brain_message(&conn, "où en est la TVA ?", "voice").unwrap();
+        assert!(second.degraded);
+        assert!(
+            !second.assistant_message.content.contains(LOCAL_WELCOME_MARKER),
+            "must not re-emit welcome: {}",
+            second.assistant_message.content
+        );
+        assert!(
+            second.assistant_message.content.contains("où en est la TVA")
+                || second.assistant_message.content.to_lowercase().contains("tva"),
+            "second turn must answer the utterance: {}",
+            second.assistant_message.content
+        );
+        let third = send_brain_message(&conn, "liste les imports en revue", "text").unwrap();
+        assert!(third.degraded);
+        assert!(!third.assistant_message.content.contains(LOCAL_WELCOME_MARKER));
+        assert_ne!(
+            second.assistant_message.content,
+            third.assistant_message.content,
+            "distinct utterances must not share the same local reply"
+        );
+    }
+
+    #[test]
+    fn degraded_non_greeting_never_starts_with_welcome() {
+        let (_dir, conn) = open_test();
+        migrate_brain(&conn).unwrap();
+        let r = send_brain_message(&conn, "Peux-tu m’expliquer le grand livre ?", "text").unwrap();
+        assert!(r.degraded);
+        assert!(!r.assistant_message.content.contains(LOCAL_WELCOME_MARKER));
+        assert!(r.assistant_message.content.contains("grand livre"));
     }
 
     #[test]
