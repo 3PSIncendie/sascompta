@@ -699,7 +699,15 @@ export function QuotesScreen({
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
 
-      <div className="billing-list-layout">
+      {!selectedQuote ? (
+        <p className="muted billing-list-hint">
+          Cliquez un devis pour ouvrir l’aperçu et les actions.
+        </p>
+      ) : null}
+
+      <div
+        className={`billing-list-layout${selectedQuote ? " has-selection" : ""}`}
+      >
         <div className="table-wrap">
           <table>
             <thead>
@@ -764,12 +772,7 @@ export function QuotesScreen({
           </table>
         </div>
 
-        {!selectedQuote ? (
-          <p className="muted billing-list-detail-empty">
-            Cliquez un devis pour afficher le détail, l’aperçu et les actions à
-            mener.
-          </p>
-        ) : (
+        {selectedQuote ? (
           <section
             ref={detailPanelRef}
             className="billing-list-detail"
@@ -898,7 +901,7 @@ export function QuotesScreen({
               />
             ) : null}
           </section>
-        )}
+        ) : null}
       </div>
     </PageChrome>
   );

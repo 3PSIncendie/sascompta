@@ -649,7 +649,15 @@ export function OrdersScreen({
       {error ? <p className="error">{error}</p> : null}
       {status ? <p className="hint">{status}</p> : null}
 
-      <div className="billing-list-layout">
+      {!selectedOrder ? (
+        <p className="muted billing-list-hint">
+          Cliquez une commande pour ouvrir l’aperçu et les actions.
+        </p>
+      ) : null}
+
+      <div
+        className={`billing-list-layout${selectedOrder ? " has-selection" : ""}`}
+      >
         <div className="table-wrap">
           <table>
             <thead>
@@ -714,12 +722,7 @@ export function OrdersScreen({
           </table>
         </div>
 
-        {!selectedOrder ? (
-          <p className="muted billing-list-detail-empty">
-            Cliquez une commande pour afficher le détail, l’aperçu et les
-            actions à mener.
-          </p>
-        ) : (
+        {selectedOrder ? (
           <section
             ref={detailPanelRef}
             className="billing-list-detail"
@@ -878,7 +881,7 @@ export function OrdersScreen({
               />
             ) : null}
           </section>
-        )}
+        ) : null}
       </div>
     </PageChrome>
   );

@@ -1996,7 +1996,15 @@ export function InvoicesScreen({
         </div>
       ) : null}
 
-      <div className="billing-list-layout">
+      {!selectedInvoice ? (
+        <p className="muted billing-list-hint">
+          Cliquez une facture pour ouvrir l’aperçu et les actions.
+        </p>
+      ) : null}
+
+      <div
+        className={`billing-list-layout${selectedInvoice ? " has-selection" : ""}`}
+      >
         <div className="table-wrap">
           <table>
             <thead>
@@ -2006,6 +2014,8 @@ export function InvoicesScreen({
                 <th>Date</th>
                 <th>Client</th>
                 <th>Statut</th>
+                <th className="num">HT</th>
+                <th className="num">TVA</th>
                 <th className="num">TTC</th>
                 <th className="num">Payé</th>
                 <th>VTE</th>
@@ -2014,7 +2024,7 @@ export function InvoicesScreen({
             <tbody>
               {invoices.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="muted">
+                  <td colSpan={10} className="muted">
                     Aucune facture — créez-en une ou transformez un devis
                     accepté.
                   </td>
@@ -2058,6 +2068,8 @@ export function InvoicesScreen({
                         {statusLabel(inv.status)}
                       </span>
                     </td>
+                    <td className="num">{formatEuros(inv.htCents)}</td>
+                    <td className="num">{formatEuros(inv.vatCents)}</td>
                     <td className="num">{formatEuros(inv.ttcCents)}</td>
                     <td className="num">{formatEuros(inv.paidCents)}</td>
                     <td>
@@ -2074,12 +2086,7 @@ export function InvoicesScreen({
           </table>
         </div>
 
-        {!selectedInvoice ? (
-          <p className="muted billing-list-detail-empty">
-            Cliquez une facture pour afficher le détail, l’aperçu et les actions
-            à mener.
-          </p>
-        ) : (
+        {selectedInvoice ? (
           <section
             ref={detailPanelRef}
             className="billing-list-detail"
@@ -2112,6 +2119,13 @@ export function InvoicesScreen({
                     >
                       {statusLabel(selectedInvoice.status)}
                     </span>
+                  </li>
+                  <li>
+                    <strong>HT</strong> {formatEuros(selectedInvoice.htCents)}
+                  </li>
+                  <li>
+                    <strong>TVA</strong>{" "}
+                    {formatEuros(selectedInvoice.vatCents)}
                   </li>
                   <li>
                     <strong>TTC</strong>{" "}
@@ -2313,7 +2327,7 @@ export function InvoicesScreen({
               />
             ) : null}
           </section>
-        )}
+        ) : null}
       </div>
     </PageChrome>
   );
